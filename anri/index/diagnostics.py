@@ -322,9 +322,12 @@ def nearest_stronger(U: np.ndarray, lr: np.ndarray, ops: np.ndarray, top: int = 
     return {"order": order, "distance": dist}
 
 
-def convergence_recorder(n_iter: int, snapshots: tuple = (1, 2, 3, 5, 10, 20, 50, 100),
+def convergence_recorder(n_iter: int | None, snapshots: tuple = (1, 2, 3, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000),
                          log: Callable = print) -> tuple[Callable, dict]:  # fmt: skip
     """Return a callback for :func:`anri.index.stages.stage_fit` that records how the occupancy fit converges, and its record.
+
+    The map is snapshotted at the iterations in ``snapshots`` below ``n_iter``, and at ``n_iter``; with ``n_iter``
+    None (until converged), at those in ``snapshots`` the fit reaches.
 
     Returns
     -------
@@ -333,7 +336,7 @@ def convergence_recorder(n_iter: int, snapshots: tuple = (1, 2, 3, 5, 10, 20, 50
         each fitted voxel's occupancy that moved between orientations since the previous snapshot, per iteration;
         padded past the voxels fitted, which :func:`anri.index.plots.plot_convergence` cuts off)
     """
-    snap = sorted({i for i in snapshots if i < n_iter} | {n_iter})
+    snap = sorted({i for i in snapshots if n_iter is None or i < n_iter} | ({n_iter} if n_iter else set()))
     record: dict = {"deviance": [], "moved": {}}
     last: dict = {"f": None, "it": 0}
 

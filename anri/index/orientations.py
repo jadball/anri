@@ -138,7 +138,7 @@ def fit(
     geom: dict,
     bins: tuple,
     etacut: float = 0.2,
-    n_iter: int = 20,
+    n_iter: int | None = None,
     qc: int = 256,
     log: Callable = print,
     censor: float = 0.0,
@@ -174,7 +174,7 @@ def fit(
     etacut
         Reflections with ``|sin eta|`` at or below this are not used
     n_iter
-        At most this many SQUAREM iterations (3 MLEM updates each)
+        At most this many SQUAREM iterations (3 MLEM updates each); None: until converged
     qc
         Orientations per chunk
     log

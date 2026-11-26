@@ -129,6 +129,9 @@ def _filter_options(p: argparse.ArgumentParser) -> None:
                    "chance level (raising it drops decoys, and small grains, which have lower completeness)")  # fmt: skip
     p.add_argument("--min-lr", type=float, default=25.0, help="likelihood ratio needed to keep an orientation (default 25, "
                    "about 5 sigma)")  # fmt: skip
+    p.add_argument("--filter-iter", type=int, help="at most this many SQUAREM iterations in the global orientation fit, "
+                   "and in the fit stage's refinement rounds (default: until converged). A fit that reaches it first "
+                   "is logged as not converged: stopping early is a filter")  # fmt: skip
 
 
 def _y0(v: str) -> float | str:
@@ -144,9 +147,9 @@ def _fit_options(p: argparse.ArgumentParser) -> None:
         "--iter",
         dest="n_iter",
         type=int,
-        default=10,
-        help="at most this many MLEM iterations at each level, SQUAREM-accelerated (3 MLEM updates each; default 10). A "
-        "level that reaches it before --tol is logged as not converged: stopping early is a filter",
+        help="at most this many MLEM iterations at each level and after each pricing round, SQUAREM-accelerated (3 MLEM "
+        "updates each; default: until converged). A level that reaches it before --tol is logged as not converged: "
+        "stopping early is a filter",
     )
     p.add_argument("--price-rounds", type=int, default=1, help="at the last level, price every orientation in every "
                    "voxel after the fit, add those that would raise the likelihood and refit, up to this many times, then "
@@ -328,7 +331,8 @@ def main() -> None:
                                  etacut=args.etacut, command=command, log=log)  # fmt: skip
     if cmd in ("filter", "run"):
         source = ix.stages.stage_filter(source, out, prune=args.prune, min_comp=args.min_comp, min_lr=args.min_lr,
-                                 keep=args.keep, censor=args.censor, command=command, log=log)  # fmt: skip
+                                 keep=args.keep, censor=args.censor, filter_iter=args.filter_iter, command=command,
+                                 log=log)  # fmt: skip
     if cmd in ("fit", "run"):
         source = ix.stages.stage_fit(source, out, y0=args.y0, drift=args.drift, cand=args.cand, n_iter=args.n_iter, tol=args.tol,
                               price_rounds=None if args.price_rounds < 0 else args.price_rounds,

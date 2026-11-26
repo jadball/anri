@@ -62,7 +62,7 @@ def children(U: ArrayLike, step: float) -> np.ndarray:
 
 def refine(data: ArrayLike, U: np.ndarray, comp: np.ndarray, step: float, worst: float, refine_to: float, B: ArrayLike,
            rings: dict, geom: dict, bins: tuple, etacut: float, min_lr: float, keep: int, censor: float = 0.0,
-           log: Callable = print) -> tuple:  # fmt: skip
+           n_iter: int | None = None, log: Callable = print) -> tuple:  # fmt: skip
     """Refine orientations on the row-summed data until their worst-case error is at most refine_to.
 
     Each round replaces every orientation by its 27 children, fits them all to the row-summed histogram
@@ -83,8 +83,10 @@ def refine(data: ArrayLike, U: np.ndarray, comp: np.ndarray, step: float, worst:
         As :func:`anri.index.orientations.fit`
     min_lr, keep
         As the filter stage: likelihood ratio needed, and at most this many orientations
+    n_iter
+        At most this many SQUAREM iterations per round's fit; None: until converged
     log
-        Progress messages
+        Progress messages: one line per round, with how its fit ended
 
     Returns
     -------
@@ -100,12 +102,13 @@ def refine(data: ArrayLike, U: np.ndarray, comp: np.ndarray, step: float, worst:
         n_par = len(U)
         U, comp = children(U, step), np.repeat(comp, N_CHILD)
         step, worst = step / 3, worst / 3
-        _, lr = fit(data, U, B, rings, geom, bins, etacut, log=lambda *m: None, censor=censor)
+        msgs: list = []  # the fit's last message says how it ended (its per-iteration lines are not logged)
+        _, lr = fit(data, U, B, rings, geom, bins, etacut, n_iter=n_iter, log=msgs.append, censor=censor)
         kept_ = select_by_likelihood(np.arange(len(U)), lr, min_lr, keep)
         U, comp = U[kept_], comp[kept_]
         log(f"refine: {n_par} orientations -> {n_par * N_CHILD} children {step:.3g} deg apart (worst case "
             f"{worst:.3g} deg), row-summed fit: {len(U)} kept with likelihood ratio > {min_lr:g} "
-            f"({time.perf_counter() - t0:.0f} s)")  # fmt: skip
+            f"({time.perf_counter() - t0:.0f} s; {msgs[-1]})")  # fmt: skip
         if len(U) == 0:
             msg = f"no orientation kept with likelihood ratio > {min_lr:g} at {step:.3g} deg"
             raise ValueError(msg)

@@ -291,6 +291,12 @@ class TestOccupancy(unittest.TestCase):
                                       tol=float("inf"))  # fmt: skip
         self.assertEqual(info1["iterations"], 2)  # twice running
         self.assertTrue(info1["converged"])
+        # no cap (the default): until converged, past where a cap of 10 stops (11 iterations here)
+        _, info2 = ix.occupancy.mlem(d, cand, pred, ring_j, pos, scan, dims, f0, None, 8, log=lambda m: None,
+                                      tol=0.1)  # fmt: skip
+        self.assertTrue(info2["converged"])
+        self.assertGreater(info2["iterations"], 10)
+        self.assertLessEqual(info2["remaining"], 0.1)
         # the estimate of the deviance still to fall decreases as the fit converges, and is never negative
         rem = [float(m.split("~")[1].split(" ")[0]) for m in msgs]
         self.assertTrue(all(x >= 0 for x in rem))
@@ -661,8 +667,8 @@ class TestProvenance(unittest.TestCase):
                         if k in values or (p.kind == p.KEYWORD_ONLY and k not in ("command", "log", "callback", "check"))}  # fmt: skip
                 recorded.update(opts)
                 path = os.path.join(tmp, f"x_{stage}.h5")
-                with h5py.File(path, "w") as h:
-                    write_provenance(h, stage, source, opts, {})
+                with h5py.File(path, "w") as h:  # a filter records how many iterations its fit was allowed
+                    write_provenance(h, stage, source, opts, {"iterations": "until converged"} if stage == "filter" else {})
                 source = path
             args = parse_args(shlex.split(ix.stages.run_command(source))[3:])
             # a plain fit from before the levels: the same fit, of the grid's orientations on one level
@@ -671,6 +677,13 @@ class TestProvenance(unittest.TestCase):
                 write_provenance(h, "fit", os.path.join(tmp, "x_filter.h5"), {"cand": 64, "coarse": 1}, {})
             old = parse_args(shlex.split(ix.stages.run_command(path))[3:])
             self.assertEqual((old.refine_to, old.levels, old.cand), (0.0, 0, 64))
+            # a filter from before its fit ran to convergence ran 20 iterations; one with a cap, that cap
+            for name, resolved, opts, want in (("old_filter", {}, {}, 20),
+                                               ("cap_filter", {"iterations": 50}, {"filter_iter": 50}, 50)):  # fmt: skip
+                path = os.path.join(tmp, f"{name}.h5")
+                with h5py.File(path, "w") as h:
+                    write_provenance(h, "filter", os.path.join(tmp, "x_search.h5"), opts, resolved)
+                self.assertEqual(parse_args(shlex.split(ix.stages.run_command(path))[3:]).filter_iter, want)
             # a local search or a coarse fit: no longer in the fit stage, so run cannot remake them
             for name, stage, opts in (("ls", "localsearch", {"cover": 0.95}), ("coarse", "fit", {"coarse": 4})):
                 path = os.path.join(tmp, f"{name}.h5")

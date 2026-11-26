@@ -714,10 +714,10 @@ def _squarem_point(f: jax.Array, f1: jax.Array, f2: jax.Array, step_max: float) 
 
 
 def squarem(
-    step: Callable, f: jax.Array, n_iter: int, log: Callable = print, label: str = "MLEM",
+    step: Callable, f: jax.Array, n_iter: int | None = None, log: Callable = print, label: str = "MLEM",
     callback: Callable | None = None, tol: float = 1.0,
 ) -> tuple[jax.Array, dict]:  # fmt: skip
-    """Iterate an MLEM update ``step``, accelerated by SQUAREM, until it converges or ``n_iter`` iterations.
+    """Iterate an MLEM update ``step``, accelerated by SQUAREM, until it converges (or ``n_iter`` iterations, if given).
 
     Each iteration is a SQUAREM step (Varadhan and Roland, 2008) [1]_: two MLEM updates f1, f2
     from f; the point ``f - 2 a r + a^2 v`` with ``r = f1 - f``, ``v = f2 - 2 f1 + f`` and ``a = -norm(r) / norm(v)``
@@ -736,7 +736,8 @@ def squarem(
     estimate alone can be fooled: the first iteration after a start sees only the fast modes, and SQUAREM's
     alternating steps make it swing), a deviance
     (twice a log-likelihood ratio) too small for the data to tell from the optimum. Stopping at ``n_iter`` first is a
-    filter (theory page, likelihood), reported as not converged.
+    filter (theory page, likelihood), reported as not converged. With no cap, a run's time limit is the guard: that
+    the estimate always reaches ``tol`` in float32 is not established (theory page, likelihood).
 
     Parameters
     ----------
@@ -745,7 +746,7 @@ def squarem(
     f
         Starting occupancies (any shape)
     n_iter
-        At most this many SQUAREM iterations (3 MLEM updates each)
+        At most this many SQUAREM iterations (3 MLEM updates each); None: until converged
     log
         Progress messages, one per iteration: its SQUAREM step length, whether the step was taken, the deviance, and
         the estimated deviance still to fall
@@ -755,7 +756,8 @@ def squarem(
         Called as ``callback(iteration, f, deviance)`` after each iteration (1, 2, ...), with the deviance before its
         last MLEM update, e.g. to record the fit's progress
     tol
-        Stop once the estimated deviance still to fall is at most this; 0: run all ``n_iter`` (unless exactly converged)
+        Stop once the estimated deviance still to fall is at most this; 0: run all ``n_iter`` (unless exactly
+        converged), and with ``n_iter`` None, until exactly converged
 
     Returns
     -------
@@ -773,7 +775,8 @@ def squarem(
     """
     step_max = float("inf")  # no cap until a step is refused
     remaining, it, below, dev_prev = float("inf"), 0, 0, float("inf")
-    for it in range(1, n_iter + 1):
+    while n_iter is None or it < n_iter:
+        it += 1
         f1, _, delta0 = step(f)
         f2, dev1, delta1 = step(f1)
         remaining = remaining_deviance(delta0, delta1)  # at f1: f ends no worse than f2 or fn, each below f1
@@ -817,7 +820,7 @@ def convergence_message(label: str, info: dict, tol: float) -> str:
 
 def mlem(
     d: jax.Array, cand: jax.Array, pred: tuple, ring_j: jax.Array, pos: jax.Array, scan: dict, dims: tuple,
-    f0: jax.Array, n_iter: int, vb: int, log: Callable = print, censor: float = 0.0, callback: Callable | None = None,
+    f0: jax.Array, n_iter: int | None, vb: int, log: Callable = print, censor: float = 0.0, callback: Callable | None = None,
     saturated: jax.Array | None = None, tol: float = 1.0,
 ) -> tuple[jax.Array, dict]:  # fmt: skip
     """Fit occupancies by MLEM (``f <- f A^T(d / A f) / A^T 1``), accelerated by SQUAREM (:func:`squarem`).
@@ -837,7 +840,7 @@ def mlem(
     f0
         [Nv, K] starting occupancies
     n_iter
-        At most this many SQUAREM iterations (3 MLEM updates each)
+        At most this many SQUAREM iterations (3 MLEM updates each); None: until converged (:func:`squarem`)
     log
         Progress messages
     censor
@@ -980,7 +983,7 @@ def fit_occupancy(
     scan: dict,
     dims: tuple,
     k: int = 64,
-    n_iter: int = 10,
+    n_iter: int | None = None,
     block_bytes: float = 1e9,
     qc: int = 16,
     log: Callable = print,
@@ -1012,7 +1015,7 @@ def fit_occupancy(
     k
         Candidates per voxel (at most the number of orientations; fewer orientations, fewer candidates)
     n_iter
-        At most this many MLEM iterations (SQUAREM, :func:`mlem`)
+        At most this many SQUAREM iterations per fit (:func:`mlem`); None: until converged
     block_bytes
         Memory for one block of voxels' system entries
     qc

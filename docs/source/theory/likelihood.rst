@@ -196,7 +196,7 @@ The global orientation fit and the likelihood ratio
 ---------------------------------------------------
 
 Before any voxel is fitted, the dty rows are summed and every orientation above chance completeness
-(:doc:`search`) gets one global occupancy :math:`g_q`, by the same MLEM with SQUAREM (20 iterations). Like the voxel fit it
+(:doc:`search`) gets one global occupancy :math:`g_q`, by the same MLEM with SQUAREM, until it converges (below). Like the voxel fit it
 is intensity-aware and explains overlapping spots jointly. An orientation's occupancy grows with its grain's volume,
 so orientations are kept not by how much there is of them but by how much the fit needs them: the increase in
 deviance if that orientation alone were removed, the others fixed,
@@ -314,17 +314,27 @@ iterations running, and, after pricing, the rigorous bound :eq:`ls-gap` beside i
 contraction from iteration to iteration, but the two plain updates that measure it are plain MLEM. The deviance
 counts in the histogram's units (monitor-normalised sums of counts: the Poisson approximation above).
 
-**Filter:** a fit that reaches its iteration cap (``n_iter``) before :math:`\hat{G} \le` ``tol`` has stopped early. Early
+**Anri's choice:** every MLEM (the global orientation fit, the refinement's rounds, every level of the voxel fit and
+its refits after pricing) runs until it converges by default (``n_iter`` None). A cap may be given
+(``n_iter``: the fit's ``--iter``, the filter's ``--filter-iter``).
+
+**Filter:** a fit that reaches its iteration cap before :math:`\hat{G} \le` ``tol`` has stopped early. Early
 stopping keeps the well-determined part of the occupancies and leaves the rest near its start: an implicit spectral
 filter, as in emission tomography, where noise grows with iterations. Each fit logs whether it converged, in how
-many iterations and :math:`\hat{G}`; the log is in the stage's provenance. The cap is a guard on cost, not a choice
+many iterations and :math:`\hat{G}`; the log is in the stage's provenance. A cap is a guard on cost, not a choice
 of regularisation: raise it, never lower it, until every level converges.
+
+**Not established:** that :math:`\hat{G}` always reaches ``tol`` in float32. Near convergence each update's relative
+change approaches its own rounding :math:`\eta` (the sums of :math:`A^T(d/\mu)`), so :math:`\delta` floors at about
+:math:`2\eta^2\sum_b\hat\mu_b` and :math:`\rho` measured from it is noise. On AP1_1 (:math:`\sum_b d_b = 7 \times
+10^{10}`) that is :math:`10^{-3}` to :math:`10^{-1}` for :math:`\eta = 10^{-7}` to :math:`10^{-6}`, below ``tol``; on
+data a hundred times larger it may not be. Until it is measured, a run's time limit is the guard.
 
 What is left out
 ----------------
 
-- **Regularisation**: none by design (:doc:`indexing`); an iteration cap reached before convergence is a filter
-  (above).
+- **Regularisation**: none by design (:doc:`indexing`); an iteration cap, if given and reached before convergence, is
+  a filter (above).
 - **Uncertainties** of the occupancies: not computed.
 - **Voxels outside the mask** (:doc:`populations`) are not fitted; their intensity has to go somewhere, and a mask that
   is too small piles it onto its edge.
