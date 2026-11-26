@@ -745,7 +745,7 @@ def stage_search(
 # ------------------------------------------------------------------------------------------------------------ 3. filter
 def stage_filter(
     search_file: str, out: str | None = None, *, prune: str = "likelihood", min_comp: float | None = None,
-    min_lr: float = 25.0, keep: int = 100000, censor: float | None = None, filter_iter: int | None = None,
+    min_lr: float = 25.0, keep: int = 100000, censor: float | None = None, filter_iter: int | None = 300,
     command: str | None = None, log: Callable = print,
 ) -> str:  # fmt: skip
     """Choose the orientations for the fit.
@@ -777,7 +777,8 @@ def stage_filter(
         pixels_in_spot x that pixel for another segmentation. 0: empty bins are zeros (plain Poisson)
     filter_iter
         At most this many SQUAREM iterations in the global orientation fit, and in the fit stage's refinement rounds
-        (the same fit); None: until converged (theory page, likelihood: a cap reached first is a filter)
+        (the same fit); None: until converged, which a boundary tail can make thousands (theory page, likelihood: a
+        cap reached first is a filter)
     command, log
         See :func:`stage_histogram`
 
@@ -842,7 +843,7 @@ def stage_filter(
 # --------------------------------------------------------------------------------------------------------------- 4. fit
 def stage_fit(
     filter_file: str, out: str | None = None, *, y0: float | str | None = None, drift: str | None = None,
-    cand: int = 256, n_iter: int | None = None, tol: float = 1.0, price_rounds: int | None = 1, price_eps: float = 1e-4,
+    cand: int = 256, n_iter: int | None = 10, tol: float = 1.0, price_rounds: int | None = 1, price_eps: float = 1e-4,
     refine_to: float = 0.3, levels: int = 1, min_share: float = 0.01, per_voxel: int = 16, beam: float = 0.0,
     mask: str | None = "disc", pad: float = 0.0, absorption: bool = True, mu: float | None = None,
     block_gb: float = 1.0, censor: float | None = None, save_model: bool = False, command: str | None = None,

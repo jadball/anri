@@ -460,6 +460,29 @@ def test_remaining_deviance():
     assert is_zero(sp.simplify((bound - gap2).subs(r1, r2 - t) - d1 * t / (2 * (1 - r2) * (1 - r2 + t))))
 
 
+def test_boundary_mode():
+    """lik-boundary: at f_1 = 0, MLEM's Jacobian row of column 1 is (0, S_1), so its eigenvalue is S_1 = 1 - eps; the
+    deviance's derivative along f_1 is 2 n_1 (1 - S_1) (so the gap is 2 n eps f to first order). One boundary column,
+    f -> (1 - eps) f: delta = 2 n eps^2 f, delta' / delta = 1 - eps, and remaining_deviance's G-hat at f_1 is
+    (1 + sqrt(1 - eps)) / 2 times the gap there. Symbolic: the 3-bin, 2-column system above, then one column."""
+    x1 = sp.Symbol("x1", nonnegative=True)
+    F = sp.Matrix([f[0], x1])  # column 0 interior, column 1 at the boundary
+    norm = A.T * sp.ones(3, 1)
+    S1 = (A.T * sp.Matrix([d[b] / (A * F)[b] for b in range(3)]))[1] / norm[1]
+    J = _mlem(F).jacobian([f[0], x1]).subs(x1, 0)
+    assert is_zero(sp.simplify(J[1, 0]))
+    assert is_zero(sp.simplify(J[1, 1] - S1.subs(x1, 0)))
+    assert is_zero(sp.simplify(-2 * sp.diff(_loglik(F), x1) - 2 * norm[1] * (1 - S1)))  # D = -2 l + const
+    n_, f_, s = sp.symbols("n f s", positive=True)  # s = sqrt(1 - eps), 0 < s < 1
+    eps = 1 - s**2
+    f1, f2 = (1 - eps) * f_, (1 - eps) ** 2 * f_
+    delta0, delta1 = 2 * n_ * (f1 - f_) ** 2 / f_, 2 * n_ * (f2 - f1) ** 2 / f1  # step_decrease's
+    assert is_zero(sp.simplify(delta0 - 2 * n_ * eps**2 * f_))
+    assert is_zero(sp.simplify(delta1 / delta0 - (1 - eps)))
+    G = delta1 / (2 * (1 - sp.sqrt(sp.simplify(delta1 / delta0))))  # remaining_deviance(delta0, delta1)
+    assert is_zero(sp.simplify(G - (1 + s) / 2 * (2 * n_ * eps * f1)))
+
+
 def test_remaining_deviance_code():
     """remaining_deviance and step_decrease against lik-converged."""
     import jax.numpy as jnp

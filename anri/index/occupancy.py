@@ -991,7 +991,7 @@ def fit_occupancy(
     scan: dict,
     dims: tuple,
     k: int = 64,
-    n_iter: int | None = None,
+    n_iter: int | None = 10,
     block_bytes: float = 1e9,
     qc: int = 16,
     log: Callable = print,

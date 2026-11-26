@@ -196,7 +196,7 @@ The global orientation fit and the likelihood ratio
 ---------------------------------------------------
 
 Before any voxel is fitted, the dty rows are summed and every orientation above chance completeness
-(:doc:`search`) gets one global occupancy :math:`g_q`, by the same MLEM with SQUAREM, until it converges (below). Like the voxel fit it
+(:doc:`search`) gets one global occupancy :math:`g_q`, by the same MLEM with SQUAREM (300 iterations by default, below). Like the voxel fit it
 is intensity-aware and explains overlapping spots jointly. An orientation's occupancy grows with its grain's volume,
 so orientations are kept not by how much there is of them but by how much the fit needs them: the increase in
 deviance if that orientation alone were removed, the others fixed,
@@ -310,25 +310,61 @@ underestimated, by up to the factor :math:`(1 - \rho)/(1 - \rho_{\max})`. It is 
 fast modes dominate :math:`\delta`, and along near-null directions (near-duplicate orientations, :eq:`ls-start`),
 where :math:`\rho_{\max} \to 1`. On a half-sample phantom it swung from 6 to 251 between successive iterations while
 the deviance fell by tens to hundreds per iteration. Hence the deviance's own fall as a second condition, two
-iterations running, and, after pricing, the rigorous bound :eq:`ls-gap` beside it. SQUAREM's extrapolation changes the
-contraction from iteration to iteration, but the two plain updates that measure it are plain MLEM. The deviance
+iterations running, and, after pricing, the rigorous bound :eq:`ls-gap` beside it. The two plain updates that measure
+it are plain MLEM, but each SQUAREM iteration starts them afresh from an extrapolated point, the case just named: on
+the global orientation fit of AP1_1 (L-PBF 316L), after 300 iterations, :math:`\hat{G}` read 100 to 600 between
+iterations where 300 plain updates from the same point read a steady 1200 to 2200. The deviance
 counts in the histogram's units (monitor-normalised sums of counts: the Poisson approximation above).
 
-**Anri's choice:** every MLEM (the global orientation fit, the refinement's rounds, every level of the voxel fit and
-its refits after pricing) runs until it converges by default (``n_iter`` None). A cap may be given
-(``n_iter``: the fit's ``--iter``, the filter's ``--filter-iter``).
+**Boundary modes.** The quadratic model above holds where the optimum is interior, :math:`f^*_j > 0`. A column whose
+optimum is :math:`f^*_j = 0` (an orientation the data do not need: :eq:`ls-kkt` holds there with a score
+:math:`S_j(f^*) = [A^T\rho]_j / n_j = 1 - \epsilon_j`, :math:`n_j = [A^T\mathbf{1}]_j`, :math:`\epsilon_j \ge 0`) is
+not: the deviance's gradient does not vanish along it, and MLEM, :math:`f_j \leftarrow f_j S_j`, contracts it by
+:math:`S_j`. At :math:`f_j = 0` the update's Jacobian has :math:`\partial f'_j / \partial f_k = S_j \delta_{jk}`, so
+its eigenvalues are the interior modes' :math:`\rho` and the boundary columns' :math:`1 - \epsilon_j`. For one such
+column, to first order in :math:`f_j`,
+
+.. math::
+    :label: lik-boundary
+
+    D - D^* = 2 n_j \epsilon_j f_j, \qquad \delta_j = 2 n_j \epsilon_j^2 f_j, \qquad
+    \frac{\delta'_j}{\delta_j} = 1 - \epsilon_j, \qquad
+    \hat{G} = \frac{1 + \sqrt{1 - \epsilon_j}}{2}\,(D - D^*).
+
+So :math:`\hat{G}` reads a boundary mode to within a factor between 1/2 and 1, exactly as :math:`\epsilon_j \to 0`,
+but it falls only by :math:`1 - \epsilon_j` per update: about :math:`\ln(\hat{G} / \texttt{tol}) / \epsilon_j`
+updates to converge. An orientation nearly as good as those it borrows its light from (:math:`\epsilon_j \ll 1`)
+keeps the fit going long after everything else has converged. Wherever the optimum is sparse (the global fit's
+hundreds of thousands of orientations, a voxel's candidates) such columns are to be expected.
+
+**Proof:** ``tests/theory/test_likelihood.py::test_boundary_mode`` (the Jacobian at :math:`f_j = 0`; the gap's
+first-order term from the gradient :math:`2 n_j (1 - S_j)`; :math:`\delta_j`, its ratio and :math:`\hat{G}`'s factor).
+
+**Code:** :func:`anri.index.occupancy.remaining_deviance`, :func:`anri.index.occupancy.squarem`.
+
+On AP1_1's global orientation fit after 300 SQUAREM iterations, 92.6 % of :math:`\delta` was in the 10669 columns
+falling on two updates running, holding 0.017 % of the occupancy, with :math:`\epsilon` (weighted by :math:`\delta`)
+:math:`7.2 \times 10^{-4}`: about 1400 updates per e-fold, matching the steady :math:`\rho^2 = 0.9992` of plain MLEM
+from the same point. :math:`\delta` summed in float64 agreed with float32 to :math:`3 \times 10^{-7}`: the tail was
+these columns, not rounding.
+
+Setting a boundary column to 0 would end its tail at once, but no rule from two updates can tell it apart: an interior
+column approaching its optimum from above also falls at a steady rate, :math:`1 - S` shrinking by its :math:`\rho`
+per update, so where :math:`\rho \to 1` the two look the same. A rule that zeroed such columns, tried on a small
+phantom, zeroed columns holding real occupancy; it is not used.
+
+**Anri's choice:** every MLEM has an iteration cap by default: 300 SQUAREM iterations for the global orientation fit
+and the refinement's rounds (the filter's ``--filter-iter``), 10 for each level of the voxel fit and each refit after
+pricing (the fit's ``--iter``). ``n_iter`` None runs until converged, which a boundary tail can make thousands of
+iterations: on AP1_1 the global fit's choice of orientations changed by 4 % from 20 to 300 iterations and 0.4 % from
+100 to 300, while :math:`\hat{G}` reached about 150 by 300; each level of the voxel fit costs about as much per
+iteration as the global fit does in total.
 
 **Filter:** a fit that reaches its iteration cap before :math:`\hat{G} \le` ``tol`` has stopped early. Early
 stopping keeps the well-determined part of the occupancies and leaves the rest near its start: an implicit spectral
 filter, as in emission tomography, where noise grows with iterations. Each fit logs whether it converged, in how
 many iterations and :math:`\hat{G}`; the log is in the stage's provenance. A cap is a guard on cost, not a choice
 of regularisation: raise it, never lower it, until every level converges.
-
-**Not established:** that :math:`\hat{G}` always reaches ``tol`` in float32. Near convergence each update's relative
-change approaches its own rounding :math:`\eta` (the sums of :math:`A^T(d/\mu)`), so :math:`\delta` floors at about
-:math:`2\eta^2\sum_b\hat\mu_b` and :math:`\rho` measured from it is noise. On AP1_1 (:math:`\sum_b d_b = 7 \times
-10^{10}`) that is :math:`10^{-3}` to :math:`10^{-1}` for :math:`\eta = 10^{-7}` to :math:`10^{-6}`, below ``tol``; on
-data a hundred times larger it may not be. Until it is measured, a run's time limit is the guard.
 
 What is left out
 ----------------

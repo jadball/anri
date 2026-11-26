@@ -62,7 +62,7 @@ def children(U: ArrayLike, step: float) -> np.ndarray:
 
 def refine(data: ArrayLike, U: np.ndarray, comp: np.ndarray, step: float, worst: float, refine_to: float, B: ArrayLike,
            rings: dict, geom: dict, bins: tuple, etacut: float, min_lr: float, keep: int, censor: float = 0.0,
-           n_iter: int | None = None, log: Callable = print) -> tuple:  # fmt: skip
+           n_iter: int | None = 300, log: Callable = print) -> tuple:  # fmt: skip
     """Refine orientations on the row-summed data until their worst-case error is at most refine_to.
 
     Each round replaces every orientation by its 27 children, fits them all to the row-summed histogram

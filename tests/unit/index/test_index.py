@@ -291,7 +291,7 @@ class TestOccupancy(unittest.TestCase):
                                       tol=float("inf"))  # fmt: skip
         self.assertEqual(info1["iterations"], 2)  # twice running
         self.assertTrue(info1["converged"])
-        # no cap (the default): until converged, past where a cap of 10 stops (11 iterations here)
+        # no cap (n_iter None): until converged, past where a cap of 10 stops (11 iterations here)
         _, info2 = ix.occupancy.mlem(d, cand, pred, ring_j, pos, scan, dims, f0, None, 8, log=lambda m: None,
                                       tol=0.1)  # fmt: skip
         self.assertTrue(info2["converged"])

@@ -129,8 +129,8 @@ def _filter_options(p: argparse.ArgumentParser) -> None:
                    "chance level (raising it drops decoys, and small grains, which have lower completeness)")  # fmt: skip
     p.add_argument("--min-lr", type=float, default=25.0, help="likelihood ratio needed to keep an orientation (default 25, "
                    "about 5 sigma)")  # fmt: skip
-    p.add_argument("--filter-iter", type=int, help="at most this many SQUAREM iterations in the global orientation fit, "
-                   "and in the fit stage's refinement rounds (default: until converged). A fit that reaches it first "
+    p.add_argument("--filter-iter", type=int, default=300, help="at most this many SQUAREM iterations in the global "
+                   "orientation fit, and in the fit stage's refinement rounds (default 300). A fit that reaches it first "
                    "is logged as not converged: stopping early is a filter")  # fmt: skip
 
 
@@ -147,8 +147,9 @@ def _fit_options(p: argparse.ArgumentParser) -> None:
         "--iter",
         dest="n_iter",
         type=int,
+        default=10,
         help="at most this many MLEM iterations at each level and after each pricing round, SQUAREM-accelerated (3 MLEM "
-        "updates each; default: until converged). A level that reaches it before --tol is logged as not converged: "
+        "updates each; default 10). A level that reaches it before --tol is logged as not converged: "
         "stopping early is a filter",
     )
     p.add_argument("--price-rounds", type=int, default=1, help="at the last level, price every orientation in every "
