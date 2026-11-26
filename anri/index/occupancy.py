@@ -402,6 +402,18 @@ def _ones_block(
     return acc
 
 
+def _scores(r: jax.Array, ch: tuple, ring_j: jax.Array, pos_b: jax.Array, scan: dict, dims: tuple) -> tuple:
+    """Return ``A^T r`` and ``A^T 1`` [vb, qc] of one chunk of orientations ``ch`` for a block of voxels.
+
+    One reduction over the pair ``(w r, w)``: with two, XLA writes the system entries to memory and reads them back
+    (pricing on AP1_1: 7.0 s per block against 1.7 s). The sums differ from two separate ones by rounding only.
+    """
+    e, o, u, w = ch
+    idx, wt = system(e[None], o[None], u[None], w[None], ring_j, pos_b, scan, *dims)
+    nd = jnp.sum(wt[..., None] * jnp.stack([take_cells(r, idx), jnp.ones_like(wt)], -1), (2, 3))
+    return nd[..., 0], nd[..., 1]
+
+
 @partial(jax.jit, static_argnames=("dims", "qc", "k"))
 def _top_block(
     r: jax.Array, pos_b: jax.Array, pred: tuple, ring_j: jax.Array, scan: dict, dims: tuple, qc: int, k: int
@@ -409,10 +421,8 @@ def _top_block(
     """Compute A^T r / A^T 1 for one block of voxels and every orientation, and keep each voxel's top k."""
 
     def one(ch: tuple) -> jax.Array:
-        e, o, u, w = ch
-        idx, wt = system(e[None], o[None], u[None], w[None], ring_j, pos_b, scan, *dims)
-        num = jnp.sum(wt * take_cells(r, idx), (2, 3))
-        return num / jnp.maximum(jnp.sum(wt, (2, 3)), 1e-30)
+        num, den = _scores(r, ch, ring_j, pos_b, scan, dims)
+        return num / jnp.maximum(den, 1e-30)
 
     s = jax.lax.map(one, tuple(_chunks(p, qc) for p in pred))  # [Nq / qc, vb, qc]
     val, ind = jax.lax.top_k(jnp.moveaxis(s, 0, 1).reshape(pos_b.shape[0], -1), k)
@@ -485,10 +495,8 @@ def _price_block(
 
     def chunk(carry: tuple, ch: tuple) -> tuple:
         sv, si, s_all = carry
-        (e, o, u, w), c = ch
-        idx, wt = system(e[None], o[None], u[None], w[None], ring_j, pos_b, scan, *dims)
-        num = jnp.sum(wt * take_cells(r, idx), (2, 3))  # [vb, qc]
-        den = jnp.sum(wt, (2, 3))
+        p, c = ch
+        num, den = _scores(r, p, ring_j, pos_b, scan, dims)  # [vb, qc]
         q = c * qc + jnp.arange(qc, dtype=jnp.int32)
         s = (num / jnp.maximum(den, 1e-30)).astype(dt)  # wt may be float64 (jax_enable_x64)
         out = jnp.any(held[:, :, None] == q[None, None, :], 1) | (den <= 0)  # candidates, and columns seeing nothing
