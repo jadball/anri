@@ -2059,6 +2059,45 @@ def test_split_precond():
     assert is_zero(sp.simplify((L.inv() * M * L.inv()) * (L * N * L) - L.inv() * (M * N) * L))
 
 
+def test_resolution():
+    """rf-resolution, rf-null-bias. (1) |J_n(x)| <= (x / 2)^n / n! at 30 digits for n = 2, 5, 10, 20 and x = 0.5, 3, 8,
+    15, and its fall beyond n = x (the ratio of successive bounds x / (2 (n + 1)) < 1/2 there). (2) 2 M' samples
+    against m (2 rho R + 1) unknowns: rho_max = (M' / m - 1/2) / R; with R = D / 2, Delta = pi / rho_max =
+    pi m D / (2 M' - m), and Delta <= 1 iff D <= (2 M' - m) / (pi m). (3) A rank-deficient G (2 x 3): the
+    minimum-change solution from Y_ref, Y_ref + G^+ (G Y - G Y_ref), is P Y + (I - P) Y_ref with P = G^+ G, a
+    symmetric idempotent, so |P v|^2 = |v|^2 - |(I - P) v|^2 <= |v|^2. (4) A functional a = G^T c is unbiased:
+    a^T (I - P) = 0. (5) Ni, 30 rings: M' = 868, m = 6: 92 voxels; D = 348: Delta = 3.8."""
+    import mpmath
+
+    mpmath.mp.dps = 30
+    for n in (2, 5, 10, 20):
+        for xv in ("0.5", "3", "8", "15"):
+            x = mpmath.mpf(xv)
+            assert abs(mpmath.besselj(n, x)) <= (x / 2) ** n / mpmath.factorial(n)
+    n_, x_ = sp.symbols("n x", positive=True)
+    ratio = ((x_ / 2) ** (n_ + 1) / sp.factorial(n_ + 1)) / ((x_ / 2) ** n_ / sp.factorial(n_))
+    assert is_zero(sp.gammasimp(ratio) - x_ / (2 * (n_ + 1)))
+    Mp, m, R, D, rho = sp.symbols("Mp m R D rho", positive=True)
+    rho_max = sp.solve(sp.Eq(2 * Mp, m * (2 * rho * R + 1)), rho)[0]
+    assert is_zero(rho_max - (Mp / m - sp.Rational(1, 2)) / R)
+    delta = sp.pi / rho_max.subs(R, D / 2)
+    assert is_zero(sp.simplify(delta - sp.pi * m * D / (2 * Mp - m)))
+    assert is_zero(sp.solve(sp.Eq(delta, 1), D)[0] - (2 * Mp - m) / (sp.pi * m))
+    G = sp.Matrix([[1, 1, 0], [0, 0, 1]])
+    Gp = G.pinv()
+    P = Gp * G
+    Y = sp.Matrix(sp.symbols("y0:3", real=True))
+    Yr = sp.Matrix(sp.symbols("r0:3", real=True))
+    Yhat = Yr + Gp * (G * Y - G * Yr)
+    assert is_zero(Yhat - (P * Y + (sp.eye(3) - P) * Yr))
+    assert is_zero(P - P.T) and is_zero(P * P - P)
+    v = Y - Yr
+    assert is_zero((P * v).dot(P * v) - (v.dot(v) - ((sp.eye(3) - P) * v).dot((sp.eye(3) - P) * v)))
+    c = sp.Matrix(sp.symbols("c0:2", real=True))
+    assert is_zero((G.T * c).T * (sp.eye(3) - P))
+    assert rounds_to((2 * 868 - 6) / (6 * sp.pi), "92") and rounds_to(sp.pi * 6 * 348 / (2 * 868 - 6), "3.8")
+
+
 def test_blocks():
     """rf-blocks: a box's model coefficients are its window at each source's spot times the source's own factors, so
     G = Phi D, G^T = D Phi^T; sources of another component (window 0 there, beyond R W) leave G block-diagonal.

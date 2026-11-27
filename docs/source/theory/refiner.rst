@@ -916,6 +916,56 @@ along the ring, as in a deformed grain, not where it coincides.
 **Proof:** ``tests/theory/test_refiner.py::test_count`` (the Friedel mate's rays and signs, symbolic; the counts'
 arithmetic; the numbers).
 
+**Resolution in a merged domain.** The count says whether a domain's fields are determined voxel by voxel; when they
+are not, the Fourier slice says what is. Let a field of :math:`m` components :math:`\vec{e}(\vec{x})` (:math:`m = 1`
+for :math:`V`, 3 for a row of the first moments, 6 for the metric) be supported in a disc of radius :math:`R = D/2`
+voxels. A reflection with distinct rays sees the scalar :math:`\vec{q}_h^T\vec{e}`, and its rows' transform is that of
+:math:`\vec{q}_h^T\hat{\vec{e}}(\vec{k})` on the line through the origin normal to its rays: two points of every circle
+:math:`|\vec{k}| = \rho`. On that circle :math:`\hat{\vec{e}}` is a sum of angular harmonics :math:`e^{in\psi}`, each
+an integral of :math:`J_n(\rho r)` over :math:`r \le R`, and :math:`|J_n(x)| \le (x/2)^n/n!` makes those with
+:math:`|n| > \rho R` negligible. So the circle carries about :math:`m(2\rho R + 1)` unknowns against :math:`2M'`
+samples, and
+
+.. math::
+    :label: rf-resolution
+
+    \rho_{\max} = \frac{M'/m - 1/2}{R}, \qquad
+    \Delta = \frac{\pi}{\rho_{\max}} = \frac{\pi m D}{2M' - m}\ \text{voxels}, \qquad
+    \Delta \le 1 \iff D \le \frac{2M' - m}{\pi m}:
+
+below :math:`\rho_{\max}` every frequency is determined where the :math:`\vec{q}_h` of the reflections near each
+direction span the :math:`m` components; above it only frequencies near the reflections' own lines are. The
+half-period :math:`\Delta`, the smallest feature resolved in every direction, grows linearly with the domain's width.
+Full resolution needs half the width :eq:`rf-count` allows, which is necessary only. For Ni with 30 rings
+(:math:`M' = 868`) the metric (:math:`m = 6`) is resolved voxel by voxel up to 92 voxels across; in a domain 348
+voxels across (z45's largest grain), :math:`\Delta = 3.8` voxels.
+
+**Proof:** ``tests/theory/test_refiner.py::test_resolution`` (the Bessel bound and its fall, at 30 digits; the count of
+unknowns and samples on a circle; the numbers).
+
+What an estimate gives there is a projection. With :math:`\matr{G}` rank-deficient there is no left inverse, and any
+solution of the normal equations reached from :math:`\vec{Y}_{\text{ref}}` (the start, or a prior) is
+
+.. math::
+    :label: rf-null-bias
+
+    \hat{\vec{Y}} = \matr{P}\vec{Y} + (\matr{I} - \matr{P})\vec{Y}_{\text{ref}}, \qquad
+    \operatorname{E}[\hat{\vec{Y}}] - \vec{Y} = -(\matr{I} - \matr{P})(\vec{Y} - \vec{Y}_{\text{ref}}), \qquad
+    \|\matr{P}(\vec{Y} - \vec{Y}_{\text{ref}})\| \le \|\vec{Y} - \vec{Y}_{\text{ref}}\|,
+
+with :math:`\matr{P}` the projector on the row space (in the solver's metric). A combination whose functional lies in
+the row space is unbiased; the domain's mean (:math:`\vec{k} = 0`, seen by every reflection) is one. Finer variation is
+pulled towards the reference, in total never enlarged, though single voxels can over- or undershoot and the
+components can mix (the projector couples them). So a map of a large merged domain is smoothed to about
+:math:`\Delta` and damped towards its start, whatever the solver; the guard is to report each merged domain's
+:math:`\Delta`, computed from its own reflections' angles and :math:`\vec{q}_h` (the reflections near each direction must
+span the components), beside its map. Separated populations (deformed grains whose light the windows separate) are
+not limited this way.
+
+**Proof:** ``tests/theory/test_refiner.py::test_resolution`` (the Bessel bound and its decay, at 30 digits; the count
+of unknowns and samples on a circle and the resolution, symbolic; the projection's bias and norm for a
+rank-deficient system, symbolic; a functional in the row space unbiased; the numbers).
+
 The weak directions
 -------------------
 
