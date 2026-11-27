@@ -1916,6 +1916,43 @@ def test_window_width():
     assert rounds_to(sp.sqrt(corner), "3.68")
 
 
+def test_window_truncate():
+    """rf-truncate: phi(r) = exp(-r^2 / 2 W^2) falls for r > 0 and its gradient's length (r / W^2) phi falls for
+    r > W, so beyond r = R W (R >= 1) they are at most exp(-R^2 / 2) and (R / W) exp(-R^2 / 2); exp(-18) = 1.5e-8
+    (R = 6)."""
+    r, W, R = sp.symbols("r W R", positive=True)
+    phi = sp.exp(-(r**2) / (2 * W**2))
+    grad = r / W**2 * phi
+    assert is_zero(sp.diff(phi, r) + r / W**2 * phi)  # -(r / W^2) phi < 0 for r > 0
+    assert is_zero(sp.diff(grad, r) - (1 - r**2 / W**2) * phi / W**2)  # < 0 for r > W
+    assert is_zero(phi.subs(r, R * W) - sp.exp(-(R**2) / 2))
+    assert is_zero(grad.subs(r, R * W) - R / W * sp.exp(-(R**2) / 2))
+    assert rounds_to(sp.exp(-18), "1.5e-8")
+
+
+def test_blocks():
+    """rf-blocks: a box's model coefficients are its window at each source's spot times the source's own factors, so
+    G = Phi D, G^T = D Phi^T; sources of another component (window 0 there, beyond R W) leave G block-diagonal.
+    Three boxes and three sources, two components ({0, 1} and {2}), symbolic."""
+    phi = sp.Matrix(3, 3, lambda k, j: sp.Symbol(f"p{k}{j}", positive=True) if (k < 2) == (j < 2) else 0)
+    dd = sp.symbols("d0:3", real=True)  # each source's beam weight x |F|^2 A x fade x feature coefficient
+    y = sp.Matrix(sp.symbols("y0:3", real=True))  # each source's moment
+    model = sp.Matrix([sum(phi[k, j] * dd[j] * y[j] for j in range(3)) for k in range(3)])
+    G = phi * sp.diag(*dd)
+    assert is_zero(model - G * y)
+    assert is_zero(G.T - sp.diag(*dd) * phi.T)
+    assert G[0, 2] == 0 and G[1, 2] == 0 and G[2, 0] == 0 and G[2, 1] == 0
+
+
+def test_block_cost():
+    """rf-block-cost: a block of m spots has m boxes each meeting m sources, so sum over blocks of m^2 is the sum over
+    boxes of their block's m (for any block sizes; here 1, 4, 7 and a symbolic m)."""
+    m, j = sp.symbols("m j", positive=True, integer=True)
+    assert sp.summation(m, (j, 1, m)) == m**2
+    sizes = [1, 4, 7]
+    assert sum(s**2 for s in sizes) == sum(s for s in sizes for _ in range(s))
+
+
 def test_width_check():
     """rf-width-check: two systems T = G Y + D + x and T' = G' Y + D' + x' with the same unknowns Y and left inverses
     A G = I, A' G' = I give A T - A' T' = A D - A' D' + (A x - A' x'): the same Y cancels, so the difference's mean is

@@ -1949,9 +1949,10 @@ which holds per cell for any light (:eq:`rf-cut-bound`).
 The cost of the solve
 ---------------------
 
-One iteration applies :math:`\matr{G}` and :math:`\matr{G}^T` once each. By the factorisation into scalar
-projections [Henningsson2023]_ that is :math:`2F` projections for :math:`F` moment components (16 with the metric, 61
-with the second moments), each touching every voxel once per reflection it is in. For example, 3000 × 3000 voxels
+One iteration applies :math:`\matr{G}` and :math:`\matr{G}^T` once each. With regions, by the factorisation into
+scalar projections [Henningsson2023]_ that is :math:`2F` projections for :math:`F` moment components (16 with the
+metric, 61 with the second moments), each touching every voxel once per reflection it is in. Soft boxes break that
+factorisation, since a box weights each population's light by its own window; their cost is :eq:`rf-block-cost`. For example, 3000 × 3000 voxels
 seen in 300 reflections each with :math:`F = 16` is :math:`8.6 \times 10^{10}` voxel-ray weights per iteration, and
 :math:`1.7 \times 10^{12}` for 20.
 
@@ -2009,6 +2010,86 @@ normal equations' residual, never to a fixed count chosen to stop early.
 The cost per iteration is set by :math:`F` and the reflections per voxel. Sub-populations per bin
 (:eq:`rf-bin-moments`) multiply :math:`F` by the bins each voxel lights. The iterations are set by the beam's
 sampling, not by the grid's size, once preconditioned.
+
+Soft boxes in blocks
+--------------------
+
+A soft box's coefficient for another population's light is its window at that population's spot,
+:math:`\phi_k(\bar{\vec{x}}_{k'})`, with :math:`\vec{x}` a spot's angles along and across the ring and in omega
+(:eq:`rf-window`, :eq:`rf-mean-omega`). It depends on both populations, so :math:`\matr{G}` is not a sum of
+projections with one weight per voxel: in each row, a box couples to every population whose spot its window reaches.
+Three exact steps make that cost finite.
+
+**Truncation.** The window is cut at :math:`RW` from its centre :math:`\vec{x}_k`, in the statistic's cells and in
+the model's coefficients alike. Beyond the cut, for :math:`R \ge 1`, the Gaussian and its gradient are at most
+
+.. math::
+    :label: rf-truncate
+
+    e^{-|\vec{x} - \vec{x}_k|^2/2W^2} \le e^{-R^2/2}, \qquad
+    \big|\nabla e^{-|\vec{x} - \vec{x}_k|^2/2W^2}\big| \le \frac{R}{W}\,e^{-R^2/2}
+    \qquad (|\vec{x} - \vec{x}_k| \ge RW),
+
+and the fade (:eq:`rf-fade`) only multiplies them by a factor in :math:`[0, 1]`. So the cut changes a statistic by at
+most :math:`e^{-R^2/2}` times the recorded light beyond :math:`RW` (each cell's :math:`|f|/(LP)`), and the model by as
+much of the predicted light there: :math:`1.5 \times 10^{-8}` of it at :math:`R = 6`. Both are computed from the data
+and the predictions and go into :math:`\bar\Delta` (:eq:`rf-linear`); the gradient's bound does the same for the
+mean-omega step.
+
+**Proof:** ``tests/theory/test_refiner.py::test_window_truncate`` (the Gaussian and its gradient's length fall beyond
+:math:`W`; the number at :math:`R = 6`).
+
+**Blocks.** On one ring, join two populations when their spots predicted by the indexer are within :math:`(R + 1)W`
+of each other, :math:`W` the larger of their widths (:eq:`rf-window-width`). Within each connected component
+:math:`C`, every window takes the component's width :math:`W_C = \max_{k \in C} W_k`, and the joins are made again with
+it until the components stop growing; widths only grow, so this ends. :math:`W_C` is at least each member's own
+width, so :eq:`rf-window-width` holds in every box: a wider window costs noise, never accuracy. The extra :math:`W` in
+the joins is the margin for the means' moves in :eq:`rf-mean-omega`: :eq:`rf-window-width` gives :math:`W \ge a \ge e`
+wherever :math:`C\sqrt{N} \ge 2`, so a mean that moves by less than :math:`W` from the indexer's spot never comes within
+:math:`RW` of another component's box; a run reports any that moves further. Then, in row :math:`b`,
+
+.. math::
+    :label: rf-blocks
+
+    \matr{G}_{bC} = \matr{\Phi}_{bC}\,\matr{D}_{bC}, \qquad
+    (\matr{\Phi}_{bC})_{kk'} = e^{-|\vec{x}_k - \bar{\vec{x}}_{k'}|^2/2W_C^2}
+    \ \text{ if } |\vec{x}_k - \bar{\vec{x}}_{k'}| \le RW_C, \text{ else } 0, \qquad
+    \matr{G}_{bC}^T = \matr{D}_{bC}\,\matr{\Phi}_{bC}^T,
+
+with :math:`k` over the boxes of :math:`C` in row :math:`b`, :math:`k'` over its populations lit in that row, and
+:math:`\matr{D}_{bC}` holding, per population, the beam's weight, :math:`|F_h|^2 A_{k'h}`, the fade at its spot and
+the features' coefficients (:eq:`rf-window`). :math:`\matr{G}` is block-diagonal over (row, component). The box
+centres stay at the indexer's spots and the sources move to the current means, so :math:`\matr{\Phi}_{bC}` is not
+symmetric; its transpose costs the same.
+
+**Definition:** the components, their widths and the blocks; the block form of :eq:`rf-window`'s coefficients is
+``tests/theory/test_refiner.py::test_blocks`` (the window times the source's factors, for any three populations and
+features).
+
+**Cost.** A block of :math:`m` spots holds :math:`m^2` pairs, and each of its :math:`m` boxes meets all :math:`m`, so
+one application of :math:`\matr{G}` or :math:`\matr{G}^T` evaluates
+
+.. math::
+    :label: rf-block-cost
+
+    n_{\text{pairs}} = \sum_{b, C} m_{bC}^2 = \sum_{\text{boxes}} m_{\text{box}}
+
+kernel entries, each an exponential shared by every feature and unknown. Nothing is stored: each application
+recomputes the kernel.
+
+**Proof:** ``tests/theory/test_refiner.py::test_block_cost`` (the double count).
+
+**Measured:** on the z45 index (2026-11-14; 611,224 populations), a box's population has on the same ray (within the
+beam's FWHM) a mean of 294 populations within 1° of its orientation (median 238, 90th percentile 621, 99th 873), and
+305 within 4°: the grain's chord, whatever :math:`W` in that range. With :math:`1.15 \times 10^9` box rows
+(:math:`|\sin\eta| > 0.2`), that is :math:`3.5 \times 10^{11}` pairs per application, about :math:`10^{13}`
+floating-point operations: minutes or less on one GPU, against the :math:`10^9` spot rows of a first-moment fit
+without soft boxes.
+
+A Taylor expansion of the kernel's cross term :math:`e^{\vec{x}_k\cdot\bar{\vec{x}}_{k'}/W^2}` about a component's
+centre would replace :math:`m^2` by about :math:`2\binom{p + 3}{3}m` terms, 35 per side at order 4. At :math:`m \approx
+300` that saves a few times, at the price of a truncation bound that grows where :math:`|\cot\eta|` stretches the spots
+in omega. It is not used.
 
 Several slices
 --------------
