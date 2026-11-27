@@ -1227,6 +1227,46 @@ are tested by the doubled widths (:eq:`rf-width-check`).
 **Proof:** ``tests/theory/test_refiner.py::test_window_width`` (the inequality solved for :math:`W`; the numbers),
 ``tests/theory/test_refiner.py::test_window_beam_numbers`` (the beam's scale and the extent it allows).
 
+**Anisotropic windows.** A spot's light is not equally extended in every direction of :math:`\vec{g}`. The indexer's
+error turns :math:`\vec{g}` within the tangent plane, while the detector's point spread and pixels move it radially by
+:math:`\sigma_{2\theta}/(2\tan\theta)` of :math:`|\vec{g}|`, which dominates at low angles: 0.26° on Ni 111 at
+0.18972 Å and 139 mm for a point spread of 0.7 pixel and the pixel itself, against an indexer error of 0.05°. An isotropic window must then be as wide as the largest extent in
+every direction. Take instead a Gaussian of covariance :math:`\matr{\Sigma}_W`, :math:`\phi = \exp(-\tfrac{1}{2}
+\vec{y}^T\vec{y})` with :math:`\vec{y} = \matr{\Sigma}_W^{-1/2}(\vec{g} - \vec{c})`. In :math:`\vec{y}` its Hessian
+has norm at most 1, so :math:`(\vec{g} - \vec{c})^T\nabla^2\phi\,(\vec{g} - \vec{c}) \le C|\vec{y}|^2`, and the counts'
+remainder of :eq:`rf-window` is at most :math:`\tfrac{1}{2}C N \operatorname{tr}(\matr{\Sigma}_W^{-1}\matr{S})`, with
+:math:`\matr{S} = \operatorname{E}[(\vec{g} - \vec{c})(\vec{g} - \vec{c})^T]` the light's second moment about the
+prediction. Held below the counting noise as in :eq:`rf-window-width`,
+
+.. math::
+    :label: rf-window-aniso
+
+    \operatorname{tr}(\matr{\Sigma}_W^{-1}\matr{S}) \le \frac{2}{C\sqrt{N}}, \qquad
+    \matr{\Sigma}_W = \frac{3C\sqrt{N}}{2}\,\matr{S}
+    \ \text{is the smallest such window}, \qquad
+    \frac{\det\matr{\Sigma}_W}{\det(W^2\matr{I})} = \frac{27\det\matr{S}}{(\operatorname{tr}\matr{S})^3} \le 1,
+
+the last against the isotropic window of :eq:`rf-window-width` (:math:`a^2 = \operatorname{tr}\matr{S}`, which is the
+case :math:`\matr{\Sigma}_W = W^2\matr{I}` of the first inequality). Smallest means of least volume
+(:math:`\det\matr{\Sigma}_W`): it maximises :math:`\log\det\matr{\Sigma}_W^{-1}` under the constraint, and each
+principal axis is :math:`\sqrt{3}` times the isotropic factor times its own extent. For the example above (tangential
+0.05°, radial 0.26°) the window is 1.67 times the isotropic width radially and 0.32 times it tangentially, and holds
+0.030 of its volume: 34 times fewer cells and of other populations' light. :math:`\matr{S}` needs only an upper bound
+in the Loewner order, since :math:`\operatorname{tr}(\matr{\Sigma}_W^{-1}\matr{S})` grows with :math:`\matr{S}`: the
+indexer's error contributes :math:`(\vec{\delta}\times\vec{c})(\vec{\delta}\times\vec{c})^T \preceq e^2|\vec{c}|^2
+\matr{P}_t` (:math:`\matr{P}_t` the projector on the tangent plane), and the spread and the instrument's independent
+offsets (point spread and pixel, sensor depth, the frame's omega width, bandwidth, convergence) add their covariances,
+each pushed through its Jacobian to :math:`\vec{g}`. A wider window in the Loewner order keeps the condition, so a
+component (:eq:`rf-blocks`) may share one :math:`\matr{\Sigma}_W` that dominates its members'. The fade
+(:eq:`rf-fade`) is defined in :math:`\vec{y}`, over unit width, where its constants hold unchanged. Since
+:math:`|\vec{y}| \ge |\vec{g} - \vec{c}|/W_{\max}`, with :math:`W_{\max}` the largest principal width,
+:eq:`rf-truncate` and :eq:`rf-blocks` hold with :math:`W = W_{\max}`; the gradient's bound becomes
+:math:`(R/W_{\min})e^{-R^2/2}`. Joins measured in the windows' own metric would be tighter; they are not derived here.
+
+**Proof:** ``tests/theory/test_refiner.py::test_window_aniso`` (the whitened Hessian's norm; the chain rule for the
+quadratic form; Lagrange's stationarity and the constraint for the least volume; the volume ratio by AM-GM; the
+Loewner bound for the rotation error; the numbers).
+
 **The beam at each population's own mean.** In :math:`\nabla\chi(\vec{c})` the beam's factor contributes
 :math:`w'\,\nabla(\text{dty}\circ\omega_h)`: the light moves between rows by its first moment. So the indexer's error in
 a population's mean omega enters :math:`\matr{G}` linearly, through :math:`\vec{m}_1`, with a known coefficient. Its
@@ -2185,8 +2225,9 @@ What is left out
   history, not in the method.
 - **Parallax at second order in** :math:`\epsilon`: :eq:`rf-parallax-exact` is exact, but its expansion is written to
   first order only.
-- **Anisotropic boxes**: the indexer gives only an isotropic spread per population (:doc:`populations`), so
-  :eq:`rf-arc-box` needs an anisotropic :math:`\matr{S}` the indexer does not yet report.
+- **Anisotropic boxes**: windows are anisotropic (:eq:`rf-window-aniso`), with the instrument's anisotropy, but the
+  indexer gives only an isotropic spread per population (:doc:`populations`), so the spread's part of
+  :math:`\matr{S}`, and :eq:`rf-arc-box`, use an isotropic bound until it reports an anisotropic one.
 - **Absorption's variation within a spot** is bounded by :eq:`rf-weight-bound`; its exact coefficient through
   :math:`\matr{Y}^{(2)}` is not written out.
 - **The omega kernel's Gaussian form** (:eq:`rf-omega-kernel`) is the instrument's, as the point spread's mixture

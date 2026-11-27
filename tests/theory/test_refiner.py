@@ -1930,6 +1930,72 @@ def test_window_truncate():
     assert rounds_to(sp.exp(-18), "1.5e-8")
 
 
+def test_window_aniso():
+    """rf-window-aniso. (1) In y the window exp(-|y|^2 / 2) has Hessian (y y^T - I) phi: eigenvalues (r^2 - 1) phi
+    along y and -phi across, at most 1 in size (r = 0; the other critical point r = sqrt 3 gives 2 e^(-3/2)).
+    (2) For g = c + L y (Sigma = L L^T, L any invertible lower-triangular matrix), the quadratic form of the Hessian in
+    g along g - c is y^T (y y^T - I) y phi, at most |y|^2, and |y|^2 = tr(Sigma^-1 (g - c)(g - c)^T), so its mean is
+    tr(Sigma^-1 S). (3) Least volume: A = Sigma^-1 = (kappa / 3) S^-1 meets tr(A S) = kappa, and grad log det A =
+    A^-1 = (3 / kappa) S is the constraint's gradient S times a multiplier (log det concave: the maximum); kappa =
+    2 / (C sqrt N) gives Sigma = (3 C sqrt N / 2) S. (4) Against W^2 I with W^2 = tr S C sqrt N / 2 the volume
+    ratio is 27 det S / (tr S)^3, <= 1 by AM-GM (u^3 + v^3 + w^3 - 3 u v w = (u + v + w)((u - v)^2 + (v - w)^2 +
+    (w - u)^2) / 2 with s = u^3). (5) Loewner: (d x c) . c = 0, so (d x c) . v = (d x c) . P_t v, and
+    |d x c|^2 = |d|^2 |c|^2 - (d . c)^2 <= e^2 |c|^2: v^T (d x c)(d x c)^T v <= e^2 |c|^2 v^T P_t v by
+    Cauchy-Schwarz. (6) The numbers: Ni 111 at 0.18972 A, 3.589 A, 139.17 mm, 75 um pixels, point spread 0.7 px with
+    the pixel's 1 / sqrt 12: 0.26 deg radially; with 0.05 deg tangentially, widths 1.67 and 0.32 of the isotropic,
+    volume 0.030 (34 times less)."""
+    y = sp.Matrix(sp.symbols("y0:3", real=True))
+    r2 = y.dot(y)
+    phi = sp.exp(-r2 / 2)
+    H = sp.hessian(phi, list(y))
+    assert is_zero(H - (y * y.T - sp.eye(3)) * phi)
+    r = sp.symbols("r", positive=True)
+    f = (r**2 - 1) * sp.exp(-(r**2) / 2)
+    assert set(sp.solve(sp.diff(f, r), r)) == {sp.sqrt(3)}
+    assert f.subs(r, 0) == -1 and sp.N(f.subs(r, sp.sqrt(3))) < 1  # 2 e^(-3/2) = 0.446
+    L = sp.Matrix(3, 3, lambda i, j: sp.Symbol(f"l{i}{j}", positive=True) if j <= i else 0)
+    gc = L * y  # g - c
+    Li = L.inv()
+    q = (gc.T * Li.T * Li * gc)[0]
+    assert is_zero(q - r2)
+    g = sp.Matrix(sp.symbols("g0:3", real=True))
+    c0 = sp.Matrix(sp.symbols("cc0:3", real=True))
+    phi_g = sp.exp(-(((g - c0).T * Li.T * Li * (g - c0))[0]) / 2)
+    Hg = sp.hessian(phi_g, list(g))  # the Hessian in g itself
+    form = ((g - c0).T * Hg * (g - c0))[0].subs(dict(zip(g, c0 + gc)))
+    assert is_zero(form - (r2**2 - r2) * phi)  # = y^T (y y^T - I) y phi
+    s = sp.symbols("s0:3", positive=True)
+    kap, C, N = sp.symbols("kappa C N", positive=True)
+    S = sp.diag(*s)
+    A = kap / 3 * S.inv()
+    assert is_zero((A * S).trace() - kap)
+    mu = 3 / kap
+    assert is_zero(A.inv() - mu * S)  # grad log det A = A^-1 = mu grad tr(A S)
+    Sig = A.inv().subs(kap, 2 / (C * sp.sqrt(N)))
+    assert is_zero(Sig - 3 * C * sp.sqrt(N) / 2 * S)
+    W2 = S.trace() * C * sp.sqrt(N) / 2
+    assert is_zero(Sig.det() / W2**3 - 27 * S.det() / S.trace() ** 3)
+    u, v, w = sp.symbols("u v w", positive=True)
+    assert is_zero(u**3 + v**3 + w**3 - 3 * u * v * w - (u + v + w) * ((u - v) ** 2 + (v - w) ** 2 + (w - u) ** 2) / 2)
+    dv = sp.Matrix(sp.symbols("d0:3", real=True))
+    cv = sp.Matrix(sp.symbols("c0:3", real=True))
+    vv = sp.Matrix(sp.symbols("v0:3", real=True))
+    Pt = sp.eye(3) - cv * cv.T / cv.dot(cv)
+    dc = dv.cross(cv)
+    assert is_zero(dc.dot(cv)) and is_zero(dc.dot(vv) - dc.dot(Pt * vv))
+    assert is_zero(dc.dot(dc) - (dv.dot(dv) * cv.dot(cv) - dv.dot(cv) ** 2))
+    lam, a0, dist, px = sp.Rational("0.18972"), sp.Rational("3.589"), sp.Rational("139.17"), sp.Rational("0.075")
+    th = sp.asin(lam * sp.sqrt(3) / (2 * a0))
+    s_tth = sp.sqrt(sp.Rational(49, 100) + sp.Rational(1, 12)) * px / dist
+    rad = s_tth / (2 * sp.tan(th)) * 180 / sp.pi
+    assert rounds_to(rad, "0.26")
+    et, ar = sp.Rational(5, 100), sp.Rational(26, 100)
+    tr = 2 * et**2 + ar**2
+    ratio = 27 * et**4 * ar**2 / tr**3
+    assert rounds_to(ratio, "0.030") and rounds_to(1 / ratio, "34")
+    assert rounds_to(sp.sqrt(3) * ar / sp.sqrt(tr), "1.67") and rounds_to(sp.sqrt(3) * et / sp.sqrt(tr), "0.32")
+
+
 def test_blocks():
     """rf-blocks: a box's model coefficients are its window at each source's spot times the source's own factors, so
     G = Phi D, G^T = D Phi^T; sources of another component (window 0 there, beyond R W) leave G block-diagonal.
