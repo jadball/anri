@@ -1944,6 +1944,30 @@ def test_blocks():
     assert G[0, 2] == 0 and G[1, 2] == 0 and G[2, 0] == 0 and G[2, 1] == 0
 
 
+def test_blocks_exact():
+    """rf-blocks: computed by blocks, G equals the full G with every window truncated at R W (rf-truncate), exactly.
+    (1) Reverse triangle inequality, |a + b| >= |a| - |b|, from |a + b|^2 - (|a| - |b|)^2 = 2 (a . b + |a| |b|) and
+    Cauchy-Schwarz by Lagrange's identity |a|^2 |b|^2 - (a . b)^2 = |a x b|^2 >= 0 (3-D, symbolic). (2) So a box and a
+    source of different components, joined at (R + 1) W with W the larger of their widths, are more than
+    (R + 1) W - W = R W apart after the source moves by less than its own width (<= W): beyond the box's cut, whose
+    radius R W_box <= R W, the truncated window is 0 there, and leaving the pair out changes nothing. (3) The source
+    moves by less than W: its move is at most the indexer's extent a >= e, and W >= a wherever C sqrt(N) >= 2
+    (rf-window-width: W / a = (C sqrt(N) / 2)^(1/2)); a wider W_C than a member needs keeps rf-window-width, whose
+    remainder falls with W (test_window_width)."""
+    a = sp.Matrix(sp.symbols("a0:3", real=True))
+    b = sp.Matrix(sp.symbols("b0:3", real=True))
+    na, nb = sp.sqrt(a.dot(a)), sp.sqrt(b.dot(b))
+    assert is_zero((a + b).dot(a + b) - (na - nb) ** 2 - 2 * (a.dot(b) + na * nb))
+    assert is_zero(a.dot(a) * b.dot(b) - a.dot(b) ** 2 - a.cross(b).dot(a.cross(b)))
+    R, W, Wb, mv = sp.symbols("R W W_b m", positive=True)
+    gap = (R + 1) * W - mv  # the least distance after the move, by (1)
+    assert is_zero(gap - R * W - (W - mv))  # > R W when the move m < W
+    assert is_zero(R * W - R * Wb - R * (W - Wb))  # >= the box's cut R W_b, as W_b <= W
+    C, N = sp.symbols("C N", positive=True)
+    ratio = (C * sp.sqrt(N) / 2) ** sp.Rational(1, 2)
+    assert is_zero(ratio.subs(N, 4 / C**2) - 1) and sp.diff(ratio, N).is_positive  # W / a >= 1 iff C sqrt(N) >= 2
+
+
 def test_block_cost():
     """rf-block-cost: a block of m spots has m boxes each meeting m sources, so sum over blocks of m^2 is the sum over
     boxes of their block's m (for any block sizes; here 1, 4, 7 and a symbolic m)."""

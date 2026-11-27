@@ -2062,9 +2062,13 @@ the features' coefficients (:eq:`rf-window`). :math:`\matr{G}` is block-diagonal
 centres stay at the indexer's spots and the sources move to the current means, so :math:`\matr{\Phi}_{bC}` is not
 symmetric; its transpose costs the same.
 
-**Definition:** the components, their widths and the blocks; the block form of :eq:`rf-window`'s coefficients is
-``tests/theory/test_refiner.py::test_blocks`` (the window times the source's factors, for any three populations and
-features).
+So computed by blocks, :math:`\matr{G}` equals the full :math:`\matr{G}` with every window truncated at :math:`RW`,
+exactly; the truncation itself is bounded by :eq:`rf-truncate`, not exact.
+
+**Proof:** ``tests/theory/test_refiner.py::test_blocks`` (the window times the source's factors, for any three
+populations and features; zero across components), ``tests/theory/test_refiner.py::test_blocks_exact`` (the reverse
+triangle inequality, with Cauchy-Schwarz by Lagrange's identity; the margin; :math:`W \ge a` iff
+:math:`C\sqrt{N} \ge 2`). The components and their widths are a **Definition**.
 
 **Cost.** A block of :math:`m` spots holds :math:`m^2` pairs, and each of its :math:`m` boxes meets all :math:`m`, so
 one application of :math:`\matr{G}` or :math:`\matr{G}^T` evaluates
