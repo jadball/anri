@@ -1997,6 +1997,43 @@ def test_window_aniso():
     assert rounds_to(sp.sqrt(3) * ar / sp.sqrt(tr), "1.21") and rounds_to(sp.sqrt(3) * et / sp.sqrt(tr), "0.23")
 
 
+def test_omega_saw():
+    """rf-omega-saw. (1) The sawtooth u(x) = x on [-h/2, h/2), periodic: (2 / h) int x sin(2 pi k x / h) dx =
+    (h / pi)(-1)^(k + 1) / k (the cosines vanish: u is odd). (2) A Gaussian offset of variance v damps each sine:
+    E sin(t (x + d)) = exp(-t^2 v / 2) sin(t x), t = 2 pi k / h. (3) Independent rest q: E exp(i t (x + d + e)) =
+    exp(i t x) exp(-t^2 v / 2) chi_q(t) (a two-point q, symbolic). (4) |e^(iy) - 1 - iy| <= y^2 / 2, from
+    e^(iy) - 1 - iy = i int_0^y (e^(it) - 1) dt and |e^(it) - 1|^2 = 4 sin^2(t / 2) <= t^2 (x - sin x has derivative
+    1 - cos x >= 0), so |chi_q(t) - 1| = |E(e^(itd) - 1 - itd)| <= t^2 s^2 / 2 for a mean-0 q: 2 pi^2 k^2 s^2 / h^2.
+    (5) Rotation about z is multiplication by e^(iu) in the plane normal to z, so |E e^(iu) - e^(i Eu)| =
+    |E(e^(i(u - Eu)) - 1 - i(u - Eu))| <= Var(u) / 2 <= h^2 / 8 by (4). (6) h^2 / 8 at 0.125 deg."""
+    x, h, v, t, xb = sp.symbols("x h v t xb", positive=True)
+    k = sp.symbols("k", positive=True, integer=True)
+    bk = sp.simplify(2 / h * sp.integrate(x * sp.sin(2 * sp.pi * k * x / h), (x, -h / 2, h / 2)))
+    assert is_zero(bk - h / sp.pi * (-1) ** (k + 1) / k)
+    assert sp.integrate(x * sp.cos(2 * sp.pi * k * x / h), (x, -h / 2, h / 2)) == 0
+    d = sp.symbols("d", real=True)
+    gauss = sp.exp(-(d**2) / (2 * v)) / sp.sqrt(2 * sp.pi * v)
+    damped = sp.integrate(sp.sin(t * (xb + d)) * gauss, (d, -sp.oo, sp.oo))
+    assert is_zero(sp.simplify(damped - sp.exp(-(t**2) * v / 2) * sp.sin(t * xb)))
+    assert is_zero((t**2 * v / 2).subs(t, 2 * sp.pi * k / h) - 2 * sp.pi**2 * k**2 * v / h**2)
+    e1, e2, p = sp.symbols("e1 e2 p", real=True)
+    chi_q = p * sp.exp(sp.I * t * e1) + (1 - p) * sp.exp(sp.I * t * e2)
+    joint = p * sp.exp(sp.I * t * (xb + e1)) + (1 - p) * sp.exp(sp.I * t * (xb + e2))  # times the Gaussian's factor
+    assert is_zero(sp.expand(joint - sp.exp(sp.I * t * xb) * chi_q))
+    y, tt = sp.symbols("y tt", real=True)
+    assert is_zero(
+        sp.simplify(sp.exp(sp.I * y) - 1 - sp.I * y - sp.I * sp.integrate(sp.exp(sp.I * tt) - 1, (tt, 0, y)))
+    )
+    mod2 = sp.expand(sp.Abs(sp.exp(sp.I * tt) - 1) ** 2, complex=True)
+    assert is_zero(sp.simplify(sp.expand_trig(mod2 - 4 * sp.sin(tt / 2) ** 2)))
+    assert sp.diff(x - sp.sin(x), x) == 1 - sp.cos(x)
+    assert is_zero(sp.integrate(tt, (tt, 0, y)) - y**2 / 2)
+    assert is_zero((t**2 / 2).subs(t, 2 * sp.pi * k / h) * h**2 - 2 * sp.pi**2 * k**2)
+    hr = sp.pi * sp.Rational(1, 8) / 180  # 0.125 deg
+    assert is_zero(((hr / 2) ** 2) / 2 - hr**2 / 8)  # Var <= E u^2 <= (h / 2)^2, halved
+    assert rounds_to(hr**2 / 8, "5.9e-7")
+
+
 def test_blocks():
     """rf-blocks: a box's model coefficients are its window at each source's spot times the source's own factors, so
     G = Phi D, G^T = D Phi^T; sources of another component (window 0 there, beyond R W) leave G block-diagonal.

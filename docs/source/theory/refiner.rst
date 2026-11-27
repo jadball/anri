@@ -607,6 +607,44 @@ along or across the ring. Over :math:`M` reflections whose sub-frame positions a
 have mean 0 and rms at most :math:`h/\sqrt{12}`, so a voxel's rotation about the axis is off by :math:`h/\sqrt{12M}` in
 rms. The guarantee stays the worst case, because the positions are set by the geometry, not drawn.
 
+**The sawtooth, modelled for narrow populations.** The bound is the absolute value of a series whose signed sum is
+known wherever the omega profile is. A cell is read at its frame's centre, so a photon diffracting at :math:`\omega`
+is seen at :math:`R_z(u)\vec{g}`, with :math:`u(\omega) = \omega - \omega_c(\omega) \in [-h/2, h/2)` its offset from
+the centre :math:`\omega_c` of its frame: a sawtooth of period :math:`h`. With :math:`\bar x` the population's mean
+omega in the reflection measured from a frame centre of its row, and its profile the kernel's floor (a Gaussian of
+variance :math:`v_{\text{lo}}`, (A6), :eq:`rf-omega-kernel`) convolved with the rest, :math:`q` (the kernel beyond its
+floor, the population's own spread; mean 0, sd :math:`s_q`):
+
+.. math::
+    :label: rf-omega-saw
+
+    u(x) = \frac{h}{\pi}\sum_{k \ge 1}\frac{(-1)^{k+1}}{k}\sin\frac{2\pi k x}{h}, \qquad
+    \operatorname{E}[u] = \frac{h}{\pi}\sum_{k \ge 1}\frac{(-1)^{k+1}}{k}\,
+    e^{-2\pi^2k^2v_{\text{lo}}/h^2}\,\operatorname{Im}\!\big[\chi_q(2\pi k/h)\,e^{2\pi i k\bar x/h}\big],
+
+    \Big|\operatorname{E}[u] - \frac{h}{\pi}\sum_{k \ge 1}\frac{(-1)^{k+1}}{k}e^{-2\pi^2k^2v_{\text{lo}}/h^2}
+    \sin\frac{2\pi k\bar x}{h}\Big| \le \frac{h}{\pi}\sum_{k \ge 1}\frac{e^{-2\pi^2k^2v_{\text{lo}}/h^2}}{k}
+    \min\Big(2,\ \frac{2\pi^2k^2s_q^2}{h^2}\Big).
+
+The model takes :math:`q` as a point (:math:`\chi_q = 1`): the second sum, the population's binning offset, known from
+its mean omega, the row's frames and the kernel's floor. The last line bounds what that leaves, since
+:math:`|\chi_q(t) - 1| \le t^2s_q^2/2` for a profile of mean 0. A population is narrow, and its sawtooth modelled, where
+that bound is small against the offset; elsewhere the bound stands, as before. The offset turns the population's
+light about the rotation axis, so its first moment gains :math:`V\operatorname{E}[u]\,\hat{\vec{z}}\times\bar{\vec{g}}`
+in every feature, and its window coefficient is taken at the binned mean :math:`R_z(\operatorname{E}[u])\bar{\vec{g}}`.
+Both use the current mean (:eq:`rf-mean-omega`), so the model stays linear in the moments. The beam's weight stays at
+the true omega: binning moves no photon across the ray. :math:`|\vec{g}|^2` is unchanged (:eq:`rf-invariant`).
+Replacing :math:`\operatorname{E}[R_z(u)\vec{g}]` by :math:`R_z(\operatorname{E}[u])\vec{g}` leaves at most
+:math:`\operatorname{E}[u^2]/2 \le h^2/8` of :math:`|\vec{g}|`: :math:`5.9 \times 10^{-7}` at 0.125° frames.
+
+**Proof:** ``tests/theory/test_refiner.py::test_omega_saw`` (the sawtooth's Fourier coefficients; a Gaussian's
+damping of each sine; :math:`|e^{iy} - 1 - iy| \le y^2/2`, by :math:`e^{iy} - 1 - iy = i\int_0^y (e^{it} - 1)\,dt`
+and :math:`|e^{it} - 1| = 2|\sin(t/2)| \le |t|`; the rotation's second order; the number).
+
+**Measured:** on the cell bed (0.125° frames, an instrument-limited kernel), the truth's first-moment misfit along
+:math:`\hat{\vec{z}}\times\vec{c}` fell from 110 to 24 with the binning offset at each source's true omega, against a
+counting noise of about 25, and nothing else changed; the offsets' rms was 0.0362°, :math:`h/\sqrt{12}` = 0.0361°.
+
 **The three widths are determined by one Si rotation.** A peak narrower than a frame cannot show its own width in its
 own frames. What shows the kernel is many reflections whose predicted omegas fall at different places in their
 frames. Si's orientation is known after calibration far better than a frame, so each reflection's predicted position
