@@ -113,20 +113,59 @@ them large occupancies that explain almost nothing. The fit is restricted to a m
   **Code:** :func:`anri.index.mask.support_mask`, :func:`anri.index.mask.support`.
 
 - a **thresholded reconstruction**, as ImageD11's: filtered back-projection of log intensities with a Hamming-windowed
-  ramp filter [KakSlaney1988]_, :math:`|f|(0.54 + 0.46\cos 2\pi f)` on each projection zero-padded to a power of 2 at
+  ramp filter [KakSlaney1988]_, :math:`|f|(0.54 + 0.46\cos 2\pi f)` on each projection continued to a power of 2 at
   least twice its length (``tests/theory/test_populations.py::test_ramp_filter``,
   ``tests/theory/test_populations.py::test_ramp_filter_code``), thresholded by Otsu's method [Otsu1979]_, then the
   convex hull.
 
-  **Code:** :func:`anri.index.mask.reconstruct`, :func:`anri.index.mask.ramp_filter`, :func:`anri.index.mask.otsu`,
-  :func:`anri.index.mask.threshold_mask`.
+  **Code:** :func:`anri.index.mask.reconstruct`, :func:`anri.index.mask.ramp_filter`, :func:`anri.index.mask.extend`,
+  :func:`anri.index.mask.otsu`, :func:`anri.index.mask.threshold_mask`.
+
+  A sample larger than the scanned rows is cut off at an end of the projections at some omegas. Every ray through
+  the disc is measured; the rows past the end are not, and zeros there are a jump of the projection's value
+  :math:`a` at the end :math:`R`. The ramp filter is :math:`-1/(2\pi^2 s^2)` in real space, so the missing part's
+  share of the filtered projection at :math:`s < R` is :math:`-\tfrac{1}{2\pi^2}\int_R^\infty m(t)/(t-s)^2\,dt`, and
+  a jump :math:`m = a` gives
+
+  .. math::
+     :label: pop-truncation
+
+     -\frac{1}{2\pi^2}\int_R^\infty \frac{a}{(t-s)^2}\,dt = -\frac{a}{2\pi^2 (R - s)},
+
+  unbounded at the end: back-projected along the rays at the end it streaks the image along the disc's edge, and
+  more padding with zeros cannot remove it. A continuation :math:`e` that starts at the end's value leaves a missing
+  part :math:`m - e` that is 0 at :math:`R`; with a slope :math:`b` there its share is
+  :math:`-\tfrac{b}{2\pi^2}\left[\ln\tfrac{R+L-s}{R-s} - \tfrac{L}{R+L-s}\right]` over a length :math:`L`, only
+  logarithmic at the end. So each projection is continued periodically past its ends (:func:`anri.index.mask.extend`):
+  the rows the filter adds fall from the last row's value to 0, then rise to the first row's, each by a half cosine
+  :math:`w(u) = (1 + \cos\pi u)/2` over half of them.
+
+  **Proof:** ``tests/theory/test_populations.py::test_truncation_tail`` (both integrals),
+  ``tests/theory/test_populations.py::test_extend_code`` (the continuation, against :math:`w` written out).
+
+  **Filter:** the continuation is a guess at rows that were never measured. Inside the disc it changes the image
+  only by a smooth term; outside it, where the voxels are seen from some directions only, the image is the guess's
+  as much as the data's. The mask there is a support, not a measurement.
 
 - a mask from a file, or drawn by hand.
 
   **Code:** :func:`anri.index.mask.load_mask`, :func:`anri.index.mask.draw_mask`.
 
+**Voxels seen from some directions.** A voxel outside the disc is in a scanned row over a fraction of the
+directions only: over half a turn, the omega bins where its beam position lies within the rows, half a step beyond
+the first and last (as the disc); over a full turn, omega and omega + 180 are one direction, seen if either is. At
+radius :math:`r` with no tilt this is :math:`\tfrac{2}{\pi}\arcsin(r_{\text{disc}}/r)` (above). Such voxels must
+still be fitted when they are sample, or the light they send into the rows they do cross is given to the voxels
+inside; but the reflections at the other directions are never recorded for them, and their boundaries facing those
+directions are not seen. The fraction is kept for every voxel (``seen`` in the fit file, the populations' entries and
+the TensorMap), so a result that rests on part of the turn can be told apart.
+
+**Definition:** what the fraction counts. ``tests/theory/test_populations.py::test_seen_code`` checks the code against the beam position written out.
+
+**Code:** :func:`anri.index.mask.seen`.
+
 **Filter:** the auto and reconstructed masks are built from filtered data (a median along omega; a Hamming-windowed
-ramp). They choose which voxels are fitted, never the values fitted there.
+ramp; a continuation past the scanned rows). They choose which voxels are fitted, never the values fitted there.
 
 With absorption, the mask is also the sample's shape for the paths (:ref:`theory_absorption`): a disc is the wrong
 shape unless the sample fills it.

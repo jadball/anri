@@ -1,5 +1,5 @@
 """Proofs for docs/source/theory/populations.rst: the mean of a population, its spread as sig_rot, the grouping
-radius, and the disc mask."""
+radius, the disc mask, the reconstruction's filter and the directions a voxel is seen from."""
 
 import numpy as np
 import sympy as sp
@@ -135,6 +135,7 @@ def test_closest_equivalent_code():
     g = rng(16)
     R = [cayley(sp.Matrix([sp.Rational(int(x), 7) for x in g.integers(-9, 9, 3)])) for _ in range(3)]
     Uref = cayley(sp.Matrix([sp.Rational(1, 9), sp.Rational(-1, 5), sp.Rational(2, 11)]))
+
     def angle(M: sp.Matrix) -> sp.Expr:  # atan2(|axial|, (trace - 1) / 2), test_rotation_angle_of_cayley
         ax = sp.Matrix([M[2, 1] - M[1, 2], M[0, 2] - M[2, 0], M[1, 0] - M[0, 1]]) / 2
         return sp.atan2(sp.sqrt(ax.dot(ax)), (M.trace() - 1) / 2)
@@ -224,9 +225,10 @@ def test_ramp_filter():
 
 
 def test_ramp_filter_code():
-    """ramp_filter: each projection zero-padded to nf = 2^ceil(log2 2n), multiplied in the discrete Fourier domain by
-    the Hamming-windowed ramp at frequencies k / nf (folded), and cut back to n; against the DFT written out as sums."""
-    from anri.index.mask import ramp_filter
+    """ramp_filter: each projection continued to nf = 2^ceil(log2 2n) (extend), multiplied in the discrete Fourier
+    domain by the Hamming-windowed ramp at frequencies k / nf (folded), and cut back to n; against the DFT written out
+    as sums."""
+    from anri.index.mask import extend, ramp_filter
 
     x = rng(37).normal(size=(2, 11))
     n = x.shape[1]
@@ -235,10 +237,66 @@ def test_ramp_filter_code():
     H = np.abs(fr) * (0.54 + 0.46 * np.cos(2 * np.pi * fr))
     jj, kk = np.meshgrid(np.arange(nf), np.arange(nf), indexing="ij")
     W = np.exp(-2j * np.pi * jj * kk / nf)
-    xp = np.zeros((2, nf))
-    xp[:, :n] = x
+    xp = extend(x, nf)  # itself checked by test_extend_code
     want = np.real((xp @ W) * H @ np.conj(W) / nf)[:, :n]
     # two transforms of nf terms each: nf ulps of sum |x| (the filter is at most 1/2), for the FFT and for the sums
-    t = 2 * nf * EPS * np.abs(x).sum(1).max()
+    t = 2 * nf * EPS * np.abs(xp).sum(1).max()
     np.testing.assert_allclose(ramp_filter(x), want, rtol=0, atol=t)
 
+
+def test_truncation_tail():
+    """pop-truncation: the ramp's kernel -1/(2 pi^2 s^2) over a missing part m = a past the end R gives
+    -a / (2 pi^2 (R - s)) at s < R; a missing part b (t - R) over a length L, 0 at the end, gives
+    -b / (2 pi^2) [ln((R + L - s) / (R - s)) - L / (R + L - s)], only logarithmic as s -> R."""
+    a, b, L, d = sp.symbols("a b L d", positive=True)  # d = R - s > 0
+    R, s, t = sp.symbols("R s t", real=True)
+    k = -1 / (2 * sp.pi**2)
+    jump = k * sp.integrate(a / (t - s) ** 2, (t, R, sp.oo)).subs(s, R - d)
+    assert is_zero(jump - (-a / (2 * sp.pi**2 * d)))
+    slope = k * sp.integrate((b * (t - R) / (t - s) ** 2).subs(s, R - d), (t, R, R + L))
+    assert is_zero(slope - k * b * (sp.log((L + d) / d) - L / (L + d)))
+    assert sp.limit(slope / sp.log(d), d, 0, "+") == b / (2 * sp.pi**2)
+
+
+def test_extend_code():
+    """extend: the p = nf - n new rows, j = 1..p: x[n-1] w(j / (h + 1)) for j <= h = p // 2, then
+    x[0] w((p + 1 - j) / (p - h + 1)), w(u) = (1 + cos pi u) / 2; written out row by row. The rows round the ends
+    meet the projection's values: no jump."""
+    from anri.index.mask import extend
+
+    x = rng(41).normal(size=(3, 7))
+    for nf in (16, 19):
+        n, p = x.shape[1], nf - x.shape[1]
+        h = p // 2
+        want = np.zeros((3, nf))
+        want[:, :n] = x
+        for j in range(1, p + 1):
+            u = j / (h + 1) if j <= h else (p + 1 - j) / (p - h + 1)
+            want[:, n - 1 + j] = (x[:, -1] if j <= h else x[:, 0]) * 0.5 * (1 + np.cos(np.pi * u))
+        np.testing.assert_allclose(extend(x, nf), want, rtol=0, atol=4 * EPS * np.abs(x).max())
+
+
+def test_seen_code():
+    """seen: with no tilt and the beam along x a voxel (x, y) is at dty = y0 - (x sin omega + y cos omega)
+    (find_dty_for_beam_xy); it is in a scanned row when that lies within half a step beyond the first and last rows.
+    The fraction of omega bins (half a turn), or of directions omega, omega + 180 with either in a row (full turn);
+    exactly, with no voxel within 1e-4 of an end."""
+    import jax.numpy as jnp
+
+    from anri.index.mask import seen
+
+    pos = np.stack(np.meshgrid(np.arange(-9, 10) * 1.0 + 0.3, np.arange(-9, 10) * 1.0 - 0.2), -1).reshape(-1, 2)
+    pos = np.concatenate([pos, np.zeros((len(pos), 1))], 1)
+    y0, dty0, ystep, n_k = 0.137, -5.0, 1.0, 11
+    for n_o, full in ((90, False), (180, True)):
+        om = -90.0 + (np.arange(n_o) + 0.5) * (360.0 if full else 180.0) / n_o
+        a = np.radians(om)[:, None]
+        dty = y0 - (pos[None, :, 0] * np.sin(a) + pos[None, :, 1] * np.cos(a))
+        lo, hi = dty0 - 0.5 * ystep, dty0 + (n_k - 0.5) * ystep
+        assert np.min(np.minimum(np.abs(dty - lo), np.abs(dty - hi))) > 1e-4
+        inside = (dty >= lo) & (dty <= hi)
+        if full:
+            inside = inside[: n_o // 2] | inside[n_o // 2 :]
+        got = seen(jnp.asarray(om), jnp.asarray(pos), y0, dty0, ystep, n_k, full)
+        # the counts exactly (XLA may divide by multiplying with the reciprocal: the fraction is the count / k to an ulp)
+        np.testing.assert_array_equal(np.round(np.asarray(got, float) * len(inside)), inside.sum(0))

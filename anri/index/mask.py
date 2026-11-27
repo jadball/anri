@@ -12,6 +12,7 @@ up with the voxels of :func:`anri.geom.scan.recon_positions`.
 
 from __future__ import annotations
 
+from functools import partial
 from typing import TYPE_CHECKING, Callable
 
 import jax
@@ -33,7 +34,8 @@ def ramp_filter(sino: ArrayLike) -> np.ndarray:
     """Filter each projection (row of ``sino`` [omega, dty]) along dty with a Hamming-windowed ramp.
 
     As ImageD11's ``run_iradon`` with ``filter_name="hamming"``, for filtered back-projection (Kak and Slaney,
-    1988) [1]_.
+    1988) [1]_, but each projection is continued past its ends (:func:`extend`) rather than by zeros: a sample larger
+    than the scanned rows is cut off there, and the ramp filter turns a cut into a tail that streaks the image.
 
     References
     ----------
@@ -45,7 +47,24 @@ def ramp_filter(sino: ArrayLike) -> np.ndarray:
     nf = 2 ** int(np.ceil(np.log2(2 * n)))
     fr = np.fft.fftfreq(nf)
     filt = np.abs(fr) * (0.54 + 0.46 * np.cos(2 * np.pi * fr))
-    return np.real(np.fft.ifft(np.fft.fft(sino, nf, axis=1) * filt, axis=1))[:, :n]
+    return np.real(np.fft.ifft(np.fft.fft(extend(sino, nf), axis=1) * filt, axis=1))[:, :n]
+
+
+def extend(sino: ArrayLike, nf: int) -> np.ndarray:
+    """Continue each projection [omega, n] to nf rows, periodically: from its last row down to 0, then up to its first.
+
+    The p = nf - n new rows fall by a half cosine, w(u) = (1 + cos pi u) / 2: the first h = p // 2 from the last row's
+    value, x[n-1] w(j / (h + 1)) at j = 1..h, the rest up to the first row's, x[0] w((p + 1 - j) / (p - h + 1)) at
+    j = h+1..p. The projection then has no jump at either end (nor where the period wraps round).
+    """
+    sino = np.asarray(sino, float)
+    n = sino.shape[1]
+    p = nf - n
+    h = p // 2
+    j = np.arange(1, p + 1)
+    w = np.where(j <= h, 0.5 * (1 + np.cos(np.pi * j / (h + 1))), 0.0)
+    v = np.where(j > h, 0.5 * (1 + np.cos(np.pi * (p + 1 - j) / (p - h + 1))), 0.0)
+    return np.concatenate([sino, sino[:, -1:] * w + sino[:, :1] * v], 1)
 
 
 def _rows(pos: jax.Array, k_in: jax.Array, o: jax.Array, d: jax.Array, wedge: float, chi: float, y0: float,
@@ -219,6 +238,38 @@ def support(
     k_in = jnp.asarray((1.0, 0.0, 0.0) if k_in_lab is None else k_in_lab)
     acc, _ = jax.lax.scan(step, jnp.full(pos.shape[0], jnp.inf, jnp.float32), (sino, jnp.asarray(om_deg), dd))
     return jnp.where(jnp.isfinite(acc), acc, 0.0)
+
+
+@partial(jax.jit, static_argnames=("n_k", "full_turn"))
+def seen(
+    om_deg: jax.Array, pos: jax.Array, y0: float, dty0: float, ystep: float, n_k: int, full_turn: bool = False,
+    ddty: jax.Array | None = None, k_in_lab: ArrayLike | None = None, wedge: float = 0.0, chi: float = 0.0,
+) -> jax.Array:  # fmt: skip
+    """Fraction of directions from which each voxel at ``pos`` [Nv, 3] is in a scanned row.
+
+    A voxel is in a scanned row at omega when its beam position lies between the first and last rows, half a step
+    beyond each (as :func:`disc_mask`), with the rows of :func:`backproject`. Over half a turn each omega bin is one
+    direction; over a full turn (``full_turn``: an even number of bins) omega and omega + 180 are the same direction,
+    seen if either is.
+    """
+    n_o = om_deg.shape[0]
+    om = jnp.asarray(om_deg)
+    dd = jnp.zeros((n_o, n_k), jnp.float32) if ddty is None else jnp.asarray(ddty, jnp.float32).T
+    k_in = jnp.asarray((1.0, 0.0, 0.0) if k_in_lab is None else k_in_lab)
+
+    def inside(o: jax.Array, d: jax.Array) -> jax.Array:
+        k0, t = _rows(pos, k_in, o, d, wedge, chi, y0, dty0, ystep, n_k)
+        return (k0 + t >= -0.5) & (k0 + t <= n_k - 0.5)
+
+    k = n_o // 2 if full_turn else n_o
+    pair = (om[:k], dd[:k], om[k : 2 * k], dd[k : 2 * k]) if full_turn else (om, dd, om, dd)
+
+    def step(acc: jax.Array, x: tuple) -> tuple:
+        o1, d1, o2, d2 = x
+        return acc + (inside(o1, d1) | inside(o2, d2)), None
+
+    acc, _ = jax.lax.scan(step, jnp.zeros(pos.shape[0], jnp.int32), pair)
+    return jnp.where(acc == k, 1.0, acc / k)  # every direction exactly 1 (XLA may divide by multiplying by 1 / k)
 
 
 def support_mask(

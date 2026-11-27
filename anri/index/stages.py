@@ -792,7 +792,7 @@ def stage_filter(
 
     log, lines = recorder(log)
     options = {"prune": prune, "min_comp": min_comp, "min_lr": min_lr, "keep": keep, "censor": censor,
-               "filter_iter": filter_iter}
+               "filter_iter": filter_iter}  # fmt: skip
     s_prov = read_provenance(search_file)
     hist_file = upstream(search_file, "histogram")
     d = load_histogram(hist_file)
@@ -1029,9 +1029,10 @@ def _fit_setup(filter_file: str, y0: float | str | None, beam: float, mask: str 
     import anri.geom
     from anri.maths.utils import fwhm_to_sigma
 
-    from .data import coarsen_coverage
+    from .data import coarsen_coverage, scan_beam
     from .drift import offsets
     from .mask import disc_mask, load_mask, support_mask
+    from .mask import seen as seen_fraction
     from .occupancy import beam_rows
 
     search_file = upstream(filter_file, "search")
@@ -1094,6 +1095,14 @@ def _fit_setup(filter_file: str, y0: float | str | None, beam: float, mask: str 
         else:
             sel = load_mask(mask, NR, YSTEP, log).ravel()
         log(f"mask ({mask}): {sel.sum()} of {NV} voxels fitted")
+    n_ob, b_ob = sc["n_o"] // R_O, B_O * R_O
+    om = jnp.asarray(sc["om0"] + (np.arange(n_ob) + 0.5) * b_ob, jnp.float32)
+    k_in, wedge, chi = scan_beam(scan)
+    seen = np.asarray(seen_fraction(om, jnp.asarray(pos), Y0, sc["dty0"], YSTEP, sc["n_rows"], n_ob * b_ob >= 360.0 - 1e-6,
+                                    scan.get("ddty"), k_in, wedge, chi))  # fmt: skip
+    part = sel & (seen < 1)
+    log(f"directions seen: {part.sum()} fitted voxels are in a scanned row from only some directions "
+        f"(fraction seen min {seen[sel].min():.2f})")  # fmt: skip
     MU, absorb = None, None
     if absorption:
         MU = mu
@@ -1113,7 +1122,7 @@ def _fit_setup(filter_file: str, y0: float | str | None, beam: float, mask: str 
         else:
             log("absorption: not modelled (no CIF in the histogram stage and no mu given)")
     return {"d": d, "H": d["H"], "saturated": d["saturated"], "U": U_kept, "comp": comp_kept, "Y0": Y0, "NR": NR,
-            "NV": NV, "YSTEP": YSTEP, "pos": pos, "sel": sel, "rec": rec, "scan": scan, "dims": dims, "MU": MU,
+            "NV": NV, "YSTEP": YSTEP, "pos": pos, "sel": sel, "seen": seen, "rec": rec, "scan": scan, "dims": dims, "MU": MU,
             "absorb": absorb, "rings": rings, "geom": d["geom"], "B": d["B"], "etacut": so["etacut"],
             "pairs": pairs}  # fmt: skip
 
@@ -1167,8 +1176,8 @@ def _write_fit(out: str, stage: str, source: str, options: dict, resolved: dict,
     dev = row_ratio[lit_rows] - 1
     log(f"measured / fitted intensity per dty row ({lit_rows.sum()} rows with intensity): rms {np.sqrt(np.mean(dev**2)):.3f}, "
         f"min {np.nanmin(row_ratio):.3f}, max {np.nanmax(row_ratio):.3f}; row-to-row rms {np.sqrt(np.nanmean(np.diff(row_ratio) ** 2)):.3f}")  # fmt: skip
-    results = {"f": f, "cand": cands, "U": U, "comp": comp, "pos": s["pos"], "mask": sel, "row_ratio": row_ratio,
-               "row_data": d_row, "row_model": m_row}  # fmt: skip
+    results = {"f": f, "cand": cands, "U": U, "comp": comp, "pos": s["pos"], "mask": sel, "seen": s["seen"],
+               "row_ratio": row_ratio, "row_data": d_row, "row_model": m_row}  # fmt: skip
     if s["rec"] is not None:
         results["support"] = s["rec"]  # the projections' support the automatic mask was thresholded from
     extra = {}
@@ -1255,6 +1264,7 @@ def stage_populations(
     fr = read_provenance(fit_file)["resolved"]
     with h5py.File(fit_file, "r") as h:
         f, cands, U_kept, sel = h["f"][()], h["cand"][()], h["U"][()], h["mask"][()]
+        seen = h["seen"][()] if "seen" in h else np.full(len(sel), np.nan, np.float32)  # older fits: not recorded
     NR, YSTEP = fr["voxels"], fr["voxel_size"]
     NV = NR * NR
     step, delta = sres["grid_step"], sres["grid_worst_case_deg"]
@@ -1292,6 +1302,7 @@ def stage_populations(
     # sig_rot: per component of the rotation vector (anri.fwd.render.render_row); an isotropic rms angle is sqrt(3) x it
     np.savez(f"{stem}_entries.npz", ubi=ubi_pop, pos=pos[v].astype(np.float32), density=tot[v] * frac[v, q],
              sig_rot=np.radians(spread[v, q]) / np.sqrt(3), voxel=v, population=q, completeness=comp_pop[v, q],
+             seen=seen[v],
              voxel_size=YSTEP, lattice=np.asarray(r["lattice"], float), space_group=r["space_group"],
              phase=r["phase"])  # fmt: skip
     log(f"-> {out}, {stem}_entries.npz")
@@ -1304,6 +1315,7 @@ def stage_populations(
             "fraction": frac[:, 0],
             "spread": spread[:, 0],
             "completeness": comp_pop[:, 0],
+            "seen": seen,  # fraction of directions the voxel is in a scanned row from (below 1: outside the disc)
             "sx": pos[:, 0],  # sample-frame position of each voxel (a single slice: sz = 0)
             "sy": pos[:, 1],
             "sz": np.zeros(len(pos)),
