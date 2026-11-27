@@ -2088,6 +2088,42 @@ normal equations' residual, never to a fixed count chosen to stop early.
 **Proof:** ``tests/theory/test_refiner.py::test_richardson_bound`` (the contraction; the logarithm's bound), ``tests/theory/test_refiner.py::test_ray_normal_symbol`` (the transform; the numbers),
 ``tests/theory/test_refiner.py::test_cost_numbers``.
 
+**The split as a preconditioner.** In one merged domain with a reference orientation, take an in-plane frequency
+:math:`\vec{k}` and write each reflection's :math:`\vec{g}_0` in the basis :math:`(\hat{\vec{k}}, \hat{\vec{z}},
+\hat{\vec{\xi}})`, :math:`\vec{q}_h = (a_h, c_h, s_h)` with :math:`s_h \propto \sin\theta_h` (:eq:`rf-weak-any`). A
+row of the first moments' deviation sees :math:`a\,\matr{D}\hat{\vec{k}} + c\,\matr{D}\hat{\vec{z}} +
+s\,\matr{D}\hat{\vec{\xi}}`, so the normal operator, per row and frequency, is :math:`(2\pi/|\vec{k}|)\,T^2\matr{N}` with
+:math:`\matr{N} = \sum_h w_h\vec{q}_h\vec{q}_h^T` over the reflections whose rays carry :math:`\vec{k}`. Split
+:math:`\matr{N}` into its seen block :math:`\matr{A}` (:math:`\hat{\vec{k}}, \hat{\vec{z}}`), the coupling
+:math:`\vec{b}` and the weak :math:`C = \sum_h w_h s_h^2`, and precondition by the ramp and the blocks' inverses:
+
+.. math::
+    :label: rf-split-precond
+
+    \matr{M} = \operatorname{diag}(\matr{A}^{-1}, C^{-1}) \ \Rightarrow\
+    \operatorname{eig}(\matr{M}\matr{N}) = \{1,\ 1 \pm \rho\}, \quad
+    \rho^2 = \frac{\vec{b}^T\matr{A}^{-1}\vec{b}}{C}, \quad
+    \kappa = \frac{1 + \rho}{1 - \rho}; \qquad
+    \matr{N} \to \matr{\Lambda}\matr{N}\matr{\Lambda},\ \matr{M} \to \matr{\Lambda}^{-1}\matr{M}\matr{\Lambda}^{-1}
+    \ \Rightarrow\ \matr{M}\matr{N} \to \matr{\Lambda}^{-1}\matr{M}\matr{N}\matr{\Lambda}.
+
+So the weak block's scale, :math:`\sin^2\theta`, drops out of the iteration: scaling the weak coordinates by any
+:math:`\matr{\Lambda}` leaves :math:`\matr{M}\matr{N}` similar to itself. What remains is :math:`\rho`, the correlation
+between the seen and the weak columns over the reflections carrying :math:`\vec{k}`. :math:`\rho < 1` exactly when
+:math:`\matr{N}` is positive definite (its Schur complement is :math:`C(1 - \rho^2)`), the condition of
+:eq:`rf-identify` at that frequency. With the ramp (:eq:`rf-cost`) the preconditioned system's condition number is at
+most :math:`(1 + \rho)/((1 - \rho)\,T(k_{\max})^2)` where the domain's weights are uniform; varying weights add the
+diagonal scaling's own spread. The metric's deviation splits into three blocks, seen (:math:`kk, zz, kz`), weak once
+(:math:`k\xi, z\xi`, gain :math:`s`) and twice (:math:`\xi\xi`, gain :math:`s^2`); the same similarity removes both
+gains, leaving the blocks' correlations. Two things are not derived here: :math:`\matr{N}` at a frequency between the
+reflections' projection angles (a single orientation lights each reflection at two omegas, so :math:`\matr{N}` must be
+pooled over the angles within the sampling :eq:`rf-count` requires), and the bound for the three blocks in closed
+form.
+
+**Proof:** ``tests/theory/test_refiner.py::test_split_precond`` (the characteristic polynomial of the 2 + 1 block
+form; the reduction to it by :math:`\matr{A}^{-1/2}` and :math:`C^{-1/2}`; the Schur complement; the similarity under
+any block-diagonal :math:`\matr{\Lambda}`, symbolic).
+
 The cost per iteration is set by :math:`F` and the reflections per voxel. Sub-populations per bin
 (:eq:`rf-bin-moments`) multiply :math:`F` by the bins each voxel lights. The iterations are set by the beam's
 sampling, not by the grid's size, once preconditioned.

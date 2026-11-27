@@ -2034,6 +2034,31 @@ def test_omega_saw():
     assert rounds_to(hr**2 / 8, "5.9e-7")
 
 
+def test_split_precond():
+    """rf-split-precond. (1) The 2 + 1 block form [[I, r], [r^T, 1]] (r in R^2) has characteristic polynomial
+    (x - 1)((x - 1)^2 - |r|^2): eigenvalues 1, 1 +- |r|. (2) M N with M = diag(A^-1, C^-1) is similar to it by
+    diag(A^1/2, C^1/2), with r = A^-1/2 b C^-1/2, |r|^2 = b^T A^-1 b / C (A positive definite 2 x 2, symbolic, by
+    its characteristic polynomial). (3) The Schur complement C - b^T A^-1 b = C (1 - rho^2). (4) Any block-diagonal
+    Lambda: (Lambda^-1 M Lambda^-1)(Lambda N Lambda) = Lambda^-1 (M N) Lambda, so the same eigenvalues."""
+    x = sp.symbols("x")
+    r1, r2 = sp.symbols("r1 r2", real=True)
+    J = sp.Matrix([[1, 0, r1], [0, 1, r2], [r1, r2, 1]])
+    assert is_zero(J.charpoly(x).as_expr() - (x - 1) * ((x - 1) ** 2 - (r1**2 + r2**2)))
+    a11, a22, cc = sp.symbols("a11 a22 C", positive=True)
+    a12, b1, b2 = sp.symbols("a12 b1 b2", real=True)
+    A = sp.Matrix([[a11, a12], [a12, a22]])
+    b = sp.Matrix([b1, b2])
+    N = sp.Matrix(sp.BlockMatrix([[A, b], [b.T, sp.Matrix([[cc]])]]))
+    M = sp.diag(A.inv(), sp.Matrix([[1 / cc]]))
+    rho2 = (b.T * A.inv() * b)[0] / cc
+    target = (x - 1) * ((x - 1) ** 2 - rho2)
+    assert is_zero(sp.simplify((M * N).charpoly(x).as_expr() - target))
+    assert is_zero(sp.simplify(cc - (b.T * A.inv() * b)[0] - cc * (1 - rho2)))
+    lam = sp.symbols("lam", positive=True)
+    L = sp.diag(1, 1, lam)
+    assert is_zero(sp.simplify((L.inv() * M * L.inv()) * (L * N * L) - L.inv() * (M * N) * L))
+
+
 def test_blocks():
     """rf-blocks: a box's model coefficients are its window at each source's spot times the source's own factors, so
     G = Phi D, G^T = D Phi^T; sources of another component (window 0 there, beyond R W) leave G block-diagonal.
