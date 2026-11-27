@@ -1942,8 +1942,8 @@ def test_window_aniso():
     (w - u)^2) / 2 with s = u^3). (5) Loewner: (d x c) . c = 0, so (d x c) . v = (d x c) . P_t v, and
     |d x c|^2 = |d|^2 |c|^2 - (d . c)^2 <= e^2 |c|^2: v^T (d x c)(d x c)^T v <= e^2 |c|^2 v^T P_t v by
     Cauchy-Schwarz. (6) The numbers: Ni 111 at 0.18972 A, 3.589 A, 139.17 mm, 75 um pixels, point spread 0.7 px with
-    the pixel's 1 / sqrt 12: 0.26 deg radially; with 0.05 deg tangentially, widths 1.67 and 0.32 of the isotropic,
-    volume 0.030 (34 times less)."""
+    the pixel's 1 / sqrt 12: 0.26 deg radially (and along the ring, sigma / (2 sin theta), equal to 2 digits); with
+    0.05 deg in the third direction, widths 1.21 and 0.23 of the isotropic, volume 0.12 (8.5 times less)."""
     y = sp.Matrix(sp.symbols("y0:3", real=True))
     r2 = y.dot(y)
     phi = sp.exp(-r2 / 2)
@@ -1988,12 +1988,13 @@ def test_window_aniso():
     th = sp.asin(lam * sp.sqrt(3) / (2 * a0))
     s_tth = sp.sqrt(sp.Rational(49, 100) + sp.Rational(1, 12)) * px / dist
     rad = s_tth / (2 * sp.tan(th)) * 180 / sp.pi
-    assert rounds_to(rad, "0.26")
+    along = s_tth / (2 * sp.sin(th)) * 180 / sp.pi
+    assert rounds_to(rad, "0.26") and rounds_to(along, "0.26")
     et, ar = sp.Rational(5, 100), sp.Rational(26, 100)
-    tr = 2 * et**2 + ar**2
-    ratio = 27 * et**4 * ar**2 / tr**3
-    assert rounds_to(ratio, "0.030") and rounds_to(1 / ratio, "34")
-    assert rounds_to(sp.sqrt(3) * ar / sp.sqrt(tr), "1.67") and rounds_to(sp.sqrt(3) * et / sp.sqrt(tr), "0.32")
+    tr = et**2 + 2 * ar**2
+    ratio = 27 * et**2 * ar**4 / tr**3
+    assert rounds_to(ratio, "0.12") and rounds_to(1 / ratio, "8.5")
+    assert rounds_to(sp.sqrt(3) * ar / sp.sqrt(tr), "1.21") and rounds_to(sp.sqrt(3) * et / sp.sqrt(tr), "0.23")
 
 
 def test_blocks():

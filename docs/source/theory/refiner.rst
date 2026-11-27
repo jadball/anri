@@ -1227,10 +1227,13 @@ are tested by the doubled widths (:eq:`rf-width-check`).
 **Proof:** ``tests/theory/test_refiner.py::test_window_width`` (the inequality solved for :math:`W`; the numbers),
 ``tests/theory/test_refiner.py::test_window_beam_numbers`` (the beam's scale and the extent it allows).
 
-**Anisotropic windows.** A spot's light is not equally extended in every direction of :math:`\vec{g}`. The indexer's
-error turns :math:`\vec{g}` within the tangent plane, while the detector's point spread and pixels move it radially by
-:math:`\sigma_{2\theta}/(2\tan\theta)` of :math:`|\vec{g}|`, which dominates at low angles: 0.26° on Ni 111 at
-0.18972 Å and 139 mm for a point spread of 0.7 pixel and the pixel itself, against an indexer error of 0.05°. An isotropic window must then be as wide as the largest extent in
+**Anisotropic windows.** A spot's light is not equally extended in every direction of :math:`\vec{g}`. The detector's
+point spread and pixels move :math:`\hat{\vec{k}}_{\text{out}}` across the detector, so they spread :math:`\vec{g}`
+radially by :math:`\sigma_{2\theta}/(2\tan\theta)` and along the ring by :math:`\sigma_{2\theta}/(2\sin\theta)` of
+:math:`|\vec{g}|`, about equal at low angles and large there: 0.26° on Ni 111 at 0.18972 Å and 139 mm, for a point
+spread of 0.7 pixel and the pixel itself. Along :math:`\hat{\vec{k}}_{\text{out}}`, close to the direction a turn in
+omega moves :math:`\vec{g}` at low angles, they spread it not at all, and the light there is as narrow as the
+indexer's error and the frame allow (0.05°). An isotropic window must then be as wide as the largest extent in
 every direction. Take instead a Gaussian of covariance :math:`\matr{\Sigma}_W`, :math:`\phi = \exp(-\tfrac{1}{2}
 \vec{y}^T\vec{y})` with :math:`\vec{y} = \matr{\Sigma}_W^{-1/2}(\vec{g} - \vec{c})`. In :math:`\vec{y}` its Hessian
 has norm at most 1, so :math:`(\vec{g} - \vec{c})^T\nabla^2\phi\,(\vec{g} - \vec{c}) \le C|\vec{y}|^2`, and the counts'
@@ -1249,9 +1252,9 @@ prediction. Held below the counting noise as in :eq:`rf-window-width`,
 the last against the isotropic window of :eq:`rf-window-width` (:math:`a^2 = \operatorname{tr}\matr{S}`, which is the
 case :math:`\matr{\Sigma}_W = W^2\matr{I}` of the first inequality). Smallest means of least volume
 (:math:`\det\matr{\Sigma}_W`): it maximises :math:`\log\det\matr{\Sigma}_W^{-1}` under the constraint, and each
-principal axis is :math:`\sqrt{3}` times the isotropic factor times its own extent. For the example above (tangential
-0.05°, radial 0.26°) the window is 1.67 times the isotropic width radially and 0.32 times it tangentially, and holds
-0.030 of its volume: 34 times fewer cells and of other populations' light. :math:`\matr{S}` needs only an upper bound
+principal axis is :math:`\sqrt{3}` times the isotropic factor times its own extent. For the example above (0.26° in
+the detector's two directions, 0.05° in the third) the window is 1.21 times the isotropic width in the first two and
+0.23 times it in the third, and holds 0.12 of its volume: 8.5 times fewer cells and less of other populations' light. :math:`\matr{S}` needs only an upper bound
 in the Loewner order, since :math:`\operatorname{tr}(\matr{\Sigma}_W^{-1}\matr{S})` grows with :math:`\matr{S}`: the
 indexer's error contributes :math:`(\vec{\delta}\times\vec{c})(\vec{\delta}\times\vec{c})^T \preceq e^2|\vec{c}|^2
 \matr{P}_t` (:math:`\matr{P}_t` the projector on the tangent plane), and the spread and the instrument's independent
