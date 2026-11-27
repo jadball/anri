@@ -2096,6 +2096,8 @@ def test_resolution():
     c = sp.Matrix(sp.symbols("c0:2", real=True))
     assert is_zero((G.T * c).T * (sp.eye(3) - P))
     assert rounds_to((2 * 868 - 6) / (6 * sp.pi), "92") and rounds_to(sp.pi * 6 * 348 / (2 * 868 - 6), "3.8")
+    theta = m * sp.pi / Mp  # the guard's arc for evenly spread lines: Delta = R Theta = pi m D / (2 M')
+    assert is_zero(theta * D / 2 - sp.pi * m * D / (2 * Mp))
 
 
 def test_blocks():

@@ -962,6 +962,23 @@ components can mix (the projector couples them). So a map of a large merged doma
 span the components), beside its map. Separated populations (deformed grains whose light the windows separate) are
 not limited this way.
 
+**The guard, per direction.** Locally the same count gives :math:`\Delta(\psi) = R\,\Theta_m(\psi)`, with
+:math:`\Theta_m(\psi)` the narrowest arc of Fourier-line directions about :math:`\psi` whose reflections span the
+:math:`m` components: an arc of width :math:`\Theta` carries :math:`m\rho R\Theta/\pi` unknowns on the circle of
+radius :math:`\rho` against one sample per line in it. For :math:`M'` evenly spread lines :math:`\Theta_m = m\pi/M'`
+and :math:`\Delta = \pi m D/(2M')`, :eq:`rf-resolution` without its zero harmonic. Two choices make it a number. Spanning
+is measured against how the data set sees each component: the arc's Gram matrix, whitened by that of every line's rows
+at its own direction (where its component along the ray is :math:`\pm\sin\theta`), must have its smallest
+eigenvalue at least :math:`\tau^2` of its mean (:math:`\tau = 0.1`); so the weak block's :math:`\sin\theta` is the
+baseline, and its cost is reported as the gains :math:`s_{\text{rms}}`, :math:`s^2_{\text{rms}}` (:eq:`rf-amplify`),
+not as resolution. And :math:`R` is the domain's circumscribed radius, which errs large. On z45 (30 Ni rings, 0.25 µm
+voxels, 5° flood-fill grains each with one mean orientation, which errs large too) the metric's half-period is 1.2
+voxels in the median direction of the median grain and 6.8 in the largest grain, whose worst direction reaches 17.9
+voxels (4.5 µm): the reflections' angles cluster.
+
+**Definition:** the guard's measure of spanning and its :math:`\tau`; the uniform limit is
+``tests/theory/test_refiner.py::test_resolution``. **Measured:** the z45 numbers, ``anri/sandbox/refine_soft/resolution.py``.
+
 **Proof:** ``tests/theory/test_refiner.py::test_resolution`` (the Bessel bound and its decay, at 30 digits; the count
 of unknowns and samples on a circle and the resolution, symbolic; the projection's bias and norm for a
 rank-deficient system, symbolic; a functional in the row space unbiased; the numbers).
