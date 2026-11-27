@@ -331,6 +331,25 @@ class TestOccupancy(unittest.TestCase):
         self.assertAlmostEqual(ix.occupancy.censor_level(H, pixels_in_spot=5)[0], 5 * 1.9, places=5)
         self.assertEqual(ix.occupancy.censor_level(np.zeros(4, np.float32)), (0.0, 0.0))
 
+    def test_censored_blocks(self):
+        # the censored terms in blocks that do not divide the bins, against one block: the ratio bin by bin
+        # identically (the same operations on the same values); the deviance differs only by the float32 sum's
+        # order, at most n eps sum |term| (Higham's gamma_n)
+        r = np.random.default_rng(7)
+        n = 1000
+        mu = r.gamma(0.5, 8.0, n).astype(np.float32)
+        mu[::17] = 0.0
+        d = np.where(r.random(n) < 0.4, 0.0, r.poisson(mu + 1.0)).astype(np.float32)
+        sat = np.array([3, 250, 999])
+        d[sat] = np.maximum(d[sat], 5.0)
+        for c in (0.0, 2.7):
+            one = ix.occupancy.censored_ratio(d, mu, c, sat, block=4096)
+            np.testing.assert_array_equal(ix.occupancy.censored_ratio(d, mu, c, sat, block=64), one)
+            dev1 = float(ix.occupancy.deviance(d, mu, c, sat, block=4096))
+            dev64 = float(ix.occupancy.deviance(d, mu, c, sat, block=64))
+            # every term once, |term| <= its own size: the bound is n eps times their total (non-negative terms)
+            self.assertLessEqual(abs(dev64 - dev1), n * E32 * abs(dev1))
+
     def test_masks(self):
         yy, xx = np.indices((41, 41))
         disk = ((yy - 20) ** 2 + (xx - 20) ** 2 <= 12**2).astype(float)

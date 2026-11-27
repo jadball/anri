@@ -135,41 +135,73 @@ def saturated_above(mu: jax.Array, d: jax.Array) -> tuple[jax.Array, jax.Array]:
     return log_p, ratio
 
 
-@jax.jit
-def censored_ratio(d: jax.Array, mu: jax.Array, censor: float, saturated: jax.Array | None = None) -> jax.Array:
+BIN_BLOCK = 1 << 22  # bins per block of the censored terms: their temporaries are ~16 arrays of a block, not of H
+
+
+def _by_blocks(fn: Callable, d: jax.Array, mu: jax.Array, block: int) -> jax.Array:
+    """Apply ``fn(d, mu, valid)`` to [n] bins in blocks of ``block`` (padded with empty bins, ``valid`` False there).
+
+    ``censored_below`` works on every bin at once: its loops carry and its branches evaluate full-size arrays, ~16
+    of them, which on a full-resolution histogram (z45: 4.2e8 bins) is 25 GiB. In blocks the memory is one block's.
+    Returns ``fn``'s outputs stacked over the blocks, [n_blocks, ...].
+    """
+    n = d.shape[0]
+    nb = -(-n // block)
+    pad = nb * block - n
+    valid = jnp.arange(nb * block).reshape(nb, block) < n
+    d_b, mu_b = (jnp.pad(x, (0, pad)).reshape(nb, block) for x in (d, mu))
+    return jax.lax.map(lambda t: fn(*t), (d_b, mu_b, valid))
+
+
+def _ratio(d: jax.Array, mu: jax.Array, censor: ArrayLike) -> jax.Array:  # censored_ratio without the saturated bins
+    _, r_empty = censored_below(mu, censor)
+    return jnp.where(mu > 0, jnp.where(d > 0, d / jnp.maximum(mu, 1e-30), r_empty), 0.0)
+
+
+def _term(d: jax.Array, mu: jax.Array, censor: ArrayLike) -> jax.Array:  # deviance per bin, without saturated bins
+    log_q_mu, _ = censored_below(mu, censor)
+    return jnp.where(d > 0, d * jnp.log(jnp.maximum(d, 1e-30) / jnp.maximum(mu, 1e-30)) - d + mu, mu - log_q_mu)
+
+
+@partial(jax.jit, static_argnames=("block",))
+def censored_ratio(
+    d: jax.Array, mu: jax.Array, censor: float, saturated: jax.Array | None = None, block: int = BIN_BLOCK
+) -> jax.Array:
     """Compute the MLEM ratio E[n | data] / mu per bin, with empty and saturated bins censored.
 
     d / mu where data were recorded; the censored expectations where they were not (empty bins: n <= ``censor``) or
     are a lower bound (``saturated``: indices of the bins holding a saturated pixel, n >= d).
 
     This is the EM step for the censored Poisson likelihood whose deviance :func:`deviance` computes, so the two are
-    one objective. ``censor = 0``: empty bins are zeros (ratio 0), plain MLEM.
+    one objective. ``censor = 0``: empty bins are zeros (ratio 0), plain MLEM. Computed in blocks of ``block`` bins
+    (:func:`_by_blocks`); the result does not depend on it.
     """
-    mus = jnp.maximum(mu, 1e-30)
-    _, r_empty = censored_below(mu, censor)
-    r = jnp.where(mu > 0, jnp.where(d > 0, d / mus, r_empty), 0.0)
+    n = d.shape[0]
+    r = _by_blocks(lambda db, mb, _: _ratio(db, mb, censor), d, mu, block).reshape(-1)[:n]
     if saturated is not None:
         _, r_sat = saturated_above(mu[saturated], d[saturated])
         r = r.at[saturated].set(jnp.where(mu[saturated] > 0, r_sat, 0.0))
     return r
 
 
-@jax.jit
-def deviance(d: jax.Array, mu: jax.Array, censor: float, saturated: jax.Array | None = None) -> jax.Array:
+@partial(jax.jit, static_argnames=("block",))
+def deviance(
+    d: jax.Array, mu: jax.Array, censor: float, saturated: jax.Array | None = None, block: int = BIN_BLOCK
+) -> jax.Array:
     """Compute the deviance of the censored Poisson likelihood.
 
     The Poisson deviance of recorded bins, -2 log P(n <= ``censor``) for empty bins, and -2 log P(n >= d) for bins
     holding a saturated pixel (``saturated``: their indices).
 
-    ``censor = 0``: the plain Poisson deviance. :func:`censored_ratio` is its EM step.
+    ``censor = 0``: the plain Poisson deviance. :func:`censored_ratio` is its EM step. Summed in blocks of ``block``
+    bins (:func:`_by_blocks`): the block changes only the order of the float sum. A saturated bin's term replaces its
+    ordinary one: the ordinary terms of those bins are subtracted and theirs added.
     """
-    mus = jnp.maximum(mu, 1e-30)
-    log_q_mu, _ = censored_below(mu, censor)
-    term = jnp.where(d > 0, d * jnp.log(jnp.maximum(d, 1e-30) / mus) - d + mu, mu - log_q_mu)
+    total = jnp.sum(_by_blocks(lambda db, mb, v: jnp.sum(jnp.where(v, _term(db, mb, censor), 0.0)), d, mu, block))
     if saturated is not None:
         log_p, _ = saturated_above(mu[saturated], d[saturated])
-        term = term.at[saturated].set(-log_p)
-    return 2.0 * jnp.sum(term)
+        total = total - jnp.sum(_term(d[saturated], mu[saturated], censor)) - jnp.sum(log_p)
+    return 2.0 * total
 
 
 @jax.jit

@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+### Fixed
+
+- The indexer's censored-bin terms (`anri.index.occupancy.censored_ratio`, `deviance`) are computed in blocks of `BIN_BLOCK` bins: over a whole full-resolution histogram their temporaries reached ~16 full-size arrays, and the z45 fit (4.2e8 bins, censor measured) asked for 24.8 GiB at level 1 and ran out of memory on a 46 GB GPU. Compiled at that size, the temporaries fall from 39.4 to 5.1 GiB (ratio) and 3.9 GiB (deviance). The ratio is unchanged bin by bin; the deviance changes only by the order of its float sum. New `block=` argument on both.
+
 ### Added
 
 - Each voxel's fraction of directions from which it is in a scanned row (`anri.index.mask.seen`), logged by the fit stage and written as `seen` to the fit file, the populations' entries and the TensorMap: below 1, outside the scanned disc, a voxel's result rests on part of the turn.
