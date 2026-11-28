@@ -8,7 +8,7 @@ import itertools
 import numpy as np
 import sympy as sp
 
-from tests.theory.common import cayley, is_zero, rounds_to, rz, skew
+from tests.theory.common import cayley, is_zero, rounds_to, rz, skew, vec
 
 
 def _mat(name: str) -> sp.Matrix:
@@ -2057,6 +2057,171 @@ def test_split_precond():
     lam = sp.symbols("lam", positive=True)
     L = sp.diag(1, 1, lam)
     assert is_zero(sp.simplify((L.inv() * M * L.inv()) * (L * N * L) - L.inv() * (M * N) * L))
+
+
+def test_stop():
+    """rf-stop. (1) chi^2(Y + e) - chi^2(Y) - e^T A e - 2 e^T G^T W (G Y - T) = 0 as a polynomial (G 4 x 2, W
+    symmetric, all symbolic): the excess is |e|_A^2 wherever the normal equations hold, at any rank. (2) c = A w:
+    c^T Y - w^T G^T W T = w^T (A Y - G^T W T), zero by the normal equations, so c^T Y-hat = w^T G^T W T, of variance
+    y^T Sigma y with y = W G w, and y^T W^-1 y = w^T A w (W symmetric 3 x 3). (3) Cauchy-Schwarz in A = S^T S:
+    Lagrange's identity |u|^2 |v|^2 - (u.v)^2 = sum_{i<j} (u_i v_j - u_j v_i)^2 with u = S w, v = S e (3 components).
+    (4) Sigma - lam W^-1 = W^-1/2 (W^1/2 Sigma W^1/2 - lam I) W^-1/2 (W^1/2, Sigma symmetric 2 x 2): PSD for lam <= lambda_W.
+    (5) One step, e' = e + alpha p, r = -A e, alpha = r^T z / p^T A p: |e|_A^2 - |e'|_A^2 - alpha r^T z =
+    2 alpha (p^T r - z^T r), zero when p^T r = z^T r; that holds for p = z + beta p_prev with p_prev^T r = 0, and the
+    step makes p^T r' = 0. (6) Preconditioned CG in exact rationals on A = G^T G of rank 3 (G 3 x 5), M diagonal: each
+    step's fall equals alpha r^T z, and their sum over the run (to r = 0) is |e_0|_A^2 with e_0 against the final
+    iterate. (7) r^T M r - lam e^T A e = u^T (S M S - lam I) u with A = S^2, r = -S u, u = S e (S symmetric 2 x 2,
+    symbolic); S M S = S (M A) S^-1. (8) tr(A A^+) = rank A, exact, on (6)'s A. (9) tau = 0.1 / (100 sqrt(1e5)) =
+    3.2e-6; rf-cg's (sqrt(kappa) / 2) ln(2 / tau) is 17, 212, 668 iterations at kappa = 5.9, 1e3, 1e4."""
+    # (1) the excess of chi^2
+    G = sp.Matrix(4, 2, sp.symbols("g0:8", real=True))
+    W = sp.Matrix(4, 4, lambda i, j: sp.Symbol(f"w{min(i, j)}{max(i, j)}", real=True))
+    T, Y, e = sp.Matrix(sp.symbols("t0:4", real=True)), vec("Y")[:2, :], vec("e")[:2, :]
+
+    def chi2(y):
+        d = G * y - T
+        return (d.T * W * d)[0]
+
+    A = G.T * W * G
+    assert is_zero(sp.expand(chi2(Y + e) - chi2(Y) - (e.T * A * e)[0] - 2 * (e.T * G.T * W * (G * Y - T))[0]))
+    # (2) the estimate of c^T Y for c in the row space, and y^T W^-1 y = w^T A w (W symmetric 3 x 3, G 3 x 2)
+    w = vec("w")[:2, :]
+    assert is_zero(sp.expand((A * w).T * Y - w.T * G.T * W * T - w.T * (A * Y - G.T * W * T)))
+    G3 = G[:3, :]
+    W3 = W[:3, :3]
+    y = W3 * G3 * w
+    assert is_zero(sp.simplify((y.T * W3.inv() * y)[0] - (w.T * G3.T * W3 * G3 * w)[0]))
+    # (3) Cauchy-Schwarz by Lagrange's identity
+    u, v = vec("u"), vec("v")
+    lagrange = sum((u[i] * v[j] - u[j] * v[i]) ** 2 for i in range(3) for j in range(i + 1, 3))
+    assert is_zero(sp.expand((u.T * u)[0] * (v.T * v)[0] - (u.T * v)[0] ** 2 - lagrange))
+    # (4) Sigma - lam W^-1 congruent to W^1/2 Sigma W^1/2 - lam I (R = W^1/2 symmetric, 2 x 2)
+    s_ = sp.symbols("s0:3", real=True)
+    Sig = sp.Matrix([[s_[0], s_[1]], [s_[1], s_[2]]])
+    h_ = sp.symbols("h0:3", real=True)
+    R = sp.Matrix([[h_[0], h_[1]], [h_[1], h_[2]]])
+    lam = sp.Symbol("lam", positive=True)
+    assert is_zero(sp.simplify(R.inv() * (R * Sig * R - lam * sp.eye(2)) * R.inv() - (Sig - lam * (R * R).inv())))
+    # (5) one step's fall
+    a_ = sp.symbols("a0:6", real=True)
+    A3 = sp.Matrix([[a_[0], a_[3], a_[4]], [a_[3], a_[1], a_[5]], [a_[4], a_[5], a_[2]]])
+    ek, p, z = vec("e"), vec("p"), vec("z")
+    r = -A3 * ek
+    rz, pAp = (r.T * z)[0], (p.T * A3 * p)[0]
+    alpha = rz / pAp
+    e1 = ek + alpha * p
+    fall = (ek.T * A3 * ek)[0] - (e1.T * A3 * e1)[0] - alpha * rz
+    assert is_zero(sp.simplify(fall - 2 * alpha * ((p.T * r)[0] - rz)))
+    pp, beta = vec("q"), sp.Symbol("beta")
+    pz = z + beta * pp  # p = z + beta p_prev: p^T r = z^T r + beta p_prev^T r
+    assert is_zero(sp.expand((pz.T * r)[0] - rz - beta * (pp.T * r)[0]))
+    r1 = r - alpha * A3 * p  # r' = -A e'
+    assert is_zero(sp.simplify(r1 + A3 * e1))
+    assert is_zero(sp.simplify((p.T * r1)[0] - ((p.T * r)[0] - rz)))  # zero when p^T r = z^T r
+    # (6) a whole run in exact rationals, rank-deficient
+    Gq = sp.Matrix([[1, 2, 0, -1, 3], [0, 1, 1, 2, -1], [2, 0, -1, 1, 1]])
+    Aq = Gq.T * Gq
+    assert Aq.rank() == 3
+    Tq = sp.Matrix([3, -1, 2])
+    Mq = sp.diag(1, sp.Rational(1, 2), 2, sp.Rational(1, 3), 1)
+    Yk = sp.Matrix([1, 0, -1, 2, 0])
+    rk = Gq.T * (Tq - Gq * Yk)
+    zk = Mq * rk
+    pk = zk
+    iterates, falls = [Yk], []
+    while rk != sp.zeros(5, 1):
+        ak = (rk.T * zk)[0] / (pk.T * Aq * pk)[0]
+        falls.append(ak * (rk.T * zk)[0])
+        Yk = Yk + ak * pk
+        r_new = rk - ak * Aq * pk
+        assert r_new == Gq.T * (Tq - Gq * Yk)
+        z_new = Mq * r_new
+        pk = z_new + ((r_new.T * z_new)[0] / (rk.T * zk)[0]) * pk
+        rk, zk = r_new, z_new
+        iterates.append(Yk)
+    assert len(falls) == 3
+    Ys = iterates[-1]
+
+    def eA(yy):
+        return ((yy - Ys).T * Aq * (yy - Ys))[0]
+
+    assert all(eA(iterates[k]) - eA(iterates[k + 1]) == falls[k] for k in range(3))
+    assert sum(falls) == eA(iterates[0]) and eA(iterates[0]) > 0
+    # (7) the last relation's quadratic form
+    s2_ = sp.symbols("m0:3", real=True)
+    S = sp.Matrix([[s2_[0], s2_[1]], [s2_[1], s2_[2]]])
+    m_ = sp.symbols("n0:3", real=True)
+    M2 = sp.Matrix([[m_[0], m_[1]], [m_[1], m_[2]]])
+    e2 = vec("e")[:2, :]
+    u2 = S * e2
+    r2 = -S * S * e2
+    assert is_zero(
+        sp.expand((r2.T * M2 * r2)[0] - lam * (e2.T * S * S * e2)[0] - (u2.T * (S * M2 * S - lam * sp.eye(2)) * u2)[0])
+    )
+    assert is_zero(sp.simplify(S * M2 * S - S * (M2 * S * S) * S.inv()))
+    # (8) E |e_0|_A^2 = s^2 tr(A A^+) = s^2 rank A
+    assert (Aq * Aq.pinv()).trace() == 3
+    # (9) the numbers
+    tau = sp.Rational(1, 10) / (100 * sp.sqrt(10**5))
+    assert rounds_to(tau * 10**6, "3.2")
+    its = [sp.ceiling(sp.N(sp.sqrt(k) / 2 * sp.log(2 / tau), 30)) for k in (sp.Rational(59, 10), 10**3, 10**4)]
+    assert its == [17, 212, 668]
+
+
+def test_box_weights():
+    """rf-gls-bias. (1) Generalised least squares is invariant under an invertible map B of the data: (B G)^T
+    (B Sigma B^T)^-1 (B G) = G^T Sigma^-1 G and the same with B T for G (2 x 2 B and Sigma, 2 x 1 G, symbolic). (2)
+    Three boxes phi(x - delta t_k), t = 0, 1, 2: D_delta^-1 applied to them, D_delta = ((delta t_k)^j / j!), is
+    (g_0, g_1, g_2) + O(delta), g_j = d^j_c phi(x - c) at c = 0 (series in delta). (3) Gaussian light N(0, s^2) of V
+    photons (Poisson, no cut), unknowns (V, m) with model V g_j(m): E S_j = V int g_j, Cov = V int g_j g_k, Jacobian
+    [g_j(0), V g_j'(0)], R_j = V (int g_j - g_j(0)), all integrals in closed form; the count's bias over its sd,
+    e_V^T (G^T Sigma^-1 G)^-1 G^T Sigma^-1 R / sd, has the series -sqrt(V / 6) - (5 sqrt 6 / 12) sqrt(V) s^2 / W^2 +
+    O(s^4); one box's count R_0 / sd(S_0) has -sqrt(V) s^2 / (2 W^2) + sqrt(V) s^4 / (8 W^4) + O(s^6). (4) c = A w:
+    c^T A^-1 G^T W R = w^T G^T W R (2 x 2 A, symbolic); Cauchy-Schwarz is test_stop's. (5) sqrt(2e4 / 6) = 58."""
+    # (1) invariance
+    b_ = sp.symbols("b0:4", real=True)
+    B = sp.Matrix(2, 2, b_)
+    s_ = sp.symbols("s0:3", real=True)
+    Sig = sp.Matrix([[s_[0], s_[1]], [s_[1], s_[2]]])
+    G2, T2 = sp.Matrix(sp.symbols("g0:2", real=True)), sp.Matrix(sp.symbols("t0:2", real=True))
+    Si, SBi = Sig.inv(), (B * Sig * B.T).inv()
+    assert is_zero(sp.simplify((B * G2).T * SBi * (B * G2) - G2.T * Si * G2))
+    assert is_zero(sp.simplify((B * G2).T * SBi * (B * T2) - G2.T * Si * T2))
+    # (2) the Vandermonde limit
+    x, c, d = sp.symbols("x c delta", real=True)
+    W, s, V = sp.symbols("W s V", positive=True)
+    phi = sp.exp(-((x - c) ** 2) / (2 * W**2))
+    g = [sp.diff(phi, c, j).subs(c, 0) for j in range(3)]
+    t = [0, 1, 2]
+    D = sp.Matrix(3, 3, lambda k, j: (d * t[k]) ** j / sp.factorial(j))
+    boxes = sp.Matrix([phi.subs(c, d * tk) for tk in t])
+    lim = D.inv() * boxes
+    for j in range(3):
+        assert is_zero(sp.simplify(sp.series(lim[j], d, 0, 1).removeO() - g[j]))
+    # (3) the bias, in closed form
+    dens = sp.exp(-(x**2) / (2 * s**2)) / sp.sqrt(2 * sp.pi * s**2)
+
+    def integral(f):
+        return sp.simplify(sp.integrate(sp.expand(f * dens), (x, -sp.oo, sp.oo)))
+
+    S = sp.Matrix(3, 3, lambda a, b: V * integral(g[a] * g[b]))
+    G = sp.Matrix(3, 2, lambda a, u: g[a].subs(x, 0) if u == 0 else V * sp.diff(g[a], x).subs(x, 0))
+    R = sp.Matrix([V * (integral(g[a]) - g[a].subs(x, 0)) for a in range(3)])
+    Fi = (G.T * S.inv() * G).inv()
+    bias = (Fi * G.T * S.inv() * R)[0]
+    rho = bias / sp.sqrt(Fi[0, 0])
+    lead = -sp.sqrt(V / 6) - 5 * sp.sqrt(6) / 12 * sp.sqrt(V) * s**2 / W**2
+    assert is_zero(sp.simplify(sp.series(rho, s, 0, 4).removeO() - lead))
+    one = R[0] / sp.sqrt(S[0, 0])
+    lead1 = -sp.sqrt(V) * s**2 / (2 * W**2) + sp.sqrt(V) * s**4 / (8 * W**4)
+    assert is_zero(sp.simplify(sp.series(one, s, 0, 6).removeO() - lead1))
+    # (4) the bias of c = A w through W's own inner product
+    a_ = sp.symbols("a0:3", real=True)
+    A = sp.Matrix([[a_[0], a_[1]], [a_[1], a_[2]]])
+    w, q = sp.Matrix(sp.symbols("w0:2", real=True)), sp.Matrix(sp.symbols("q0:2", real=True))  # q = G^T W R
+    assert is_zero(sp.simplify((A * w).T * A.inv() * q - w.T * q))
+    # (5) the number
+    assert rounds_to(sp.sqrt(sp.Rational(20000, 6)) / 10, "5.8")
 
 
 def test_resolution():
