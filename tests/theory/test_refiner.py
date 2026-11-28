@@ -2341,6 +2341,46 @@ def test_kernel():
     assert rounds_to(num * 1000, "13")
 
 
+def test_cg_tail():
+    """rf-cg-tail, rf-cg-tail-k. (1) S (M S^2)^j = (S M S)^j S for j <= 3, so S p(M A) = p(B) S, and e^T p(MA)^T A
+    p(MA) e = (S e)^T p(B)^2 (S e) for a polynomial of degree 3 (S, M symmetric 2 x 2, symbolic). (2) T_k(cosh t) =
+    cosh(k t) for k <= 6, so T_k is positive and increasing on [1, oo). (3) The shifted argument x(b) = (L + b* - 2 b)
+    / (L - b*) is 1 at b* and x(0) = (L + b*) / (L - b*) at 0, decreasing in b: on [0, b*] it lies in [1, x(0)], so
+    0 < T_k(x(b)) / T_k(x(0)) <= 1. (4) 4 r^2k X <= eps^2 / 2 for X <= |e0|^2 when r^k <= eps / (2 sqrt 2 |e0|), and
+    ln(1/r) >= 2 / sqrt(kappa) (rf-cg's bound) gives the count. (5) White start: E (v^T S e)^2 = sigma0^2 v^T S S^T v
+    = sigma0^2 v^T A v (E e e^T = sigma0^2 I, symbolic in 2 x 2)."""
+    # (1) the similarity and the quadratic form
+    s_ = sp.symbols("s0:3", real=True)
+    S = sp.Matrix([[s_[0], s_[1]], [s_[1], s_[2]]])
+    m_ = sp.symbols("n0:3", real=True)
+    M = sp.Matrix([[m_[0], m_[1]], [m_[1], m_[2]]])
+    A, B = S * S, S * M * S
+    for j in range(4):
+        assert is_zero(sp.expand(S * (M * A) ** j - B**j * S))
+    c = sp.symbols("p0:4", real=True)
+    pMA = sum((c[j] * (M * A) ** j for j in range(4)), sp.zeros(2, 2))
+    pB = sum((c[j] * B**j for j in range(4)), sp.zeros(2, 2))
+    e = sp.Matrix(sp.symbols("e0:2", real=True))
+    assert is_zero(sp.expand((e.T * pMA.T * A * pMA * e)[0] - ((S * e).T * pB * pB * (S * e))[0]))
+    # (2) Chebyshev on [1, oo)
+    t = sp.Symbol("t", positive=True)
+    for k in range(7):
+        assert is_zero(sp.simplify((sp.chebyshevt(k, sp.cosh(t)) - sp.cosh(k * t)).rewrite(sp.exp)))
+    # (3) the shifted argument
+    L, bs, b = sp.symbols("L b_star b", positive=True)
+    xb = (L + bs - 2 * b) / (L - bs)
+    assert is_zero(sp.simplify(xb.subs(b, bs) - 1)) and is_zero(sp.simplify(xb.subs(b, 0) - (L + bs) / (L - bs)))
+    assert is_zero(sp.diff(xb, b) + 2 / (L - bs))
+    # (4) the count
+    eps, e0 = sp.symbols("epsilon e_0", positive=True)
+    rk = eps / (2 * sp.sqrt(2) * e0)
+    assert is_zero(sp.simplify(4 * rk**2 * e0**2 - eps**2 / 2))
+    # (5) the white start's weight
+    v = sp.Matrix(sp.symbols("v0:2", real=True))
+    sig = sp.Symbol("sigma0", positive=True)
+    assert is_zero(sp.expand((v.T * S * (sig**2 * sp.eye(2)) * S.T * v)[0] - sig**2 * (v.T * A * v)[0]))
+
+
 def test_resolution():
     """rf-resolution, rf-null-bias. (1) |J_n(x)| <= (x / 2)^n / n! at 30 digits for n = 2, 5, 10, 20 and x = 0.5, 3, 8,
     15, and its fall beyond n = x (the ratio of successive bounds x / (2 (n + 1)) < 1/2 there). (2) 2 M' samples

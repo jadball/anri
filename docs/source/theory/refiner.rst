@@ -2256,6 +2256,56 @@ Lagrange's identity; :math:`\matr{\Sigma} - \lambda\matr{W}^{-1}` congruent to :
 :math:`\|\vec{e}_0\|_{\matr{A}}^2`, in exact rationals on a rank-deficient system; the quadratic form of the last
 relation; :math:`\operatorname{tr}(\matr{A}\matr{A}^+) = \operatorname{rank}\matr{A}`, exact; the numbers).
 
+**The tail of the spectrum.** :eq:`rf-cg` bounds the iterations by the smallest eigenvalue. Where the spectrum runs
+on towards zero (a merged domain beyond its resolution, :eq:`rf-resolution`; the weak combinations,
+:eq:`rf-amplify`), what matters is how much of the start's error lies there. Write :math:`\matr{S} =
+\matr{A}^{1/2}`, :math:`\matr{B} = \matr{S}\matr{M}\matr{S}` with eigenpairs :math:`(\beta_i, \vec{v}_i)`, :math:`L`
+its largest eigenvalue, and :math:`\omega_i = (\vec{v}_i^T\matr{S}\vec{e}_0)^2`, the start's share of the excess
+:math:`\chi^2` along :math:`\vec{v}_i` (:math:`\sum_i\omega_i = \|\vec{e}_0\|_{\matr{A}}^2`). Preconditioned conjugate
+gradients make :math:`\|\vec{e}_k\|_{\matr{A}}` the least :math:`\|p(\matr{M}\matr{A})\vec{e}_0\|_{\matr{A}}` over
+polynomials of degree :math:`k` with :math:`p(0) = 1`. Then, for every :math:`\beta^* \in (0, L)`,
+
+.. math::
+    :label: rf-cg-tail
+
+    \|p(\matr{M}\matr{A})\vec{e}_0\|_{\matr{A}}^2 = \sum_i p(\beta_i)^2\,\omega_i, \qquad
+    \|\vec{e}_k\|_{\matr{A}}^2 \le \sum_{\beta_i < \beta^*}\omega_i
+    + 4\left(\frac{\sqrt{\kappa^*} - 1}{\sqrt{\kappa^*} + 1}\right)^{2k}\sum_{\beta_i \ge \beta^*}\omega_i,
+    \qquad \kappa^* = \frac{L}{\beta^*}.
+
+The first holds because :math:`\matr{S}\,p(\matr{M}\matr{A}) = p(\matr{B})\,\matr{S}`. For the second, take
+:eq:`rf-cg`'s Chebyshev polynomial shifted onto :math:`[\beta^*, L]`. Below :math:`\beta^*` its argument lies between
+1 and its value at 0, where :math:`T_k` is positive and increasing (:math:`T_k(\cosh t) = \cosh kt`), so
+:math:`0 < p \le 1` there. On :math:`[\beta^*, L]`, :math:`|p| \le 2((\sqrt{\kappa^*} - 1)/(\sqrt{\kappa^*} + 1))^k`
+as in :eq:`rf-cg`. So the eigenvalues below :math:`\beta^*` cost at most their share of the start's excess
+:math:`\chi^2`, however small they are.
+
+**Proof:** ``tests/theory/test_refiner.py::test_cg_tail`` (:math:`\matr{S}(\matr{M}\matr{S}^2)^j =
+(\matr{S}\matr{M}\matr{S})^j\matr{S}` for :math:`j \le 3` and the quadratic form for a polynomial of degree 3,
+2 × 2 symbolic; :math:`T_k(\cosh t) = \cosh kt` for :math:`k \le 6`; the shifted polynomial's argument on
+:math:`[0, \beta^*]`).
+
+To reach :eq:`rf-stop`'s :math:`\|\vec{e}_k\|_{\matr{A}} \le \varepsilon`,
+choose :math:`\beta^*` with :math:`\sum_{\beta_i < \beta^*}\omega_i \le \varepsilon^2/2`. Then
+
+.. math::
+    :label: rf-cg-tail-k
+
+    k \ge \frac{\sqrt{\kappa^*}}{2}\,\ln\frac{2\sqrt{2}\,\|\vec{e}_0\|_{\matr{A}}}{\varepsilon}
+
+iterations suffice. The count is set by the start's error across the spectrum, not by the smallest eigenvalue. Two
+starts differ here. A start distributed like the noise (:eq:`rf-stop`) puts :math:`\operatorname{E}\omega_i = s^2` on
+every direction of the row space, so every eigenvalue counts and :math:`\kappa^*` is the full condition number. A
+start whose error is white in the unknowns, of variance :math:`\sigma_0^2` (an indexer's error independent from voxel
+to voxel), puts :math:`\operatorname{E}\omega_i = \sigma_0^2\,\vec{v}_i^T\matr{A}\vec{v}_i`, which is
+:math:`\sigma_0^2\beta_i/m` when :math:`\matr{M} = m\matr{I}`: the small eigenvalues carry little of it, and
+:math:`\beta^*` falls only as far as their summed weight requires. Not derived here: :math:`\omega` for the bed's
+operator and start, and the floating-point iteration, which delays conjugate gradients beyond this exact-arithmetic
+bound.
+
+**Proof:** ``tests/theory/test_refiner.py::test_cg_tail`` (the iteration count from :math:`\ln((\sqrt{\kappa} + 1)/(\sqrt{\kappa} - 1)) \ge 2/\sqrt{\kappa}`;
+the white start's weight, :math:`\operatorname{E}(\vec{v}^T\matr{S}\vec{e})^2 = \sigma_0^2\vec{v}^T\matr{A}\vec{v}`).
+
 **The statistics' covariance.** A soft box's statistic is a fixed linear combination of recorded cells,
 :math:`T_k[f] = \sum_p F_{(k,f),p}\, r_p` with :math:`F_{(k,f),p} = u_p\,\phi_{k,p}\,f_k(\hat{\vec{g}}_p)` and
 :math:`u_p = M_{\text{ref}}/(M_j L_p P_p)`, so
