@@ -2270,6 +2270,77 @@ def test_window_pull():
     assert rounds_to(sp.sqrt(20000) * sp.Rational(6, 100) * sp.Rational(5, 100) * 10, "4.2")
 
 
+def test_kernel():
+    """rf-kernel, rf-kernel-bias. (1) For any quadratic h in three variables and u with E u = 0, E u u^T = S: E h(x + u)
+    = h(x) + tr(grad^2 h S) / 2 (the moments as symbols). (2) For any phi (an undefined function of three variables)
+    tr(grad^2(phi f) S) / 2 is the page's term for f = 1, x_a - c_a, |x|^2 - |c|^2. (3) The Gaussian window's gradient
+    and Hessian. (4) One dimension, box centre 0, a point population at m seen through a Gaussian kernel of sd s, V
+    photons (Poisson), the box's linear model in (V, M1) with the kernel's terms on V: the mean's bias over its sd
+    (exact covariance, delta method at M1 = 0) has the series sqrt(V) s^3 m (3/2 - m^2 / 2W^2) / W^4 + O(s^5); the
+    count's remainder over its noise is O(s^4). (5) sqrt(2e4) 0.06^3 0.3 (1.5 - 0.045) = 0.013."""
+    # (1) the second-order expectation
+    xs, us, cs = vec("x"), vec("u"), vec("c")
+    S = sp.Matrix(3, 3, lambda i, j: sp.Symbol(f"S{min(i, j)}{max(i, j)}", real=True))
+    q = sp.symbols("q0:10", real=True)
+    mons = [sp.Integer(1), *xs, *[xs[i] * xs[j] for i in range(3) for j in range(i, 3)]]
+    h = sum(qi * mi for qi, mi in zip(q, mons))
+    hu = sp.expand(h.subs({xs[i]: xs[i] + us[i] for i in range(3)}, simultaneous=True))
+
+    def expect(mon):  # E of u^mon: 1, 0 (mean zero), S_ij (second moments); h is quadratic, so no higher ones
+        idx = [i for i in range(3) for _ in range(mon[i])]
+        return S[idx[0], idx[1]] if len(idx) == 2 else sp.Integer(1 - len(idx))
+
+    Eh = sum(coef * expect(mon) for mon, coef in sp.Poly(hu, *us).terms())
+    hess = sp.hessian(h, xs)
+    assert is_zero(sp.expand(Eh - h - (hess * S).trace() / 2))
+    # (2) the three terms, for any phi
+    ph = sp.Function("phi")(*xs)
+    gp, Hp = sp.Matrix([sp.diff(ph, v) for v in xs]), sp.hessian(ph, xs)
+    half = (Hp * S).trace() / 2  # the term for f = 1
+    for a in range(3):
+        fa = xs[a] - cs[a]
+        assert is_zero(sp.simplify((sp.hessian(ph * fa, xs) * S).trace() / 2 - (half * fa + (S * gp)[a])))
+    f2 = (xs.T * xs)[0] - (cs.T * cs)[0]
+    term2 = half * f2 + 2 * (xs.T * S * gp)[0] + ph * S.trace()
+    assert is_zero(sp.simplify((sp.hessian(ph * f2, xs) * S).trace() / 2 - term2))
+    # (3) the Gaussian window
+    Wi = sp.Matrix(3, 3, lambda i, j: sp.Symbol(f"w{min(i, j)}{max(i, j)}", real=True))
+    dv = xs - cs
+    phi_g = sp.exp(-(dv.T * Wi * dv)[0] / 2)
+    grad_g = sp.Matrix([sp.diff(phi_g, v) for v in xs])
+    assert is_zero(sp.simplify(grad_g + phi_g * Wi * dv))
+    assert is_zero(sp.simplify(sp.hessian(phi_g, xs) - phi_g * (Wi * dv * dv.T * Wi - Wi)))
+    # (4) one dimension, in closed form
+    x, m = sp.Symbol("x", real=True), sp.Symbol("m", real=True)
+    W, s, V = sp.symbols("W s V", positive=True)
+    phi = sp.exp(-(x**2) / (2 * W**2))
+    dens = sp.exp(-((x - m) ** 2) / (2 * s**2)) / sp.sqrt(2 * sp.pi * s**2)
+
+    def integral(f):
+        return sp.simplify(sp.integrate(sp.expand(f * dens), (x, -sp.oo, sp.oo)), conds="none")
+
+    def at(f):
+        return f.subs(x, m)
+
+    T0, T1 = V * integral(phi), V * integral(phi * x)
+    d1, d2 = sp.diff(phi, x), sp.diff(phi, x, 2)
+    J = sp.Matrix([[at(phi), at(d1)], [m * at(phi), at(phi) + m * at(d1)]])
+    k0, k1 = at(s**2 / 2 * d2), at(s**2 / 2 * d2 * x + s**2 * d1)  # the kernel's terms, on V
+    sol = J.inv() * (sp.Matrix([T0, T1]) - V * sp.Matrix([k0, k1]))
+    bias = sol[1] / sol[0]
+    f = [sp.Integer(1), x]
+    Sig = sp.Matrix(2, 2, lambda i, j: V * integral(phi**2 * f[i] * f[j]))
+    var_m = (J.inv() * Sig * J.inv().T)[1, 1] / V**2
+    ratio = sp.simplify(bias / sp.sqrt(var_m))
+    lead = sp.sqrt(V) * s**3 * m / W**4 * (sp.Rational(3, 2) - m**2 / (2 * W**2))
+    assert is_zero(sp.simplify(sp.series(ratio, s, 0, 5).removeO() - lead))
+    r0 = (T0 - V * at(phi) - V * k0) / sp.sqrt(V * integral(phi**2))
+    assert is_zero(sp.simplify(sp.series(r0, s, 0, 4).removeO()))
+    # (5) the number
+    num = sp.sqrt(20000) * sp.Rational(6, 100) ** 3 * sp.Rational(3, 10) * (sp.Rational(3, 2) - sp.Rational(9, 200))
+    assert rounds_to(num * 1000, "13")
+
+
 def test_resolution():
     """rf-resolution, rf-null-bias. (1) |J_n(x)| <= (x / 2)^n / n! at 30 digits for n = 2, 5, 10, 20 and x = 0.5, 3, 8,
     15, and its fall beyond n = x (the ratio of successive bounds x / (2 (n + 1)) < 1/2 there). (2) 2 M' samples

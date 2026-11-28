@@ -2351,6 +2351,58 @@ part is known (:eq:`rf-window-aniso`), the sample's spread is the second moments
 and the pull identity, 2 × 2 symbolic; the one-dimensional integrals in closed form, the exact pull, both series, the
 second through the exact covariance of the box's estimate; the numbers).
 
+**The instrument's kernel in the model.** The instrument displaces each photon's recorded :math:`\vec{g}` from its
+sub-volume's by :math:`\vec{u}`, independent of the sub-volume and of the other photons: the point spread (through the
+detector's Jacobian, as in :eq:`rf-window-aniso`), the bandwidth, and the convergence once it is calibrated. A known
+mean of :math:`\vec{u}` is part of the prediction; let :math:`\vec{u}` have mean zero and covariance
+:math:`\matr{S}_I`, known per spot. The pixels' and the frames' binning are not such displacements (each is a
+function of where the photon lands) and stay with :eq:`rf-omega-saw` and the pixels' section. The beam's weight
+depends on where the sub-volume diffracts, not on :math:`\vec{u}`, so a box's statistic of one population is
+:math:`\int w(\vec{g})\operatorname{E}_{\vec{u}}[(\phi f)(\vec{g} + \vec{u})]\,d\nu(\vec{g})`, with :math:`\nu` the
+sub-volumes' distribution. Taylor's theorem to second order in :math:`\vec{u}` gives, for :math:`h = \phi f`,
+
+.. math::
+    :label: rf-kernel
+
+    \begin{aligned}
+    \operatorname{E}_{\vec{u}}[h(\vec{x} + \vec{u})] &= h(\vec{x}) + \tfrac{1}{2}\operatorname{tr}\big(\nabla^2 h(\vec{x})\,\matr{S}_I\big) + R_u,
+    \qquad |R_u| \le \tfrac{1}{6}\max\|\nabla^3 h\|\operatorname{E}|\vec{u}|^3, \\
+    f = 1:&\quad \tfrac{1}{2}\operatorname{tr}(\nabla^2\phi\,\matr{S}_I), \\
+    f = \vec{x} - \vec{c}:&\quad \tfrac{1}{2}\operatorname{tr}(\nabla^2\phi\,\matr{S}_I)(\vec{x} - \vec{c}) + \matr{S}_I\nabla\phi, \\
+    f = |\vec{x}|^2 - |\vec{c}|^2:&\quad \tfrac{1}{2}\operatorname{tr}(\nabla^2\phi\,\matr{S}_I)(|\vec{x}|^2 - |\vec{c}|^2)
+    + 2\vec{x}^T\matr{S}_I\nabla\phi + \phi\operatorname{tr}\matr{S}_I,
+    \end{aligned}
+
+with :math:`\nabla\phi = -\phi\,\matr{\Sigma}_W^{-1}(\vec{x} - \vec{c})` and :math:`\nabla^2\phi =
+\phi\,(\matr{\Sigma}_W^{-1}(\vec{x} - \vec{c})(\vec{x} - \vec{c})^T\matr{\Sigma}_W^{-1} - \matr{\Sigma}_W^{-1})`. Each
+term enters the model as :math:`w\,V\,\Delta_f` at the population's prediction: a known coefficient on :math:`V`, so
+:math:`\matr{G}` gains no unknowns. In the first moments, :math:`\matr{S}_I\nabla\phi` is :eq:`rf-window-pull`'s
+pull to first order. In the metric, :math:`\phi\operatorname{tr}\matr{S}_I` is what the point spread adds to every
+photon's :math:`|\vec{g}|^2`.
+
+**Proof:** ``tests/theory/test_refiner.py::test_kernel`` (the second-order expectation of a quadratic in
+:math:`\vec{u}`, symbolic in three dimensions; the three terms from :math:`\nabla^2(\phi f)` for any :math:`\phi`,
+symbolic; the gradient and Hessian of the Gaussian window). The integral form of Taylor's remainder bounds
+:math:`R_u`, as in :eq:`rf-window`.
+
+In one dimension, for a population of no spread of its own seen through a Gaussian kernel of sd :math:`s`, the model
+with these terms leaves one box's estimate of the mean biased by
+
+.. math::
+    :label: rf-kernel-bias
+
+    \frac{b_{\hat m}}{\operatorname{sd}_{\hat m}} = \sqrt{V}\,\frac{s^3 (m - c)}{W^4}\Big(\frac{3}{2} - \frac{(m - c)^2}{2W^2}\Big) + O(s^5),
+
+against :eq:`rf-window-pull`'s :math:`-\sqrt{V}s(m - c)/W^2` without them, and its count's remainder falls from
+second to fourth order in :math:`s/W`. For the cell bed's numbers above (light 0.3° off the centre) that is 0.013
+sd instead of 2.5. What remains is :eq:`rf-window`'s remainder for the sample's own extent (the indexer's error and
+the spread, the second moments' part), the kernel's third moments (the sensor's depth kernel is skewed), and the
+terms' variation over the light, of order :math:`\matr{S}_I/\matr{\Sigma}_W` times :eq:`rf-window`'s first-order
+term.
+
+**Proof:** ``tests/theory/test_refiner.py::test_kernel`` (in one dimension the box's estimate with the terms, in
+closed form; its bias series through the exact covariance; the count's remainder series; the number).
+
 The cost per iteration is set by :math:`F` and the reflections per voxel. Sub-populations per bin
 (:eq:`rf-bin-moments`) multiply :math:`F` by the bins each voxel lights. The iterations are set by the beam's
 sampling, not by the grid's size, once preconditioned.
