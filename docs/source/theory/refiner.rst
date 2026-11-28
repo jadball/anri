@@ -2316,11 +2316,40 @@ So the weights are per box: each box's own features, :math:`\matr{W} = \operator
 each box's remainder measured against its own noise, as :eq:`rf-window-width` bounds it for the counts; the first
 moments' and the metric's parts are those :eq:`rf-width-check` tests. :math:`\matr{\Sigma}` itself gives the error bars
 (the sandwich :math:`\matr{A}^{-1}\matr{G}^T\matr{W}\matr{\Sigma}\matr{W}\matr{G}\matr{A}^{-1}`) and
-:eq:`rf-stop`'s :math:`\lambda_W`. Not derived here: the per-box remainder of the first moments for light off the
-box's centre.
+:eq:`rf-stop`'s :math:`\lambda_W`. How large a box's first-moment remainder is, off its centre, follows.
 
 **Proof:** ``tests/theory/test_refiner.py::test_box_weights`` (the bias as :math:`\vec{w}^T\matr{G}^T\matr{W}
 \vec{R}`, symbolic), ``tests/theory/test_refiner.py::test_stop`` (Cauchy-Schwarz by Lagrange's identity).
+
+**The first moments off a box's centre.** A window of covariance :math:`\matr{\Sigma}_W` centred at :math:`\vec{c}`,
+times Gaussian light of mean :math:`\vec{m}` and covariance :math:`\matr{S}`, is Gaussian light again, with its mean
+pulled towards the window's centre:
+
+.. math::
+    :label: rf-window-pull
+
+    \vec{m}_\phi - \vec{m} = -\matr{S}(\matr{S} + \matr{\Sigma}_W)^{-1}(\vec{m} - \vec{c}), \qquad
+    \frac{R_c}{\operatorname{sd}} = -\sqrt{V}\,\frac{s\,(m - c)}{W^2} + O(s^3), \qquad
+    \frac{b_{\hat m}}{\operatorname{sd}_{\hat m}} = -\sqrt{V}\,\frac{s\,(m - c)}{W^2} + O(s^3).
+
+The first-moment model (:eq:`rf-window`, the prediction at the light's mean) does not have the pull. It is the second
+term of :eq:`rf-window`'s remainder, the window's gradient times the light's second moment. In one dimension
+(:math:`\matr{\Sigma}_W = W^2`, :math:`\matr{S} = s^2`, :math:`V` photons, Poisson, no cut), the second relation is
+that remainder in the box's first moment about the light's own mean, :math:`\sum_p \phi_p(x_p - m)r_p`, over that
+statistic's counting noise. The third is the bias of the mean that one box's two statistics, :math:`T_0` and
+:math:`T_1`, give under the model, over its sd. The pull itself is :math:`-(m - c)s^2/(W^2 + s^2)`, exactly. All three
+are first order in :math:`s/W` against the noise, where the counts' remainder is second order
+(:eq:`rf-gls-bias`, :math:`-\sqrt{V}s^2/2W^2`). So :eq:`rf-window-width`, a rule for the counts, does not hold the
+first moments below their noise. For the cell bed's light (:math:`s \approx 0.06°`, windows :math:`W \approx 1°`,
+:math:`V = 2 \times 10^4`), a population whose light lies 0.3° from a box's centre, at the edge of a merged block, is
+off by 2.5 sds in that box. In its own box, :math:`m - c` is its prediction's error: 0.42 sd at 0.05°. Holding every
+population a box weights below :math:`\rho` would need :math:`W^2 \ge \sqrt{V}s|m - c|/\rho`. The pull is linear in
+:math:`\matr{S}`, so it is a model term, not a remainder, wherever :math:`\matr{S}` is in the model: the instrument's
+part is known (:eq:`rf-window-aniso`), the sample's spread is the second moments' (:eq:`rf-moments`).
+
+**Proof:** ``tests/theory/test_refiner.py::test_window_pull`` (the stationary point of the two Gaussians' exponent
+and the pull identity, 2 × 2 symbolic; the one-dimensional integrals in closed form, the exact pull, both series, the
+second through the exact covariance of the box's estimate; the numbers).
 
 The cost per iteration is set by :math:`F` and the reflections per voxel. Sub-populations per bin
 (:eq:`rf-bin-moments`) multiply :math:`F` by the bins each voxel lights. The iterations are set by the beam's

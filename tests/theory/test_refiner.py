@@ -2224,6 +2224,52 @@ def test_box_weights():
     assert rounds_to(sp.sqrt(sp.Rational(20000, 6)) / 10, "5.8")
 
 
+def test_window_pull():
+    """rf-window-pull. (1) Two Gaussians, window (Sw, c) and light (S, m), 2 x 2 symmetric, symbolic: the exponent's
+    gradient vanishes at x* = (Sw^-1 + S^-1)^-1 (Sw^-1 c + S^-1 m), and x* - m = -S (S + Sw)^-1 (m - c). (2) One
+    dimension, box centre 0, light N(m, s^2) of V photons (Poisson), prediction at m (m1 = 0), integrals in closed
+    form: T1 / T0 - m = -m s^2 / (W^2 + s^2) exactly; the remainder of sum phi (x - m) over its noise has the series
+    -sqrt(V) m s / W^2 + O(s^3). (3) The box's linear model in (V, M1) at the prediction, T0 = phi V + phi' M1, T1 =
+    m phi V + (phi + m phi') M1, solved at the expected statistics: the mean's bias M1 / V over its sd (from J^-1
+    Sigma J^-T, delta method at M1 = 0) has the series -sqrt(V) m s / W^2 + O(s^3). (4) sqrt(2e4) 0.06 0.3 = 2.5 and
+    sqrt(2e4) 0.06 0.05 = 0.42."""
+    # (1) the product of Gaussians
+    a, b = sp.symbols("a0:3", real=True), sp.symbols("b0:3", real=True)
+    Sw, S = sp.Matrix([[a[0], a[1]], [a[1], a[2]]]), sp.Matrix([[b[0], b[1]], [b[1], b[2]]])
+    cc, mm = sp.Matrix(sp.symbols("c0:2", real=True)), sp.Matrix(sp.symbols("m0:2", real=True))
+    xs = (Sw.inv() + S.inv()).inv() * (Sw.inv() * cc + S.inv() * mm)
+    assert is_zero(sp.simplify(Sw.inv() * (xs - cc) + S.inv() * (xs - mm)))
+    assert is_zero(sp.simplify(xs - mm + S * (S + Sw).inv() * (mm - cc)))
+    # (2) one dimension, in closed form
+    x, m = sp.Symbol("x", real=True), sp.Symbol("m", real=True)
+    W, s, V = sp.symbols("W s V", positive=True)
+    phi = sp.exp(-(x**2) / (2 * W**2))
+    dens = sp.exp(-((x - m) ** 2) / (2 * s**2)) / sp.sqrt(2 * sp.pi * s**2)
+
+    def integral(f):
+        return sp.simplify(sp.integrate(sp.expand(f * dens), (x, -sp.oo, sp.oo)), conds="none")
+
+    T0, T1 = V * integral(phi), V * integral(phi * x)
+    assert is_zero(sp.simplify(T1 / T0 - m + m * s**2 / (W**2 + s**2)))
+    ph, dph = phi.subs(x, m), sp.diff(phi, x).subs(x, m)
+    R0, R1 = T0 - V * ph, T1 - V * ph * m
+    rho = (R1 - m * R0) / sp.sqrt(V * integral(phi**2 * (x - m) ** 2))
+    lead = -sp.sqrt(V) * m * s / W**2
+    assert is_zero(sp.simplify(sp.series(rho, s, 0, 3).removeO() - lead))
+    # (3) one box's estimate of the mean
+    J = sp.Matrix([[ph, dph], [m * ph, ph + m * dph]])
+    sol = J.inv() * sp.Matrix([T0, T1])
+    bias = sol[1] / sol[0]
+    f = [sp.Integer(1), x]
+    Sig = sp.Matrix(2, 2, lambda i, j: V * integral(phi**2 * f[i] * f[j]))
+    var_m = (J.inv() * Sig * J.inv().T)[1, 1] / V**2
+    ratio = sp.simplify(bias / sp.sqrt(var_m))
+    assert is_zero(sp.simplify(sp.series(ratio, s, 0, 3).removeO() - lead))
+    # (4) the numbers
+    assert rounds_to(sp.sqrt(20000) * sp.Rational(6, 100) * sp.Rational(3, 10), "2.5")
+    assert rounds_to(sp.sqrt(20000) * sp.Rational(6, 100) * sp.Rational(5, 100) * 10, "4.2")
+
+
 def test_resolution():
     """rf-resolution, rf-null-bias. (1) |J_n(x)| <= (x / 2)^n / n! at 30 digits for n = 2, 5, 10, 20 and x = 0.5, 3, 8,
     15, and its fall beyond n = x (the ratio of successive bounds x / (2 (n + 1)) < 1/2 there). (2) 2 M' samples
