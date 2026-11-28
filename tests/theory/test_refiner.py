@@ -2177,7 +2177,8 @@ def test_box_weights():
     [g_j(0), V g_j'(0)], R_j = V (int g_j - g_j(0)), all integrals in closed form; the count's bias over its sd,
     e_V^T (G^T Sigma^-1 G)^-1 G^T Sigma^-1 R / sd, has the series -sqrt(V / 6) - (5 sqrt 6 / 12) sqrt(V) s^2 / W^2 +
     O(s^4); one box's count R_0 / sd(S_0) has -sqrt(V) s^2 / (2 W^2) + sqrt(V) s^4 / (8 W^4) + O(s^6). (4) c = A w:
-    c^T A^-1 G^T W R = w^T G^T W R (2 x 2 A, symbolic); Cauchy-Schwarz is test_stop's. (5) sqrt(2e4 / 6) = 58."""
+    c^T A^-1 G^T W R = w^T G^T W R (2 x 2 A, symbolic); Cauchy-Schwarz is test_stop's. (5) sqrt(2e4 / 6) = 58. (6) The
+    weights in use: T2 - 2 c-hat . T1 per photon is |x|^2 / |c|^2 (g = c + x, symbolic)."""
     # (1) invariance
     b_ = sp.symbols("b0:4", real=True)
     B = sp.Matrix(2, 2, b_)
@@ -2222,6 +2223,13 @@ def test_box_weights():
     assert is_zero(sp.simplify((A * w).T * A.inv() * q - w.T * q))
     # (5) the number
     assert rounds_to(sp.sqrt(sp.Rational(20000, 6)) / 10, "5.8")
+    # (6) a box's features nearly dependent: for g = c + x, (|g|^2 - |c|^2) / |c|^2 - 2 c-hat . (g - c) / |c| = |x|^2 / |c|^2
+    cv, xv = vec("c"), vec("x")
+    nc = sp.sqrt((cv.T * cv)[0])
+    gv = cv + xv
+    f2 = ((gv.T * gv)[0] - nc**2) / nc**2
+    f1 = (gv - cv) / nc
+    assert is_zero(sp.simplify(f2 - 2 * ((cv / nc).T * f1)[0] - (xv.T * xv)[0] / nc**2))
 
 
 def test_window_pull():

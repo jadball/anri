@@ -2416,6 +2416,21 @@ moments' and the metric's parts are those :eq:`rf-width-check` tests. :math:`\ma
 **Proof:** ``tests/theory/test_refiner.py::test_box_weights`` (the bias as :math:`\vec{w}^T\matr{G}^T\matr{W}
 \vec{R}`, symbolic), ``tests/theory/test_refiner.py::test_stop`` (Cauchy-Schwarz by Lagrange's identity).
 
+**The weights in use: the cells' variances.** Each box's :math:`\matr{\Sigma}_{kk}` is computed with :math:`\matr{C}`
+replaced by its diagonal, :math:`\sum_p F_{(k,f),p}F_{(k,g),p}\operatorname{Var}(r_p)`: one pass over the cells, where
+the cells' covariances (:eq:`rec-cov-pair`) need a pass over every pair in each cell's stencil. Any fixed weights keep
+the estimate unbiased (:eq:`rf-linear`). What the choice costs is efficiency and the weights' fit to the noise, which
+:eq:`rf-stop`'s :math:`\lambda_W` measures against the full :math:`\matr{\Sigma}`. The covariances it leaves out are
+non-negative (:eq:`rf-harris`), so :math:`\matr{\Sigma}_{kk}` errs small for the counts at faint spot edges. A box's
+features are nearly dependent: for :math:`\vec{g} = \vec{c} + \vec{x}`, :math:`T_2 - 2\hat{\vec{c}}\cdot\vec{T}_1 =
+\sum_p \phi_p|\vec{x}_p|^2/|\vec{c}|^2`, so :math:`\matr{\Sigma}_{kk}` has a condition number of order
+:math:`(|\vec{c}|/a)^2` for light of extent :math:`a`. It is factorised in float64 and applied as
+:math:`\matr{A}_k = \matr{\Sigma}_{kk}^{-1/2}` to the statistics and the model. A combination with no variance in the
+start's light, an eigenvalue below :math:`10^{-12}` of the box's largest, gets weight zero and is counted.
+
+**Definition:** the weights in use; their omission of the cells' covariances, and the light they are evaluated at
+(:eq:`rf-box-cov`). The features' near-dependence: ``tests/theory/test_refiner.py::test_box_weights`` (6).
+
 **The first moments off a box's centre.** A window of covariance :math:`\matr{\Sigma}_W` centred at :math:`\vec{c}`,
 times Gaussian light of mean :math:`\vec{m}` and covariance :math:`\matr{S}`, is Gaussian light again, with its mean
 pulled towards the window's centre:
