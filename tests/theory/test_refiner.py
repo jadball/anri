@@ -2420,6 +2420,138 @@ def test_cg_gap():
     assert is_zero(sp.simplify(1 / (1 - mu) - 1 - mu / (1 - mu)))
 
 
+def test_features():
+    """rf-features, rf-features-remainder. (1) (|c + x|^2 - |c|^2) / |c|^2 = 2 c-hat . x / |c| + |x|^2 / |c|^2, and per
+    sub-volume |F g0 - c|^2 = g0^T F^T F g0 - 2 c^T F g0 + |c|^2 (integrated: the moments; symbolic). (2) The Gaussian
+    moments E|x|^2, E x|x|^2, E|x|^4 for N(m, S) in 3-D from the moment-generating function (symbolic m, S). (3) S = a^2 I,
+    m = (d, 0, 0), r = d / a: the scaled covariance of (1, x / a, |x|^2 / a^2) is [[1, 0, 3], [0, I, 0], [3, 0, 15]] at
+    r = 0, eigenvalues 1 and 8 +- sqrt 58, kappa = (61 + 8 sqrt 58) / 3; for any r, det = 6 and trace r^4 + 11 r^2 + 19;
+    the least eigenvalue is 6 r^-4 (1 + o(1)): the 3 x 3 block's cubic changes sign across 6 / e2 (1 -+ 1%) at r = 100
+    and 1000 in exact rationals, and 6 r^4 / e2 -> 6; v = (r^2 - 3, -2 r, 1), the light's central second moment
+    |x - m|^2 / a^2 - 3, has v^T K v = 6 for every r and |v|^2 ~ r^4. (4) The old basis (1, x / |c|, (2 |c| x_0 + |x|^2) / |c|^2) at
+    r = 0, a = tau |c|: largest eigenvalue -> 1, least 6 tau^4 / 5 + O(tau^6) (from the characteristic polynomial's two
+    lowest coefficients, the root bracketed as in (3) at tau = 1e-3). (5) One dimension, window exp(-x^2 / 2 W^2) at 0,
+    light N(m, s^2), V photons: R / sd for f = 1, x^2, (x - m)^2 against the model phi(m) int f, as series in s
+    (closed-form integrals). (6) Var |y|^2 = 2 tr S^2 = 6 a^4 for y ~ N(0, a^2 I); the rounding ratios
+    2 u sqrt(V) (|c| / a)^2 / sqrt 6 = 15 and 2 u sqrt(V) (|c| / a) sqrt(r^2 + 3) / sqrt 6 = 0.027 (r = 0), 0.081 (r = 5)
+    at V = 1e5, a / |c| = 1e-3, u = 2^-24."""
+    # (1) the split and the moment identity
+    cv, xv = vec("c"), vec("x")
+    nc2 = (cv.T * cv)[0]
+    lhs = (((cv + xv).T * (cv + xv))[0] - nc2) / nc2
+    assert is_zero(sp.simplify(lhs - 2 * (cv.T * xv)[0] / nc2 - (xv.T * xv)[0] / nc2))
+    Fm = sp.Matrix(3, 3, sp.symbols("F0:9", real=True))
+    g0 = vec("g")
+    d_ = Fm * g0 - cv
+    assert is_zero(sp.expand((d_.T * d_)[0] - ((g0.T * Fm.T * Fm * g0)[0] - 2 * (cv.T * Fm * g0)[0] + nc2)))
+    # (2) the Gaussian moments
+    t = sp.Matrix(sp.symbols("t0:3", real=True))
+    m = sp.Matrix(sp.symbols("m0:3", real=True))
+    s_ = sp.symbols("s0:6", real=True)
+    S = sp.Matrix([[s_[0], s_[3], s_[4]], [s_[3], s_[1], s_[5]], [s_[4], s_[5], s_[2]]])
+    M = sp.exp((t.T * m)[0] + (t.T * S * t)[0] / 2)
+
+    def E(*idx):
+        dd = M
+        for i in idx:
+            dd = sp.diff(dd, t[i])
+        return sp.expand(dd.subs({ti: 0 for ti in t}))
+
+    mm, trS = (m.T * m)[0], S.trace()
+    Ex2 = sum(E(i, i) for i in range(3))
+    Ex_x2 = sp.Matrix([sum(E(a, i, i) for i in range(3)) for a in range(3)])
+    Ex4 = sum(E(i, i, j, j) for i in range(3) for j in range(3))
+    assert is_zero(sp.expand(Ex2 - (mm + trS)))
+    assert is_zero(sp.expand(Ex_x2 - (m * (mm + trS) + 2 * S * m)))
+    assert is_zero(sp.expand(Ex4 - ((mm + trS) ** 2 + 2 * (S * S).trace() + 4 * (m.T * S * m)[0])))
+    # (3) the scaled covariance, isotropic light offset by r
+    a, r = sp.symbols("a r", positive=True)
+    sub = {s_[0]: a**2, s_[1]: a**2, s_[2]: a**2, s_[3]: 0, s_[4]: 0, s_[5]: 0, m[0]: r * a, m[1]: 0, m[2]: 0}
+    f_idx = [(), (0,), (1,), (2,), "q"]
+
+    def Ef(i, j):
+        A_, B_ = f_idx[i], f_idx[j]
+        if A_ == "q" and B_ == "q":
+            return Ex4
+        if A_ == "q":
+            A_, B_ = B_, A_
+        if B_ == "q":
+            return Ex2 if A_ == () else Ex_x2[A_[0]]
+        return sp.Integer(1) if A_ == () and B_ == () else E(*(A_ + B_))
+
+    EF = sp.Matrix(5, 5, lambda i, j: sp.expand(sp.sympify(Ef(i, j)).subs(sub)))
+    Dn = sp.diag(1, 1 / a, 1 / a, 1 / a, 1 / a**2)
+    K = sp.simplify(Dn * EF * Dn)
+    K0 = K.subs(r, 0)
+    assert K0 == sp.Matrix([[1, 0, 0, 0, 3], [0, 1, 0, 0, 0], [0, 0, 1, 0, 0], [0, 0, 0, 1, 0], [3, 0, 0, 0, 15]])
+    ev = K0.eigenvals()
+    assert set(ev) == {1, 8 - sp.sqrt(58), 8 + sp.sqrt(58)}
+    assert is_zero(sp.radsimp((8 + sp.sqrt(58)) / (8 - sp.sqrt(58)) - (61 + 8 * sp.sqrt(58)) / 3))
+    assert rounds_to((61 + 8 * sp.sqrt(58)) / 3, "40.6")
+    assert is_zero(sp.simplify(K.det() - 6)) and is_zero(sp.expand(K.trace() - (r**4 + 11 * r**2 + 19)))
+    K3 = K.extract([0, 1, 4], [0, 1, 4])  # the y and z rows are the identity
+    lam = sp.Symbol("l")
+    cp3 = sp.Poly(K3.charpoly(lam).as_expr(), lam)
+    e2 = -cp3.all_coeffs()[2] * -1  # l^3 - e1 l^2 + e2 l - e3: e2 = sum of the principal 2 x 2 minors
+    assert is_zero(sp.limit(6 * r**4 / e2, r, sp.oo) - 6)
+    vv = sp.Matrix([r**2 - 3, -2 * r, 1])  # |x - m|^2 / a^2 - 3 in (1, x / a, |x|^2 / a^2): variance 6 at every r
+    assert is_zero(sp.expand((vv.T * K3 * vv)[0] - 6))
+    assert is_zero(sp.limit((vv.T * vv)[0] / r**4, r, sp.oo) - 1)
+    for rv in (100, 1000):
+        e2v = e2.subs(r, rv)
+        lo, hi = sp.Rational(99, 100) * 6 / e2v, sp.Rational(101, 100) * 6 / e2v
+        assert cp3.as_expr().subs({r: rv, lam: lo}) * cp3.as_expr().subs({r: rv, lam: hi}) < 0
+    # (4) the old basis at r = 0
+    tau, cc = sp.symbols("tau c", positive=True)
+    Bo = sp.Matrix(
+        [
+            [1, 0, 0, 0, 0],
+            [0, 1 / cc, 0, 0, 0],
+            [0, 0, 1 / cc, 0, 0],
+            [0, 0, 0, 1 / cc, 0],
+            [0, 2 / cc, 0, 0, 1 / cc**2],
+        ]
+    )
+    Ko = sp.simplify((Bo * EF * Bo.T).subs(r, 0).subs(a, tau * cc))
+    assert is_zero(sp.limit(Ko[0, 0], tau, 0) - 1)
+    cpo = sp.Poly(sp.simplify(Ko.charpoly(lam).as_expr()), lam).all_coeffs()
+    lmin = sp.series(-cpo[-1] / cpo[-2], tau, 0, 6).removeO()
+    assert is_zero(sp.simplify(lmin - sp.Rational(6, 5) * tau**4))
+    tv = sp.Rational(1, 1000)
+    lo, hi = (sp.Rational(99, 100) * lmin).subs(tau, tv), (sp.Rational(101, 100) * lmin).subs(tau, tv)
+    po = sp.Poly(Ko.charpoly(lam).as_expr(), lam)
+    assert po.as_expr().subs({tau: tv, lam: lo}) * po.as_expr().subs({tau: tv, lam: hi}) < 0
+    # (5) the remainders against their own noise, one dimension
+    x, mx = sp.symbols("x m", real=True)
+    W, s, V = sp.symbols("W s V", positive=True)
+    phi = sp.exp(-(x**2) / (2 * W**2))
+    dens = sp.exp(-((x - mx) ** 2) / (2 * s**2)) / sp.sqrt(2 * sp.pi * s**2)
+
+    def integral(g):
+        return sp.simplify(sp.integrate(sp.expand(g * dens), (x, -sp.oo, sp.oo)), conds="none")
+
+    expected = {
+        sp.Integer(1): sp.sqrt(V) * s**2 * (mx**2 - W**2) / (2 * W**4),
+        x**2: sp.sqrt(V) * s**2 * (mx**2 - 5 * W**2) / (2 * W**4),
+        (x - mx) ** 2: sp.sqrt(3) * sp.sqrt(V) * s**2 * (mx**2 - W**2) / (2 * W**4),
+    }
+    for f, lead in expected.items():
+        R = V * (integral(phi * f) - phi.subs(x, mx) * integral(f))
+        sd = sp.sqrt(V * integral(phi**2 * f**2))
+        rho = sp.simplify(R / sd)
+        assert is_zero(sp.simplify(sp.series(rho, s, 0, 4).removeO() - lead))
+    # (6) the variance of |y|^2 and the rounding ratios
+    m0 = {m[0]: 0, m[1]: 0, m[2]: 0, s_[0]: a**2, s_[1]: a**2, s_[2]: a**2, s_[3]: 0, s_[4]: 0, s_[5]: 0}
+    assert is_zero(sp.expand((Ex4 - Ex2**2).subs(m0) - 6 * a**4))
+    assert is_zero(sp.expand(Ex2.subs(sub) - a**2 * (r**2 + 3)))
+    u, Vn, ca = sp.Rational(1, 2**24), 10**5, 1000
+    old = 2 * u * sp.sqrt(Vn) * ca**2 / sp.sqrt(6)
+    assert rounds_to(old, "15")
+    new0 = 2 * u * sp.sqrt(Vn) * ca * sp.sqrt(3) / sp.sqrt(6)
+    new5 = 2 * u * sp.sqrt(Vn) * ca * sp.sqrt(28) / sp.sqrt(6)
+    assert rounds_to(new0 * 1000, "27") and rounds_to(new5 * 1000, "81")
+
+
 def test_resolution():
     """rf-resolution, rf-null-bias. (1) |J_n(x)| <= (x / 2)^n / n! at 30 digits for n = 2, 5, 10, 20 and x = 0.5, 3, 8,
     15, and its fall beyond n = x (the ratio of successive bounds x / (2 (n + 1)) < 1/2 there). (2) 2 M' samples

@@ -2418,18 +2418,77 @@ moments' and the metric's parts are those :eq:`rf-width-check` tests. :math:`\ma
 
 **The weights in use: the cells' variances.** Each box's :math:`\matr{\Sigma}_{kk}` is computed with :math:`\matr{C}`
 replaced by its diagonal, :math:`\sum_p F_{(k,f),p}F_{(k,g),p}\operatorname{Var}(r_p)`: one pass over the cells, where
-the cells' covariances (:eq:`rec-cov-pair`) need a pass over every pair in each cell's stencil. Any fixed weights keep
-the estimate unbiased (:eq:`rf-linear`). What the choice costs is efficiency and the weights' fit to the noise, which
-:eq:`rf-stop`'s :math:`\lambda_W` measures against the full :math:`\matr{\Sigma}`. The covariances it leaves out are
-non-negative (:eq:`rf-harris`), so :math:`\matr{\Sigma}_{kk}` errs small for the counts at faint spot edges. A box's
-features are nearly dependent: for :math:`\vec{g} = \vec{c} + \vec{x}`, :math:`T_2 - 2\hat{\vec{c}}\cdot\vec{T}_1 =
-\sum_p \phi_p|\vec{x}_p|^2/|\vec{c}|^2`, so :math:`\matr{\Sigma}_{kk}` has a condition number of order
-:math:`(|\vec{c}|/a)^2` for light of extent :math:`a`. It is factorised in float64 and applied as
-:math:`\matr{A}_k = \matr{\Sigma}_{kk}^{-1/2}` to the statistics and the model. A combination with no variance in the
-start's light, an eigenvalue below :math:`10^{-12}` of the box's largest, gets weight zero and is counted.
+the cells' covariances (:eq:`rec-cov-pair`) need a pass over every pair in each cell's stencil. Fixed weights keep the
+noise from biasing the estimate (:eq:`rf-linear`); they do set how the model's remainder biases it
+(:eq:`rf-gls-bias`). The weights also cost efficiency and their fit to the noise, which :eq:`rf-stop`'s
+:math:`\lambda_W` measures against the modelled :math:`\matr{\Sigma}`. The covariances left out are non-negative
+(:eq:`rf-harris`), so :math:`\matr{\Sigma}_{kk}` errs small for the counts. :math:`\matr{\Sigma}_{kk}` is factorised in
+float64 and applied as :math:`\matr{A}_k = \matr{\Sigma}_{kk}^{-1/2}` to the statistics and the model, in the basis of
+:eq:`rf-features` below. A combination with no variance in the start's light, an eigenvalue below :math:`10^{-12}` of
+the box's largest, gets weight zero and is counted.
 
 **Definition:** the weights in use; their omission of the cells' covariances, and the light they are evaluated at
-(:eq:`rf-box-cov`). The features' near-dependence: ``tests/theory/test_refiner.py::test_box_weights`` (6).
+(:eq:`rf-box-cov`).
+
+**A box's features.** For :math:`\vec{g} = \vec{c} + \vec{x}` the windows' third feature splits as :math:`(|\vec{g}|^2 -
+|\vec{c}|^2)/|\vec{c}|^2 = 2\hat{\vec{c}}\cdot\vec{x}/|\vec{c}| + |\vec{x}|^2/|\vec{c}|^2`. So the statistics are taken
+in the basis :math:`f \in \{1,\ \vec{x}/|\vec{c}|,\ |\vec{x}|^2/|\vec{c}|^2\}` (:math:`T_0`, :math:`\vec{T}_1`,
+:math:`Q`), which spans the same statistics, and :math:`Q` is computed from :math:`\vec{x}` directly. Its model is
+exact in the moments, like the others: :math:`\int|\vec{g} - \vec{c}|^2\,d\mu = \vec{g}_0^T\matr{Y}^C\vec{g}_0 -
+2\vec{c}^T\matr{Y}^{(1)}\vec{g}_0 + |\vec{c}|^2V`. :math:`Q` holds everything :math:`T_2` adds to :math:`\vec{T}_1`,
+so it carries the metric. For light :math:`\mathcal{N}(\vec{m}, \matr{S})` of :math:`V` photons (Poisson, the window
+flat over the light), the features' covariance is :math:`V\operatorname{E}[\vec{f}\vec{f}^T]`, from the Gaussian moments
+:math:`\operatorname{E}|\vec{x}|^2 = |\vec{m}|^2 + \operatorname{tr}\matr{S}`, :math:`\operatorname{E}[\vec{x}|\vec{x}|^2]
+= \vec{m}(|\vec{m}|^2 + \operatorname{tr}\matr{S}) + 2\matr{S}\vec{m}` and :math:`\operatorname{E}|\vec{x}|^4 =
+(|\vec{m}|^2 + \operatorname{tr}\matr{S})^2 + 2\operatorname{tr}\matr{S}^2 + 4\vec{m}^T\matr{S}\vec{m}`. For isotropic
+light, :math:`\matr{S} = a^2\matr{I}`, at :math:`|\vec{m}| = d`, :math:`r = d/a`, :math:`\tau = a/|\vec{c}|`:
+
+.. math::
+    :label: rf-features
+
+    \kappa\big(T_0, \vec{T}_1, T_2\big) = \tfrac{5}{6}\,\tau^{-4} + O(\tau^{-2}) \ (d = 0); \qquad
+    \kappa\big(T_0, \vec{T}_1/\tau, Q/\tau^2\big) = \tfrac{61 + 8\sqrt{58}}{3} = 40.6\ (d = 0),
+    \quad \det = 6,\ \lambda_{\max} \sim r^4,\ \lambda_{\min} \sim 6r^{-4}\ (r \to \infty).
+
+The old basis is ill conditioned at any offset: :math:`T_2` is :math:`2\hat{\vec{c}}\cdot\vec{T}_1` plus a part
+:math:`\tau` times smaller. In the scaled new basis, for isotropic light, the conditioning does not depend on
+:math:`|\vec{c}|/a`. It grows only with the light's offset from the box's centre. The near-null combination is then
+that light's second moment about its own mean, :math:`|\vec{x} - \vec{m}|^2/a^2 - 3`: its variance is 6 at every
+:math:`r` while its coefficients grow as :math:`r^2`. In the cell bed's merged blocks :math:`r \lesssim L/a = 5`
+(:math:`L \approx 0.3°`, :math:`a \approx 0.06°`).
+
+**Proof:** ``tests/theory/test_refiner.py::test_features`` (the split and the exact moment identity, symbolic; the
+Gaussian moments from the moment-generating function in three dimensions, symbolic; the scaled covariances, their
+eigenvalues and determinant, exact; the old basis's least eigenvalue as a series in :math:`\tau`; the offset light's
+limits and its near-null combination's variance).
+
+The weights give each combination its own noise. That is safe where each combination's remainder is small against
+that noise, not just against the largest feature's. In one dimension (a Gaussian window of width :math:`W` at the box's
+centre, light :math:`\mathcal{N}(m, s^2)`, the model of :eq:`rf-window` at the light's mean):
+
+.. math::
+    :label: rf-features-remainder
+
+    \frac{R}{\operatorname{sd}} = \sqrt{V}\frac{s^2(m^2 - W^2)}{2W^4}\ (T_0), \qquad
+    \sqrt{V}\frac{s^2(m^2 - 5W^2)}{2W^4}\ (Q), \qquad
+    \sqrt{3}\sqrt{V}\frac{s^2(m^2 - W^2)}{2W^4}\ \big((x - m)^2\big), \qquad + O(s^4):
+
+all second order, the counts' order. Only the first moment about the light's own mean is first order
+(:eq:`rf-window-pull`). Rounding is another matter. Formed as :math:`|\vec{g}|^2 - |\vec{c}|^2` per cell, or as
+:math:`s_2 - s_0|\vec{c}|^2` per box, each term errs by up to :math:`u(|\vec{g}|^2 + |\vec{c}|^2)`. Summed over a box's
+:math:`V` photons that is up to :math:`2uV|\vec{c}|^2`, against the central second moment's noise
+:math:`\sqrt{6V}a^2`: a ratio of :math:`2u\sqrt{V}(|\vec{c}|/a)^2/\sqrt{6}`, 15 at :math:`V = 10^5`, :math:`a/|\vec{c}| =
+10^{-3}` and :math:`u = 2^{-24}`. Formed from :math:`\vec{x}` directly, with :math:`\vec{g}` correct to
+:math:`u|\vec{c}|`, the error of :math:`|\vec{x}|^2` is up to :math:`2u|\vec{c}||\vec{x}|`, and
+:math:`\operatorname{E}|\vec{x}| \le a\sqrt{r^2 + 3}`. The ratio becomes :math:`2u\sqrt{V}(|\vec{c}|/a)\sqrt{r^2 + 3}/\sqrt{6}`:
+0.027 at :math:`r = 0` and 0.081 at :math:`r = 5`. The noise used is that of the near-null combination,
+:math:`|\vec{x}|^2 - \operatorname{E}|\vec{x}|^2` per photon, of variance :math:`2\operatorname{tr}\matr{S}^2 = 6a^4`.
+The model is formed
+the same way, per pair, with :math:`\vec{g}_0 - \vec{c}` and no subtraction of large sums.
+
+**Proof:** ``tests/theory/test_refiner.py::test_features`` (the three remainders' series from closed-form Gaussian
+integrals; the rounding ratios as algebra under the model :math:`\text{fl}(a \circ b) = (a \circ b)(1 + \delta)`,
+:math:`|\delta| \le u`; the numbers).
 
 **The first moments off a box's centre.** A window of covariance :math:`\matr{\Sigma}_W` centred at :math:`\vec{c}`,
 times Gaussian light of mean :math:`\vec{m}` and covariance :math:`\matr{S}`, is Gaussian light again, with its mean
