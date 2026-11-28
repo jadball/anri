@@ -2306,6 +2306,51 @@ bound.
 **Proof:** ``tests/theory/test_refiner.py::test_cg_tail`` (the iteration count from :math:`\ln((\sqrt{\kappa} + 1)/(\sqrt{\kappa} - 1)) \ge 2/\sqrt{\kappa}`;
 the white start's weight, :math:`\operatorname{E}(\vec{v}^T\matr{S}\vec{e})^2 = \sigma_0^2\vec{v}^T\matr{A}\vec{v}`).
 
+**Computed products.** Every product is computed with some error: in float32, a sum of :math:`n` terms is off by up
+to :math:`\gamma_n = nu/(1 - nu)` of the sum of their magnitudes (:math:`u = 2^{-24}`), and on a GPU the order of the sum, and
+so the error, can change from call to call. Let a solver keep :math:`\vec{Y}_k = \vec{Y}_0 + \sum_{j<k}\alpha_j
+\vec{p}_j` and :math:`\vec{r}_k = \vec{r}_0 - \sum_{j<k}\alpha_j\vec{q}_j`, with computed :math:`\vec{r}_0 = \vec{b} -
+\matr{A}\vec{Y}_0 + \vec{f}_0` and :math:`\vec{q}_j = \matr{A}\vec{p}_j + \vec{f}_j`. Whatever the errors
+:math:`\vec{f}`,
+
+.. math::
+    :label: rf-cg-gap
+
+    \vec{b} - \matr{A}\vec{Y}_k = \vec{r}_k + \vec{g}_k, \quad \vec{g}_k = \sum_{j<k}\alpha_j\vec{f}_j - \vec{f}_0,
+    \qquad
+    \|\vec{e}_k\|_{\matr{A}} \le \|\vec{r}_k\|_{\matr{A}^+} + \|\vec{g}_k\|_{\matr{A}^+},
+
+with :math:`\|\vec{v}\|_{\matr{A}^+} = (\vec{v}^T\matr{A}^+\vec{v})^{1/2}` on the range of :math:`\matr{A}`. The
+error stops falling once the logged residual is below the gap. The gap is the products' errors weighted by
+:math:`\matr{A}^+`, so it is largest along the same tail as :eq:`rf-cg-tail`: an error white in the residual's space
+weights each eigenvalue :math:`\lambda` of :math:`\matr{A}` by :math:`1/\lambda`, the opposite of a white
+start. Its floor is set by the operator's rounding
+and its tail together, not by either alone.
+
+**Proof:** ``tests/theory/test_refiner.py::test_cg_gap`` (the gap as a polynomial identity over three steps,
+symbolic; the triangle inequality in the :math:`\matr{A}`-norm from Cauchy-Schwarz, as ``test_stop``; the float32
+sum's bound, :math:`|\text{fl}(\sum x) - \sum x| \le \gamma_n\sum|x|`, by induction over the additions).
+
+Iterative refinement removes the accumulation. Compute the true
+residual to an error :math:`\bar{\vec{f}}` once per outer step, solve :math:`\matr{A}\vec{d} = \vec{r}` to a relative
+:math:`\eta` in the :math:`\matr{A}`-norm in any precision, and step :math:`\vec{Y} + \hat{\vec{d}}`:
+
+.. math::
+    :label: rf-refine
+
+    \vec{e}_{t+1} = (\hat{\vec{d}} - \vec{d}) + \matr{A}^+\bar{\vec{f}}, \qquad
+    \|\vec{e}_{t+1}\|_{\matr{A}} \le \eta\,\|\vec{e}_t\|_{\matr{A}} + (1 + \eta)\,\|\bar{\vec{f}}\|_{\matr{A}^+}.
+
+So each outer step contracts the error by :math:`\eta` down to the floor of one accurate residual, not the sum of
+every product's error. The inner solve needs only :math:`\eta < 1`, so its own floor need only lie below
+:math:`\eta` of the current error. Not derived here: the size of :math:`\|\vec{f}\|_{\matr{A}^+}` for the bed's
+products. It needs their rounding and the tail's weights, and is measured by the dot test and repeated products
+against float64.
+
+**Proof:** ``tests/theory/test_refiner.py::test_cg_gap`` (the error's identity after one outer step, symbolic, given
+:math:`\vec{d} = \matr{A}^+(\vec{r}_{\text{true}} + \bar{\vec{f}})`; the bound by the triangle inequality, as
+above).
+
 **The statistics' covariance.** A soft box's statistic is a fixed linear combination of recorded cells,
 :math:`T_k[f] = \sum_p F_{(k,f),p}\, r_p` with :math:`F_{(k,f),p} = u_p\,\phi_{k,p}\,f_k(\hat{\vec{g}}_p)` and
 :math:`u_p = M_{\text{ref}}/(M_j L_p P_p)`, so

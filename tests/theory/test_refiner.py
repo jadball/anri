@@ -2381,6 +2381,37 @@ def test_cg_tail():
     assert is_zero(sp.expand((v.T * S * (sig**2 * sp.eye(2)) * S.T * v)[0] - sig**2 * (v.T * A * v)[0]))
 
 
+def test_cg_gap():
+    """rf-cg-gap, rf-refine. (1) Three steps of Y_k = Y_0 + sum alpha_j p_j, r_k = r_0 - sum alpha_j q_j with r_0 = b -
+    A Y_0 + f_0 and q_j = A p_j + f_j: b - A Y_3 = r_3 + sum alpha_j f_j - f_0 (2 x 2, all symbolic). (2) One outer
+    step: r = -A e + f (true residual -A e), d = A^-1 r, e' = e + d-hat: e' = (d-hat - d) + A^-1 f (A invertible 2 x 2;
+    on the range the same with A^+). (3) The float32 sum: each addition (a + b)(1 + delta), |delta| <= u, so after m
+    additions a factor in [(1 - u)^m, (1 + u)^m], and (1 + u)^m - 1 <= e^(m u) - 1 <= m u / (1 - m u) for m u < 1,
+    from (1 - x) e^x <= 1 on [0, 1) (its derivative -x e^x <= 0, value 1 at 0)."""
+    # (1) the gap
+    a_ = sp.symbols("a0:3", real=True)
+    A = sp.Matrix([[a_[0], a_[1]], [a_[1], a_[2]]])
+    b, Y0 = sp.Matrix(sp.symbols("b0:2", real=True)), sp.Matrix(sp.symbols("y0:2", real=True))
+    f = [sp.Matrix(sp.symbols(f"f{j}_0:2", real=True)) for j in range(4)]
+    p = [sp.Matrix(sp.symbols(f"p{j}_0:2", real=True)) for j in range(3)]
+    al = sp.symbols("alpha0:3", real=True)
+    Y, r = Y0, b - A * Y0 + f[0]
+    for j in range(3):
+        Y, r = Y + al[j] * p[j], r - al[j] * (A * p[j] + f[j + 1])
+    g = sum((al[j] * f[j + 1] for j in range(3)), sp.zeros(2, 1)) - f[0]
+    assert is_zero(sp.expand(b - A * Y - r - g))
+    # (2) one outer step of refinement
+    e, fb, dh = (sp.Matrix(sp.symbols(f"{n}0:2", real=True)) for n in ("e", "fb", "dh"))
+    d = A.inv() * (-A * e + fb)
+    assert is_zero(sp.simplify(e + dh - ((dh - d) + A.inv() * fb)))
+    # (3) the float32 sum's bound
+    x = sp.Symbol("x", nonnegative=True)
+    h = (1 - x) * sp.exp(x)
+    assert is_zero(sp.simplify(sp.diff(h, x) + x * sp.exp(x))) and h.subs(x, 0) == 1
+    mu = sp.Symbol("mu", positive=True)
+    assert is_zero(sp.simplify(1 / (1 - mu) - 1 - mu / (1 - mu)))
+
+
 def test_resolution():
     """rf-resolution, rf-null-bias. (1) |J_n(x)| <= (x / 2)^n / n! at 30 digits for n = 2, 5, 10, 20 and x = 0.5, 3, 8,
     15, and its fall beyond n = x (the ratio of successive bounds x / (2 (n + 1)) < 1/2 there). (2) 2 M' samples
