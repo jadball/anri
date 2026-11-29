@@ -2654,6 +2654,53 @@ def test_box_bias_n():
     assert set(CW.eigenvals()) == {1 - p, 1 + p}
 
 
+def test_rounding():
+    """rf-round. (1) rho_x = 2 delta_x V E|x| / (sqrt(6 V) a^2) with E|x| <= a sqrt(r^2 + 3) is 2 sqrt(V) (delta_x / a)
+    sqrt(r^2 + 3) / sqrt 6; rho_gamma = gamma V a^2 (r^2 + 3) / (sqrt(6 V) a^2) (symbolic). (2) The cell chain: two unit
+    vectors each correct to u (|delta k| <= u |k|) differ by at most 2u more, so delta g <= 2u / lambda, which is
+    u |c| / sin(theta) with |c| = 2 sin(theta) / lambda; on Ni 111 at 0.18972 A that is 21.8 u |c|. (3) Offsets from a
+    reference: |x_ref|, |c_k - c_ref| <= D_b, each stored to a relative u: delta_x <= 2 u D_b. (4) A sum's term passes
+    through at most m additions, m = n - 1 sequentially and ceil(log2 n) pairwise, so its relative error is at most
+    (1 + u)^m - 1 <= m u / (1 - m u) (test_cg_gap's lemma). (5) The numbers at V = 1e5, a / |c| = 1e-3, u = 2^-24,
+    r = 0 and 5: 0.58, 1.78 (the chain); 0.053, 0.16 (2u|c|); 0.0074, 0.023 (D_b = 2 R W, R = 4, W = 1 deg); 0.023, 0.22
+    (n = 1e3) and 0.12, 1.08 (n = 5e3) sequential; 0.0022 pairwise (n = 1e3, r = 5); 0.0011 (gamma_5, r = 5); the
+    metric's 2 k u sqrt(V) delta (|c| / a)^2 / sqrt 6 = 0.031 (k = 2, delta = 1e-3)."""
+    V, a, r, dx, gam = sp.symbols("V a r delta_x gamma", positive=True)
+    rho_x = 2 * dx * V * a * sp.sqrt(r**2 + 3) / (sp.sqrt(6 * V) * a**2)
+    assert is_zero(sp.simplify(rho_x - 2 * sp.sqrt(V) * (dx / a) * sp.sqrt(r**2 + 3) / sp.sqrt(6)))
+    rho_g = gam * V * a**2 * (r**2 + 3) / (sp.sqrt(6 * V) * a**2)
+    assert is_zero(sp.simplify(rho_g - gam * sp.sqrt(V) * (r**2 + 3) / sp.sqrt(6)))
+    # (2) the cell chain
+    u, lam, th = sp.symbols("u lambda theta", positive=True)
+    c_ = 2 * sp.sin(th) / lam
+    assert is_zero(sp.simplify(2 * u / lam - u * c_ / sp.sin(th)))
+    a0, wl = sp.Rational(3589, 1000), sp.Rational(18972, 100000)
+    c111 = sp.sqrt(3) / a0
+    n111 = 2 / (wl * c111)  # 1 / sin(theta) = 2 / (lambda |c|)
+    assert rounds_to(n111, "21.8")
+    # (5) the numbers
+    uv, Vv, ta = sp.Rational(1, 2**24), 10**5, sp.Rational(1, 1000)
+
+    def rx(n, rv):
+        return 2 * sp.sqrt(Vv) * (n * uv / ta) * sp.sqrt(rv**2 + 3) / sp.sqrt(6)
+
+    def rg(g, rv):
+        return g * sp.sqrt(Vv) * (rv**2 + 3) / sp.sqrt(6)
+
+    def gamma(m):
+        return m * uv / (1 - m * uv)
+
+    assert rounds_to(rx(n111, 0), "0.58") and rounds_to(rx(n111, 5), "1.78")
+    assert rounds_to(rx(2, 0), "0.053") and rounds_to(rx(2, 5), "0.16")
+    Db = 2 * 4 * sp.pi / 180  # 2 R W in units of |c|
+    assert rounds_to(rx(2 * Db, 0) * 1000, "7.4") and rounds_to(rx(2 * Db, 5), "0.023")
+    assert rounds_to(rg(gamma(10**3), 0), "0.023") and rounds_to(rg(gamma(10**3), 5), "0.22")
+    assert rounds_to(rg(gamma(5 * 10**3), 0), "0.12") and rounds_to(rg(gamma(5 * 10**3), 5), "1.08")
+    assert rounds_to(rg(gamma(10), 5) * 1000, "2.2") and rounds_to(rg(gamma(5), 5) * 1000, "1.1")
+    assert rounds_to(2 * 2 * uv * sp.sqrt(Vv) * sp.Rational(1, 1000) * ta**-2 / sp.sqrt(6), "0.031")
+    assert sp.ceiling(sp.log(10**3, 2)) == 10
+
+
 def test_resolution():
     """rf-resolution, rf-null-bias. (1) |J_n(x)| <= (x / 2)^n / n! at 30 digits for n = 2, 5, 10, 20 and x = 0.5, 3, 8,
     15, and its fall beyond n = x (the ratio of successive bounds x / (2 (n + 1)) < 1/2 there). (2) 2 M' samples

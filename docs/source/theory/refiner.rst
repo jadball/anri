@@ -2564,6 +2564,52 @@ in one box, and anisotropic light, are not derived. Rounding is taken path by pa
 Gaussian integrals with :math:`m = ts`; the combined :math:`\vec{R}^T\matr{\Sigma}^{-1}\vec{R}` against the counts', in
 one dimension and in three by separability).
 
+**Rounding, path by path.** The weights give a box's most precise combination its own noise
+(:eq:`rf-features`). That combination is the light's second moment about its own mean, of noise :math:`\sqrt{6V}a^2` in
+units of :math:`|\vec{x}|^2` (isotropic light, Poisson). An error :math:`\delta x` in every photon's position, or a
+relative error :math:`\gamma` in a box's sum, reaches it at most as
+
+.. math::
+    :label: rf-round
+
+    \rho_x = \frac{2\sqrt{V}}{\sqrt{6}}\frac{\delta x}{a}\sqrt{r^2 + 3}, \qquad
+    \rho_\gamma = \frac{\gamma\sqrt{V}}{\sqrt{6}}\,(r^2 + 3),
+
+in units of that noise: the sum's errors aligned, the worst case. The first follows from
+:math:`|\delta|\vec{x}|^2| \le 2|\vec{x}|\delta x` and :math:`\operatorname{E}|\vec{x}| \le (\operatorname{E}|\vec{x}|^2)^{1/2}
+= a\sqrt{r^2 + 3}`; the second from :math:`\operatorname{E}|\vec{x}|^2`. Under :math:`\text{fl}(a \circ b) = (a \circ b)(1 +
+\delta)`, :math:`|\delta| \le u = 2^{-24}`, at :math:`V = 10^5` and :math:`a/|\vec{c}| = 10^{-3}`, with
+:math:`\rho` at :math:`r = 0` and :math:`r = 5`:
+
+- **Each cell's g, as computed** (:math:`\vec{k}_{\text{out}} - \vec{k}_{\text{in}}`, two unit vectors each correct to
+  :math:`u`, whose difference is :math:`2\sin\theta` long): :math:`\delta x \le 2u/\lambda = u|\vec{c}|/\sin\theta`.
+  That is 21.8 :math:`u|\vec{c}|` on Ni 111 at 0.18972 Å, so :math:`\rho_x` is up to 0.58 and 1.78. The bound does not
+  hold it below the noise.
+- **g computed in float64 and stored in float32, less a float32 centre:** :math:`\delta x \le 2u|\vec{c}|`, so 0.053
+  and 0.16.
+- **Positions stored as float32 offsets from a float64 reference per block** (a block's extent :math:`D_b \le 2RW`):
+  :math:`\delta x \le 2uD_b`, so 0.0074 and 0.023 at :math:`R = 4`, :math:`W = 1°`.
+- **A box's sum over n cells, sequential** (a scatter-add): :math:`\gamma_n`, so 0.023 and 0.22 at
+  :math:`n = 10^3`, and 0.12 and 1.08 at :math:`5 \times 10^3`. The bound fails for large offset boxes.
+- **The same sum taken pairwise:** :math:`\gamma_{\lceil\log_2 n\rceil}`, so 0.0022 at :math:`n = 10^3`,
+  :math:`r = 5`.
+- **The whitening,** a dot product of five: :math:`\gamma_5`, so 0.0011 at :math:`r = 5`.
+- **The model's metric part,** written as :math:`\vec{g}_0^T(\matr{E} - \matr{D} - \matr{D}^T)\vec{g}_0 +
+  2(\vec{g}_0 - \vec{c})^T\matr{D}\vec{g}_0`: the first term subtracts terms of size :math:`\delta|\vec{c}|^2` (the
+  deformation :math:`\delta \approx 10^{-3}`). It errs by :math:`2ku\delta|\vec{c}|^2` per photon for :math:`k`
+  roundings, so :math:`\rho = 2ku\sqrt{V}\delta(|\vec{c}|/a)^2/\sqrt{6}`: 0.031 at :math:`k = 2`.
+
+So as built, two paths can exceed the noise: each cell's g, and sequential sums over large boxes. Both are in the
+one-off pass over the cells. Every cell's g is computed in float64 and stored, like every centre and prediction, as a
+float32 offset from a float64 reference per block, and each box's cells are summed pairwise. The products of every
+iteration then stay in float32 with :math:`\rho \lesssim 0.03`. These are worst cases over the errors' signs;
+independent roundings would be smaller, but no bound relies on that.
+
+**Proof:** ``tests/theory/test_refiner.py::test_rounding`` (both forms of :eq:`rf-round` as algebra, symbolic; the
+cell chain's bound from two unit vectors correct to :math:`u`, with :math:`|\vec{c}| = 2\sin\theta/\lambda`; the offsets'
+bound; sequential and pairwise sums from the product of at most :math:`m` factors :math:`(1 + \delta)`, as
+``test_cg_gap``; the numbers).
+
 **The first moments off a box's centre.** A window of covariance :math:`\matr{\Sigma}_W` centred at :math:`\vec{c}`,
 times Gaussian light of mean :math:`\vec{m}` and covariance :math:`\matr{S}`, is Gaussian light again, with its mean
 pulled towards the window's centre:
