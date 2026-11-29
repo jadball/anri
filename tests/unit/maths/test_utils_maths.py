@@ -4,7 +4,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from anri.maths.utils import bin_fractions, truncated_moments
+from anri.maths.utils import bin_fractions, float32, float64, truncated_moments
 
 jax.config.update("jax_enable_x64", True)
 
@@ -31,3 +31,17 @@ class TestTailMass(unittest.TestCase):
             tol = 8 * np.finfo(np.float32).eps * operands + np.finfo(np.float32).eps * expect
             np.testing.assert_array_less(np.abs(np.asarray(got, float) - expect), tol)
             self.assertTrue(np.all(np.asarray(got) >= 0))
+
+
+class TestPrecisionBlocks(unittest.TestCase):
+    def test_float32_and_float64_blocks(self):
+        """float64() turns x64 on inside its block and float32() off, each restoring the global setting after; they
+        nest."""
+        before = jax.config.jax_enable_x64
+        with float64():
+            self.assertEqual(jnp.asarray(1.0).dtype, jnp.float64)
+            with float32():
+                self.assertEqual(jnp.asarray(1.0).dtype, jnp.float32)
+                self.assertEqual(jnp.arange(3).dtype, jnp.int32)
+            self.assertEqual(jnp.asarray(1.0).dtype, jnp.float64)
+        self.assertEqual(jax.config.jax_enable_x64, before)

@@ -145,3 +145,22 @@ def float64() -> AbstractContextManager:
 
     # only in older JAX (e.g. 0.4.30); getattr keeps the type checker, run with a newer JAX, from flagging it
     return getattr(importlib.import_module("jax.experimental"), "enable_x64")()  # noqa: B009
+
+
+def float32() -> AbstractContextManager:
+    """Evaluate JAX in float32 inside a ``with`` block, without changing the global setting.
+
+    The opposite of :func:`float64`, for code that must not run under ``jax_enable_x64`` (e.g. a renderer used by a
+    float64 script).
+
+    Returns
+    -------
+    AbstractContextManager
+        ``jax.enable_x64(False)``, or ``jax.experimental.disable_x64()`` on older JAX
+    """
+    if hasattr(jax, "enable_x64"):
+        return jax.enable_x64(False)
+    import importlib
+
+    # only in older JAX (e.g. 0.4.30); getattr keeps the type checker, run with a newer JAX, from flagging it
+    return getattr(importlib.import_module("jax.experimental"), "disable_x64")()  # noqa: B009

@@ -13,6 +13,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `anri.maths.utils.float32()`: a `with` block evaluating JAX in float32 without changing the global setting, the opposite of `float64()` (`jax.enable_x64(False)`, or `jax.experimental.disable_x64()` on older JAX), for code that must not run under x64 inside a float64 script.
+
 - Each voxel's fraction of directions from which it is in a scanned row (`anri.index.mask.seen`), logged by the fit stage and written as `seen` to the fit file, the populations' entries and the TensorMap: below 1, outside the scanned disc, a voxel's result rests on part of the turn.
 
 - Theory pages: resolution in a merged domain (`rf-resolution`, `rf-null-bias`, `refiner.rst`): by the Fourier slice and the angular bandwidth of a field supported in a disc (|J_n(x)| <= (x/2)^n / n!), a domain D voxels across is resolved in every direction to Delta = pi m D / (2 M' - m) voxels (m components per voxel), voxel by voxel only up to D = (2 M' - m) / (pi m), half of rf-count's necessary bound (Ni, 30 rings, the metric: 92 voxels; z45's largest grain, 348 across: 3.8 voxels). A rank-deficient solve returns P Y + (I - P) Y_ref: the domain mean is unbiased, finer variation is pulled towards the start; each merged domain's Delta is to be reported with its map. The guard per direction: Delta(psi) = R Theta_m(psi), the narrowest arc of Fourier lines spanning the components as the data set sees them (whitened at each line's own direction, tau = 0.1); on z45 the metric's half-period is 1.2 voxels in the median grain and up to 17.9 voxels (4.5 um) in the largest grain's worst direction.
