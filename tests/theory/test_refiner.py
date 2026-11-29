@@ -2571,6 +2571,133 @@ def test_bin_cov():
             assert rounds_to(sp.Float(100 * avg / psf, 30), pct)
 
 
+def test_kernel_lp():
+    """rf-kernel-lp. (1) E[h(g + u) exp(-lambda(u))] to second order for u ~ N(0, S) in three dimensions, h and lambda
+    by their Taylor coefficients (h0, grad h, Hessian H; lambda(0) = 0, grad a, Hessian B): h + tr(H S) / 2 - grad h^T S a
+    + h (a^T S a / 2 - tr(B S) / 2), from the expansion in a book-keeping parameter and the Gaussian's second moments.
+    (2) The features: grad(phi) = p, h = phi f: f = 1 gives -s + phi q; f = (x - c)_j gives (x - c)_j (-s + phi q) -
+    phi (S a)_j; f = |x|^2 - |c|^2 gives f (-s + phi q) - 2 phi x^T S a, s = p^T S a, with grad(phi f) by
+    differentiation for any phi. (4) The bandwidth: read and true k_out parallel, k' parallel to k. (3) The Lorentz factor for a
+    vertical axis, k along x, k_out on the cone at (2 theta, eta): 1 / |z . (k x k_out)| = 1 / (sin 2theta |sin eta|), and
+    its logarithm's derivatives -cot eta and -cot 2theta; the mean moved by -S a: sigma^2 cot eta along eta."""
+    u = sp.Matrix(sp.symbols("u0:3", real=True))
+    h0 = sp.Symbol("h0", real=True)
+    gh = sp.Matrix(sp.symbols("gh0:3", real=True))
+    H = sp.Matrix(3, 3, lambda i, j: sp.Symbol(f"H{min(i, j)}{max(i, j)}", real=True))
+    a = sp.Matrix(sp.symbols("a0:3", real=True))
+    Bm = sp.Matrix(3, 3, lambda i, j: sp.Symbol(f"B{min(i, j)}{max(i, j)}", real=True))
+    S = sp.Matrix(3, 3, lambda i, j: sp.Symbol(f"S{min(i, j)}{max(i, j)}", real=True))
+    ep = sp.Symbol("ep", positive=True)
+    hu = h0 + ep * (gh.T * u)[0] + ep**2 * (u.T * H * u)[0] / 2
+    lam = ep * (a.T * u)[0] + ep**2 * (u.T * Bm * u)[0] / 2
+    prod = sp.expand(sp.series(hu * sp.exp(-lam), ep, 0, 3).removeO())
+    E = 0
+    for mon, cf in sp.Poly(prod, *u).terms():  # Gaussian: odd moments 0, E u_i u_j = S_ij (degree <= 2 at this order)
+        assert sum(mon) <= 2
+        if sum(mon) == 0:
+            E += cf
+        elif sum(mon) == 2:
+            idx = [i for i, e in enumerate(mon) for _ in range(e)]
+            E += cf * S[idx[0], idx[1]]
+    q = (a.T * S * a)[0] / 2 - (Bm * S).trace() / 2
+    assert is_zero(sp.expand(E - (h0 + ep**2 * ((H * S).trace() / 2 - (gh.T * S * a)[0] + h0 * q))))
+    # (2) the features: grad(phi f) by differentiation, phi any function of x
+    x = sp.Matrix(sp.symbols("x0:3", real=True))
+    c = sp.Matrix(sp.symbols("c0:3", real=True))
+    phif = sp.Function("phi")(*x)
+    p = sp.Matrix([sp.diff(phif, xi) for xi in x])
+    s_ = (p.T * S * a)[0]
+    Sa = S * a
+    for f, expect in (
+        (sp.Integer(1), lambda: -s_ + phif * q),
+        *[((x[j] - c[j]), (lambda j=j: (x[j] - c[j]) * (-s_ + phif * q) - phif * Sa[j])) for j in range(3)],
+        (x.dot(x) - c.dot(c), lambda: (x.dot(x) - c.dot(c)) * (-s_ + phif * q) - 2 * phif * (x.T * Sa)[0]),
+    ):
+        h = phif * f
+        grad = sp.Matrix([sp.diff(h, xi) for xi in x])
+        assert is_zero(sp.expand(-(grad.T * Sa)[0] + h * q - expect()))
+    # (3) the Lorentz factor for a vertical axis
+    tth, et = sp.symbols("tth eta", positive=True)
+    kin = sp.Matrix([1, 0, 0])
+    ko = sp.Matrix([sp.cos(tth), -sp.sin(tth) * sp.sin(et), sp.sin(tth) * sp.cos(et)])
+    trip = sp.Matrix([0, 0, 1]).dot(kin.cross(ko))
+    assert is_zero(sp.simplify(trip**2 - (sp.sin(tth) * sp.sin(et)) ** 2))
+    lnL = -sp.log(sp.sin(tth)) - sp.log(sp.sin(et))  # 0 < 2 theta, eta < pi: |.| drops
+    assert is_zero(sp.simplify(sp.diff(lnL, et) + sp.cot(et)))
+    assert is_zero(sp.simplify(sp.diff(lnL, tth) + sp.cot(tth)))
+    # (4) the bandwidth: read k_out = (G + (1 + b) k) / (1 + b) and the true one G + (1 + b) k have one direction, and
+    # the photon's k' = (1 + b) k has k's: L and P (functions of the directions) divide out exactly
+    Gv = sp.Matrix(sp.symbols("Gv0:3", real=True))
+    kv = sp.Matrix(sp.symbols("kv0:3", real=True))
+    bb = sp.symbols("bb", positive=True)
+    true_out = Gv + (1 + bb) * kv
+    read_out = true_out / (1 + bb)
+    assert is_zero(sp.simplify(read_out.cross(true_out)))  # parallel
+    assert is_zero(sp.simplify(((1 + bb) * kv).cross(kv)))
+    sig = sp.Symbol("sigma", positive=True)
+    assert is_zero(sp.simplify(-(sig**2) * sp.diff(lnL, et) - sig**2 * sp.cot(et)))
+
+
+def test_kernel_exact():
+    """rf-kernel-exact. (1) Completing the square in two dimensions (symbolic, S and Sigma_W general symmetric):
+    (g - c)^T Sigma_W^-1 (g - c) + (g - m)^T S^-1 (g - m) = (g - mu)^T P^-1 (g - mu) + d^T (S + Sigma_W)^-1 d with
+    P = S - K S, mu = m - K d, K = S (S + Sigma_W)^-1, d = m - c; and det(P) / det(S) = 1 / det(I + S Sigma_W^-1), so the
+    Gaussian's integral against the window is phi_e. (2) To first order in S (S -> e S): phi_e = phi (1 + (d^T W S W d -
+    tr(W S)) / 2) (ln phi_e's derivative at e = 0), mu = m - S W d, tr P = tr S, and the assembled features
+    phi_e (mu - c) and phi_e (|mu|^2 - |c|^2 + tr P) against rf-kernel's terms (W = Sigma_W^-1). (3) One dimension, light N(m, s^2),
+    window exp(-x^2 / 2 W^2): the exact counts and second moment by integration, and at m = 0 the expansion's errors as
+    series in s / W: counts -3/8 (s/W)^4, the central second moment 3/2 (s/W)^2 + 3/4 (s/W)^4."""
+    g = sp.Matrix(sp.symbols("gx gy", real=True))
+    m = sp.Matrix(sp.symbols("mx my", real=True))
+    c = sp.Matrix(sp.symbols("cx cy", real=True))
+    s11, s22, w11, w22 = sp.symbols("s11 s22 w11 w22", positive=True)
+    s12, w12 = sp.symbols("s12 w12", real=True)
+    S = sp.Matrix([[s11, s12], [s12, s22]])
+    Sw = sp.Matrix([[w11, w12], [w12, w22]])  # Sigma_W
+    d = m - c
+    K = S * (S + Sw).inv()
+    P = S - K * S
+    mu = m - K * d
+    lhs = ((g - c).T * Sw.inv() * (g - c) + (g - m).T * S.inv() * (g - m))[0]
+    rhs = ((g - mu).T * P.inv() * (g - mu) + d.T * (S + Sw).inv() * d)[0]
+    assert is_zero(sp.simplify(lhs - rhs))
+    assert is_zero(sp.simplify(P.det() / S.det() - 1 / (sp.eye(2) + S * Sw.inv()).det()))
+    e = sp.symbols("e", positive=True)
+    Wm = Sw.inv()
+    eS = e * S
+    ln_phi_e = -sp.log((sp.eye(2) + eS * Wm).det()) / 2 - (d.T * (eS + Sw).inv() * d)[0] / 2  # ln phi_e
+    assert is_zero(sp.simplify(ln_phi_e.subs(e, 0) + (d.T * Wm * d)[0] / 2))  # phi_e = phi at S = 0
+    slope = sp.diff(ln_phi_e, e).subs(e, 0)  # phi_e = phi (1 + e slope + O(e^2))
+    assert is_zero(sp.simplify(slope - ((d.T * Wm * S * Wm * d)[0] - (Wm * S).trace()) / 2))
+    mu_e = m - eS * (eS + Sw).inv() * d
+    assert is_zero(sp.simplify(sp.diff(mu_e, e).subs(e, 0) + S * Wm * d))
+    assert is_zero(sp.simplify(sp.diff((eS - eS * (eS + Sw).inv() * eS).trace(), e).subs(e, 0) - S.trace()))
+    # the assembled features' first order (phi_e X)' = phi (slope X + X') against rf-kernel's, grad phi = -phi W d,
+    # grad^2 phi = phi (W d d^T W - W): half = tr(grad^2 phi S) / 2 = phi slope
+    mu1 = -S * Wm * d
+    half = slope  # per phi
+    gphi = -Wm * d  # per phi
+    assert is_zero(sp.simplify((slope * d + mu1) - (half * d + S * gphi)))  # T1: phi_e (mu - c)
+    trP1 = S.trace()
+    f2_0 = m.dot(m) - c.dot(c)
+    f2_1 = 2 * m.dot(mu1) + trP1  # d/de (|mu|^2 - |c|^2 + tr P) at e = 0
+    assert is_zero(sp.simplify((slope * f2_0 + f2_1) - (half * f2_0 + 2 * (m.T * S * gphi)[0] + S.trace())))
+    x, mm = sp.symbols("x mm", real=True)
+    s, W, r = sp.symbols("s W r", positive=True)
+    gs = sp.exp(-((x - mm) ** 2) / (2 * s**2)) / sp.sqrt(2 * sp.pi * s**2)
+    ph = sp.exp(-(x**2) / (2 * W**2))
+    E0 = sp.simplify(sp.integrate(ph * gs, (x, -sp.oo, sp.oo)))
+    E2 = sp.simplify(sp.integrate(ph * gs * x**2, (x, -sp.oo, sp.oo)))
+    assert is_zero(sp.simplify(E0 - W / sp.sqrt(W**2 + s**2) * sp.exp(-(mm**2) / (2 * (W**2 + s**2)))))
+    m0 = (ph + s**2 / 2 * sp.diff(ph, x, 2)).subs(x, 0)
+    mQ = (ph * x**2 + s**2 / 2 * sp.diff(ph * x**2, x, 2)).subs(x, 0)
+    e0, e2 = sp.simplify(E0.subs(mm, 0)), sp.simplify(E2.subs(mm, 0))
+    ser0 = sp.series(sp.simplify((m0 / e0).subs(s, r * W)) - 1, r, 0, 6).removeO()
+    assert is_zero(sp.expand(ser0 + sp.Rational(3, 8) * r**4))
+    serq = sp.series(sp.simplify(((mQ / m0) / (e2 / e0)).subs(s, r * W)) - 1, r, 0, 6).removeO()
+    assert is_zero(sp.expand(serq - sp.Rational(3, 2) * r**2 - sp.Rational(3, 4) * r**4))
+
+
 def test_cg_tail():
     """rf-cg-tail, rf-cg-tail-k. (1) S (M S^2)^j = (S M S)^j S for j <= 3, so S p(M A) = p(B) S, and e^T p(MA)^T A
     p(MA) e = (S e)^T p(B)^2 (S e) for a polynomial of degree 3 (S, M symmetric 2 x 2, symbolic). (2) T_k(cosh t) =

@@ -153,7 +153,8 @@ the unweighted mean (:eq:`ref-spread-mean`) plus a turn, with :math:`|\vec{l}| \
 :math:`1.49 \times 10^{-3}` rad for a 1° spread at :math:`|\sin\eta| = 0.2`, against orientation contrasts
 of :math:`10^{-4}` rad. Each photon's factor depends only on where it diffracts, so dividing every cell by its own
 :math:`L P` makes every reflection weight a population's sub-volumes by their volume alone. The cell's position
-stands in for the photon's, which leaves a second-order remainder (the factors' gradient times the cell's width).
+stands in for the photon's. Where the instrument displaces the photon (the point spread, the pixels, the convergence),
+the factor divided out is the read place's, not the photon's own: :eq:`rf-kernel-lp` gives the terms that leaves.
 
 **Proof:** ``tests/theory/test_refiner.py::test_weighted_mean``
 
@@ -2908,8 +2909,111 @@ The one-dimensional series are :eq:`det-pixel-moments`'s proofs.
 - with the convergence too: 3.8; 13, 20, 6.6; 10;
 - with the bed's bandwidth: no change.
 
-The frames' terms, covariance and mean shift, raise the median per box from 15.9 to 20.5. The cause is not yet
-found, and the frames' terms are not used until it is. One box stays at 1.3e4 sds in every case.
+Adding the frames' terms to that model raised the median whitened residual per box, from 15.9 to 20.5. Three
+other terms were corrected next, each measured on its own: the factor divided out per cell (:eq:`rf-kernel-lp`;
+15.9 to 13.4), the parallax (:eq:`rf-parallax-exact`, not yet in the code then; to 11.3) and the closed form
+(:eq:`rf-kernel-exact`; to 10.5). With these three, the frames' terms lower it instead. The light's own statistics
+(the truth rendered at pixel level, no cut, no noise) against the model at the truth then have a median of 0.65
+sds per box (90 % below 1.47). The data against the model give 2.19, and the data against the light's expected
+record (the Poisson noise) 2.04; the expected record against the light (the cut) 0.09. A few faint boxes (beam
+weight :math:`3 \times 10^{-4}`) are at up to 1.3e4 sds against the data and 2.5e3 against the light: most of it
+the cut.
+
+**The kernel's terms in closed form.** :eq:`rf-kernel` expands the window to second order in :math:`\matr{S}_I`. For
+the counts that leaves a relative error of :math:`O(s^4/W^4)`, but not for the second moment, whose own size is
+:math:`s^2`. In one dimension, for light :math:`\mathcal{N}(c, s^2)` at a box's centre and a window of width
+:math:`W`, the expansion errs in the windowed central second moment per count by :math:`+\tfrac{3}{2}s^2/W^2 +
+\tfrac{3}{4}s^4/W^4 + \dots` (relative), and in the counts by :math:`-\tfrac{3}{8}s^4/W^4`. That combination has the
+least noise of all (:eq:`rf-features`). So the light's Gaussian part enters in closed form instead. A Gaussian window
+times Gaussian light is Gaussian. For light :math:`\mathcal{N}(\vec{m}, \matr{S})` of :math:`V` photons, with
+:math:`\vec{d} = \vec{m} - \vec{c}` and :math:`\matr{K} = \matr{S}(\matr{S} + \matr{\Sigma}_W)^{-1}`:
+
+.. math::
+    :label: rf-kernel-exact
+
+    \operatorname{E}[\phi f] = \phi_e\operatorname{E}'[f], \qquad
+    \phi_e = \det(\matr{I} + \matr{S}\matr{\Sigma}_W^{-1})^{-1/2}\exp\!\big(-\tfrac{1}{2}\vec{d}^T(\matr{S} +
+    \matr{\Sigma}_W)^{-1}\vec{d}\big), \qquad \vec{\mu} = \vec{m} - \matr{K}\vec{d}, \qquad
+    \matr{P} = \matr{S} - \matr{K}\matr{S},
+
+with :math:`\operatorname{E}'` over :math:`\mathcal{N}(\vec{\mu}, \matr{P})`. So the features are :math:`\phi_e`,
+:math:`\phi_e(\vec{\mu} - \vec{c})` and :math:`\phi_e\big(|\vec{\mu}|^2 - |\vec{c}|^2 + \operatorname{tr}\matr{P}\big)`.
+:math:`\vec{\mu}` is :eq:`rf-window-pull`'s pulled mean, and to first order in :math:`\matr{S}` the three are
+:eq:`rf-kernel`'s terms. :math:`\matr{S}` is the instrument's (:math:`\matr{S}_I`, with :eq:`rf-bin-cov`'s frame terms
+where they are used).
+
+The model stays linear as before. :math:`\phi_e`, :math:`\matr{K}` and :math:`\operatorname{tr}\matr{P}` are taken at
+the current mean, all of it (the moments' part, the binning, the parallax), as the window is. :math:`V`'s
+coefficients are the three features with :math:`\vec{m}` that mean. The moments beyond :math:`V`'s then enter with
+:math:`\phi_e` as they did with :math:`\phi`, their own pull being in the current mean's. That is the linearisation at
+the current mean: its Jacobian drops the change of :math:`\phi_e`, :math:`\matr{K}` and :math:`\vec{\mu}` with the
+moments (for a radial shift :math:`2\phi_e\vec{c}^T(\matr{I} - \matr{K})\vec{c}` in :math:`T_2` against
+:math:`2\phi_e|\vec{c}|^2`, an :math:`O(s^2/W^2)` difference), as :eq:`rf-mean-omega`'s outer iteration does for the
+window. The model's value at the current mean is exact.
+
+The window's truncation (:eq:`rf-truncate`) is not in the closed form. It changes each feature by at most the
+predicted light beyond the truncation radius times :math:`e^{-R^2/2}|f|`. The terms of :eq:`rf-kernel-lp` stay at
+second order. Their expansion parameter is :math:`s|\nabla\ln\ell|`, not :math:`s/W`, and it is small (measured on the cell
+bed: a median of 0.002).
+
+**Proof:** ``tests/theory/test_refiner.py::test_kernel_exact`` (completing the square for a Gaussian window and
+Gaussian light, symbolic in two dimensions, and the determinant identity; the first-order series of
+:math:`\phi_e`, :math:`\vec{\mu}` and :math:`\operatorname{tr}\matr{P}`, and of the assembled features against
+:eq:`rf-kernel`'s, for any Gaussian window; in one dimension the exact counts and second moment and the expansion's
+errors, as series).
+
+**The factor each cell is divided by.** :eq:`rf-statistic` divides each cell by :math:`\ell = LP` at the cell's own
+:math:`\hat{\vec{g}}_p`: the read :math:`\hat{\vec{k}}_{\text{out}}` with the nominal :math:`\hat{\vec{k}}`. A photon
+carries the factor of its own directions, :math:`\ell(\hat{\vec{k}}', \hat{\vec{k}}'_{\text{out}})`. The two differ by
+how the instrument moved it:
+
+- **The point spread and the pixels** move :math:`\hat{\vec{k}}_{\text{out}}` at a fixed :math:`\hat{\vec{k}}`. The
+  ratio is :math:`\ell(\vec{g})/\ell(\vec{g} + \vec{u})`, with :math:`\ell` a function of :math:`\vec{g}` through
+  :math:`\vec{k}_{\text{out}} = \vec{k} + \matr{R}\vec{g}` at the omega where it diffracts.
+- **The bandwidth** leaves both directions as they are (:math:`\vec{g}/(1 + \beta)` read with the nominal
+  :math:`\vec{k}` is the true :math:`\hat{\vec{k}}_{\text{out}}`). The division is exact.
+- **The convergence** tilts :math:`\hat{\vec{k}}`. The ratio's logarithm, read over own, is to first order
+  :math:`\lambda_h a_h + \lambda_v a_v`, from the exact ratio through the omega where the photon diffracts.
+- **The frames** turn :math:`\vec{g}` at a fixed :math:`\vec{k}_{\text{out}}`. :math:`\ell` depends on the two
+  directions alone (with the axis and the polarisation fixed in the lab), so the frames do not enter.
+
+For the first, with :math:`h = \phi f`, :math:`\lambda(\vec{u}) = \ln\ell(\vec{g} + \vec{u}) - \ln\ell(\vec{g})`,
+:math:`\vec{a} = \nabla\ln\ell` and :math:`\matr{B} = \nabla^2\ln\ell` at :math:`\vec{g}`, and :math:`\matr{S}` the
+point spread's and the pixels' covariance, to second order in :math:`\vec{u}`:
+
+.. math::
+    :label: rf-kernel-lp
+
+    \operatorname{E}_{\vec{u}}\Big[h(\vec{g} + \vec{u})\,e^{-\lambda(\vec{u})}\Big]
+    = h + \tfrac{1}{2}\operatorname{tr}(\nabla^2h\,\matr{S}) - \nabla h^T\matr{S}\vec{a}
+    + h\,q, \qquad q = \tfrac{1}{2}\vec{a}^T\matr{S}\vec{a} - \tfrac{1}{2}\operatorname{tr}(\matr{B}\matr{S}).
+
+For the convergence, :math:`\matr{S}\vec{a}` is replaced by :math:`\operatorname{Cov}(\vec{u}, \lambda) =
+|\vec{k}|\matr{R}^T(\sigma_h^2\lambda_h\hat{\vec{e}}_h + \sigma_v^2\lambda_v\hat{\vec{e}}_v)` and :math:`q` gains
+:math:`\tfrac{1}{2}\operatorname{Var}\lambda`; :math:`\lambda`'s second derivatives are of the tilt's order squared
+and left out. The first two terms are :eq:`rf-kernel`'s. To this order the rest is the light moved by
+:math:`-\matr{S}\vec{a}` and scaled by :math:`1 + q`: per feature,
+
+- :math:`T_0`: :math:`-s + \phi q`;
+- :math:`\vec{T}_1`: :math:`(\vec{x} - \vec{c})(-s + \phi q) - \phi\matr{S}\vec{a}`;
+- :math:`T_2`: :math:`(|\vec{x}|^2 - |\vec{c}|^2)(-s + \phi q) - 2\phi\vec{x}^T\matr{S}\vec{a}`,
+
+with :math:`s = \nabla\phi^T\matr{S}\vec{a}`. Each is a known coefficient on :math:`V`, so :math:`\matr{G}` gains
+no unknowns.
+
+The rotation Lorentz factor is :math:`1/|\hat{\vec{a}}_\omega\cdot(\hat{\vec{k}}\times\hat{\vec{k}}_{\text{out}})|`,
+:math:`1/(\sin 2\theta\,|\sin\eta|)` for a vertical axis with :math:`0 < 2\theta, \eta < \pi`. Its logarithm's
+derivatives are :math:`-\cot\eta` along :math:`\eta` and :math:`-\cot 2\theta` along :math:`2\theta`, largest where
+:math:`|\sin\eta|` and :math:`2\theta` are small. Light spread along the ring by the point spread and the pixels alone,
+by :math:`\sigma_\eta`, has its mean moved by :math:`\sigma_\eta^2\cot\eta`, which is :math:`\sigma_\eta|\cot\eta|` of
+its own sd per photon. A sample's own spread adds to the sd but not to the shift. For a sample's own spread the factor
+divided out is the sub-volume's own, as :eq:`rf-weight` requires: the terms concern the instrument's displacement
+only.
+
+**Proof:** ``tests/theory/test_refiner.py::test_kernel_lp`` (the expansion with Gaussian moments, symbolic in three
+dimensions; the three features' terms from :math:`\nabla(\phi f)` by differentiation, for any :math:`\phi`; the
+Lorentz factor for a vertical axis and its logarithmic derivatives, symbolic; the bandwidth's exact division,
+symbolic).
 
 The cost per iteration is set by :math:`F` and the reflections per voxel. Sub-populations per bin
 (:eq:`rf-bin-moments`) multiply :math:`F` by the bins each voxel lights. The iterations are set by the beam's
