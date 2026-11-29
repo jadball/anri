@@ -2240,7 +2240,8 @@ def test_window_pull():
     -sqrt(V) m s / W^2 + O(s^3). (3) The box's linear model in (V, M1) at the prediction, T0 = phi V + phi' M1, T1 =
     m phi V + (phi + m phi') M1, solved at the expected statistics: the mean's bias M1 / V over its sd (from J^-1
     Sigma J^-T, delta method at M1 = 0) has the series -sqrt(V) m s / W^2 + O(s^3). (4) sqrt(2e4) 0.06 0.3 = 2.5 and
-    sqrt(2e4) 0.06 0.05 = 0.42."""
+    sqrt(2e4) 0.06 0.05 = 0.42. (5) In a population's own box (m - c = e), at
+    rf-window-width's least width, the ratio is 2 s e / (s^2 + e^2), and 1 minus it is (s - e)^2 / (s^2 + e^2) >= 0."""
     # (1) the product of Gaussians
     a, b = sp.symbols("a0:3", real=True), sp.symbols("b0:3", real=True)
     Sw, S = sp.Matrix([[a[0], a[1]], [a[1], a[2]]]), sp.Matrix([[b[0], b[1]], [b[1], b[2]]])
@@ -2276,6 +2277,11 @@ def test_window_pull():
     # (4) the numbers
     assert rounds_to(sp.sqrt(20000) * sp.Rational(6, 100) * sp.Rational(3, 10), "2.5")
     assert rounds_to(sp.sqrt(20000) * sp.Rational(6, 100) * sp.Rational(5, 100) * 10, "4.2")
+    # (5) a population's own box: e = m - c, rf-window-width's least W^2 = (s^2 + e^2) sqrt(V) / 2: ratio 2 s e / (s^2 + e^2) <= 1
+    e_ = sp.Symbol("e", positive=True)
+    own = sp.simplify(sp.sqrt(V) * s * e_ / ((s**2 + e_**2) * sp.sqrt(V) / 2))
+    assert is_zero(sp.simplify(own - 2 * s * e_ / (s**2 + e_**2)))
+    assert is_zero(sp.simplify(1 - own - (s - e_) ** 2 / (s**2 + e_**2)))
 
 
 def test_kernel():
@@ -2372,8 +2378,16 @@ def test_cg_tail():
     assert is_zero(sp.expand((e.T * pMA.T * A * pMA * e)[0] - ((S * e).T * pB * pB * (S * e))[0]))
     # (2) Chebyshev on [1, oo)
     t = sp.Symbol("t", positive=True)
-    for k in range(7):
+    for k in range(2):  # the bases; then both sides obey f_(k+1) = 2 cosh(t) f_k - f_(k-1), so equal for every k
         assert is_zero(sp.simplify((sp.chebyshevt(k, sp.cosh(t)) - sp.cosh(k * t)).rewrite(sp.exp)))
+    kk = sp.Symbol("k", integer=True)
+    cosh_rec = sp.cosh((kk + 1) * t) - (2 * sp.cosh(t) * sp.cosh(kk * t) - sp.cosh((kk - 1) * t))
+    assert is_zero(sp.simplify(cosh_rec.rewrite(sp.exp)))
+    xs_ = sp.Symbol("x")
+    for k in range(1, 8):  # the Chebyshev recurrence, as sympy defines T_k
+        assert is_zero(
+            sp.expand(sp.chebyshevt(k + 1, xs_) - (2 * xs_ * sp.chebyshevt(k, xs_) - sp.chebyshevt(k - 1, xs_)))
+        )
     # (3) the shifted argument
     L, bs, b = sp.symbols("L b_star b", positive=True)
     xb = (L + bs - 2 * b) / (L - bs)
@@ -2550,6 +2564,59 @@ def test_features():
     new0 = 2 * u * sp.sqrt(Vn) * ca * sp.sqrt(3) / sp.sqrt(6)
     new5 = 2 * u * sp.sqrt(Vn) * ca * sp.sqrt(28) / sp.sqrt(6)
     assert rounds_to(new0 * 1000, "27") and rounds_to(new5 * 1000, "81")
+
+
+def test_box_bias_n():
+    """rf-box-bias-n, rf-stop-col. (1) One unknown from n = 3 whitened boxes y_k = g_k theta + rho_k + unit noise: the
+    estimate sum g y / sum g^2 has bias sum g rho / sum g^2 and sd 1 / sqrt(sum g^2), so bias / sd = sum g rho /
+    sqrt(sum g^2); (sum g rho)^2 <= sum g^2 sum rho^2 by Lagrange's identity; equal boxes give sqrt(3) rho. (2) The width
+    from C sqrt(N) a^2 / (2 W^2) = eps / sqrt(n): W = a (C sqrt(N) sqrt(n) / (2 eps))^(1/2); 29.4 a at N = 1e4, n = 300,
+    eps = 1, C = 1, and 7.07 a at n = 1. (3) W = R^2 (R symmetric 2 x 2), A = G^T W G, v = R G w: w^T A w = |v|^2 and
+    w^T G^T W Sigma W G w = v^T (R Sigma R) v (symbolic). (4) Two boxes, C_W = [[1, rho], [rho, 1]]: for one unknown,
+    v = w (g1, g2), the Rayleigh quotient minus 1 is 2 rho g1 g2 / (g1^2 + g2^2) (>= 0 for rho, g1 g2 >= 0); for two
+    unknowns (G 2 x 2 invertible) the column space is the plane and the least quotient is the least eigenvalue,
+    1 - rho."""
+    # (1) one unknown, three boxes
+    th = sp.Symbol("theta", real=True)
+    g = sp.symbols("g0:3", real=True)
+    rho = sp.symbols("rho0:3", real=True)
+    sg2 = sum(gi**2 for gi in g)
+    est = sum(gi * (gi * th + ri) for gi, ri in zip(g, rho)) / sg2  # the noise's mean is zero
+    bias = sp.simplify(est - th)
+    assert is_zero(sp.simplify(bias - sum(gi * ri for gi, ri in zip(g, rho)) / sg2))
+    ratio = bias * sp.sqrt(sg2)
+    lagrange = sum((g[i] * rho[j] - g[j] * rho[i]) ** 2 for i in range(3) for j in range(i + 1, 3))
+    assert is_zero(sp.expand(sg2 * sum(ri**2 for ri in rho) - sum(gi * ri for gi, ri in zip(g, rho)) ** 2 - lagrange))
+    gg, rr = sp.symbols("g rho", positive=True)
+    assert is_zero(
+        sp.simplify(ratio.subs({g[0]: gg, g[1]: gg, g[2]: gg, rho[0]: rr, rho[1]: rr, rho[2]: rr}) - sp.sqrt(3) * rr)
+    )
+    # (2) the width
+    C, N, n, eps, a, W = sp.symbols("C N n epsilon a W", positive=True)
+    Wsol = sp.solve(sp.Eq(C * sp.sqrt(N) * a**2 / (2 * W**2), eps / sp.sqrt(n)), W)
+    assert len(Wsol) == 1 and is_zero(sp.simplify(Wsol[0] - a * sp.sqrt(C * sp.sqrt(N) * sp.sqrt(n) / (2 * eps))))
+    w300 = sp.sqrt(sp.sqrt(10**4) * sp.sqrt(300) / 2)
+    w1 = sp.sqrt(sp.sqrt(10**4) / 2)
+    assert rounds_to(w300, "29.4") and rounds_to(w1, "7.07")
+    # (3) both variances as quadratic forms in v
+    r_ = sp.symbols("r0:3", real=True)
+    R = sp.Matrix([[r_[0], r_[1]], [r_[1], r_[2]]])
+    Gm = sp.Matrix(2, 2, sp.symbols("G0:4", real=True))
+    s_ = sp.symbols("s0:3", real=True)
+    Sig = sp.Matrix([[s_[0], s_[1]], [s_[1], s_[2]]])
+    w = sp.Matrix(sp.symbols("w0:2", real=True))
+    Wm = R * R
+    v = R * Gm * w
+    assert is_zero(sp.expand((w.T * Gm.T * Wm * Gm * w)[0] - (v.T * v)[0]))
+    assert is_zero(sp.expand((w.T * Gm.T * Wm * Sig * Wm * Gm * w)[0] - (v.T * R * Sig * R * v)[0]))
+    # (4) two boxes
+    p = sp.Symbol("rho", real=True)
+    CW = sp.Matrix([[1, p], [p, 1]])
+    g1, g2, ww = sp.symbols("g1 g2 w", real=True)
+    v1 = ww * sp.Matrix([g1, g2])
+    q = sp.simplify((v1.T * CW * v1)[0] / (v1.T * v1)[0])
+    assert is_zero(sp.simplify(q - 1 - 2 * p * g1 * g2 / (g1**2 + g2**2)))
+    assert set(CW.eigenvals()) == {1 - p, 1 + p}
 
 
 def test_resolution():

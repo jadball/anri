@@ -2149,8 +2149,9 @@ scaled by its gain (:eq:`rf-smin`) is a change of units, not a filter; the condi
 not derived here.
 
 **Filter:** an iteration stopped before it converges keeps the well-conditioned directions and leaves the rest near
-their starting values: a spectral filter, like :eq:`rf-project`'s. The solve runs to the tolerance :math:`\tau` on the
-normal equations' residual, never to a fixed count chosen to stop early.
+their starting values: a spectral filter, like :eq:`rf-project`'s. The solve runs until :eq:`rf-stop`'s
+:math:`\|\vec{e}\|_{\matr{A}} \le \varepsilon`, never to a fixed count chosen to stop early, and never on the residual's
+norm (:eq:`rf-stop`).
 
 **Proof:** ``tests/theory/test_refiner.py::test_richardson_bound`` (the contraction; the logarithm's bound), ``tests/theory/test_refiner.py::test_ray_normal_symbol`` (the transform; the numbers),
 ``tests/theory/test_refiner.py::test_cost_numbers``.
@@ -2225,9 +2226,11 @@ with :math:`\vec{p}_k^T\vec{r}_k = \vec{z}_k^T\vec{r}_k` (as :math:`\vec{p}_k = 
 
 So the measure of convergence is :math:`\|\vec{e}\|_{\matr{A}}`: the excess of :math:`\chi^2` over its minimum, in
 units of the noise. A solve with :math:`\|\vec{e}\|_{\matr{A}} \le \varepsilon` has every combination the data
-determine (every :math:`\vec{c}` in the row space) within :math:`\varepsilon/\sqrt{\lambda_W}` of that combination's
-own noise sd. That is the stopping rule. Stopping there is not :eq:`rf-cost`'s filter, beyond those
-:math:`\varepsilon` sds. Combinations outside the row space are not moved by any solver (:eq:`rf-null-bias`). The
+determine (every :math:`\vec{c}` in the row space) within :math:`\varepsilon` of its sd under the weights, and within
+:math:`\varepsilon/\sqrt{\lambda_G}` of its true sd (:eq:`rf-stop-col`, which also shows when that second form is
+empty). That is the stopping rule. Stopping there is not :eq:`rf-cost`'s filter, beyond those
+:math:`\varepsilon` sds. Combinations outside the row space are not determined. A preconditioned solver still moves them, obliquely in its
+own metric, so their values depend on the solver and its start (:eq:`rf-null-bias`). The
 residual's norm relative to its start, :math:`|\vec{r}_k|/|\vec{r}_0|`, is no such measure. It mixes unknowns of
 different units, and by the last relation (with :math:`\matr{M} = \matr{I}`) it can differ from
 :math:`\|\vec{e}_k\|_{\matr{A}}/\|\vec{e}_0\|_{\matr{A}}` by up to :math:`\kappa(\matr{A})^{1/2}` either way. That
@@ -2245,7 +2248,9 @@ against a noise of 5 × 10\ :sup:`-4` °), rank :math:`10^5` and :math:`\varepsi
 During the solve, the fourth relation gives the error's fall per iteration from conjugate gradients' own numbers.
 Summed over the next :math:`d` iterations it is a lower bound on :math:`\|\vec{e}_k\|_{\matr{A}}^2`. The last relation
 gives an upper bound, :math:`\vec{r}_k^T\vec{z}_k/\ell`, once :math:`\ell` is known. The Ritz values from the same
-coefficients approach :math:`\ell` from above, so they give it only once the smallest has converged. Not derived here:
+coefficients approach from above the least eigenvalue that the start excites, which may exceed :math:`\ell`. So
+they give an upper bound only once the smallest has converged, and only if the start excites it. That they
+approach from above is the standard Lanczos interlacing, not proved here. Not derived here:
 how far these relations hold for the iterates computed in floating point, with an operator rounded differently at
 each application. The weights and :math:`\matr{\Sigma}` are below (:eq:`rf-box-cov`, :eq:`rf-gls-bias`).
 
@@ -2263,7 +2268,8 @@ on towards zero (a merged domain beyond its resolution, :eq:`rf-resolution`; the
 its largest eigenvalue, and :math:`\omega_i = (\vec{v}_i^T\matr{S}\vec{e}_0)^2`, the start's share of the excess
 :math:`\chi^2` along :math:`\vec{v}_i` (:math:`\sum_i\omega_i = \|\vec{e}_0\|_{\matr{A}}^2`). Preconditioned conjugate
 gradients make :math:`\|\vec{e}_k\|_{\matr{A}}` the least :math:`\|p(\matr{M}\matr{A})\vec{e}_0\|_{\matr{A}}` over
-polynomials of degree :math:`k` with :math:`p(0) = 1`. Then, for every :math:`\beta^* \in (0, L)`,
+polynomials of degree :math:`k` with :math:`p(0) = 1`, in exact arithmetic (the standard optimality, which :eq:`rf-cg`
+also uses; not proved here). Then, for every :math:`\beta^* \in (0, L)`,
 
 .. math::
     :label: rf-cg-tail
@@ -2275,7 +2281,8 @@ polynomials of degree :math:`k` with :math:`p(0) = 1`. Then, for every :math:`\b
 
 The first holds because :math:`\matr{S}\,p(\matr{M}\matr{A}) = p(\matr{B})\,\matr{S}`. For the second, take
 :eq:`rf-cg`'s Chebyshev polynomial shifted onto :math:`[\beta^*, L]`. Below :math:`\beta^*` its argument lies between
-1 and its value at 0, where :math:`T_k` is positive and increasing (:math:`T_k(\cosh t) = \cosh kt`), so
+1 and its value at 0, where :math:`T_k` is positive and increasing (:math:`T_k(\cosh t) = \cosh kt` for every
+:math:`k`, by the recurrences of both sides), so
 :math:`0 < p \le 1` there. On :math:`[\beta^*, L]`, :math:`|p| \le 2((\sqrt{\kappa^*} - 1)/(\sqrt{\kappa^*} + 1))^k`
 as in :eq:`rf-cg`. So the eigenvalues below :math:`\beta^*` cost at most their share of the start's excess
 :math:`\chi^2`, however small they are.
@@ -2298,8 +2305,10 @@ starts differ here. A start distributed like the noise (:eq:`rf-stop`) puts :mat
 every direction of the row space, so every eigenvalue counts and :math:`\kappa^*` is the full condition number. A
 start whose error is white in the unknowns, of variance :math:`\sigma_0^2` (an indexer's error independent from voxel
 to voxel), puts :math:`\operatorname{E}\omega_i = \sigma_0^2\,\vec{v}_i^T\matr{A}\vec{v}_i`, which is
-:math:`\sigma_0^2\beta_i/m` when :math:`\matr{M} = m\matr{I}`: the small eigenvalues carry little of it, and
-:math:`\beta^*` falls only as far as their summed weight requires. Not derived here: :math:`\omega` for the bed's
+:math:`\sigma_0^2\beta_i/m` when :math:`\matr{M} = m\matr{I}`. Then the small eigenvalues carry little of it, and
+:math:`\beta^*` falls only as far as their summed weight requires. Under the ramp or split preconditioner (:eq:`rf-cost`,
+:eq:`rf-split-precond`), :math:`\vec{v}_i^T\matr{A}\vec{v}_i` need not follow :math:`\beta_i`; that case is not
+derived. Not derived here: :math:`\omega` for the bed's
 operator and start, and the floating-point iteration, which delays conjugate gradients beyond this exact-arithmetic
 bound.
 
@@ -2307,8 +2316,9 @@ bound.
 the white start's weight, :math:`\operatorname{E}(\vec{v}^T\matr{S}\vec{e})^2 = \sigma_0^2\vec{v}^T\matr{A}\vec{v}`).
 
 **Computed products.** Every product is computed with some error: in float32, a sum of :math:`n` terms is off by up
-to :math:`\gamma_n = nu/(1 - nu)` of the sum of their magnitudes (:math:`u = 2^{-24}`), and on a GPU the order of the sum, and
-so the error, can change from call to call. Let a solver keep :math:`\vec{Y}_k = \vec{Y}_0 + \sum_{j<k}\alpha_j
+to :math:`\gamma_n = nu/(1 - nu)` of the sum of their magnitudes (:math:`u = 2^{-24}`, with matrix products at full
+float32 precision, as :func:`anri.utils.setup` sets; at TF32 :math:`u = 2^{-11}`), and on a GPU the order of the sum,
+and so the error, can change from call to call. Let a solver keep :math:`\vec{Y}_k = \vec{Y}_0 + \sum_{j<k}\alpha_j
 \vec{p}_j` and :math:`\vec{r}_k = \vec{r}_0 - \sum_{j<k}\alpha_j\vec{q}_j`, with computed :math:`\vec{r}_0 = \vec{b} -
 \matr{A}\vec{Y}_0 + \vec{f}_0` and :math:`\vec{q}_j = \matr{A}\vec{p}_j + \vec{f}_j`. Whatever the errors
 :math:`\vec{f}`,
@@ -2325,7 +2335,9 @@ error stops falling once the logged residual is below the gap. The gap is the pr
 :math:`\matr{A}^+`, so it is largest along the same tail as :eq:`rf-cg-tail`: an error white in the residual's space
 weights each eigenvalue :math:`\lambda` of :math:`\matr{A}` by :math:`1/\lambda`, the opposite of a white
 start. Its floor is set by the operator's rounding
-and its tail together, not by either alone.
+and its tail together, not by either alone. The gap holds the products' errors only. The rounding of the updates of
+:math:`\vec{Y}` and :math:`\vec{r}` themselves adds a term of order :math:`u\,|\alpha_j|\,(|\vec{p}_j| +
+|\matr{A}\vec{p}_j|)` per step, not bounded here.
 
 **Proof:** ``tests/theory/test_refiner.py::test_cg_gap`` (the gap as a polynomial identity over three steps,
 symbolic; the triangle inequality in the :math:`\matr{A}`-norm from Cauchy-Schwarz, as ``test_stop``; the float32
@@ -2341,7 +2353,9 @@ residual to an error :math:`\bar{\vec{f}}` once per outer step, solve :math:`\ma
     \vec{e}_{t+1} = (\hat{\vec{d}} - \vec{d}) + \matr{A}^+\bar{\vec{f}}, \qquad
     \|\vec{e}_{t+1}\|_{\matr{A}} \le \eta\,\|\vec{e}_t\|_{\matr{A}} + (1 + \eta)\,\|\bar{\vec{f}}\|_{\matr{A}^+}.
 
-So each outer step contracts the error by :math:`\eta` down to the floor of one accurate residual, not the sum of
+The first holds in the :math:`\matr{A}`-norm. With :math:`\matr{A}` singular, the vector identity leaves out the
+error's part outside the range, which the norm does not see. So each outer step contracts the error by :math:`\eta`
+down to the floor of one accurate residual, not the sum of
 every product's error. The inner solve needs only :math:`\eta < 1`, so its own floor need only lie below
 :math:`\eta` of the current error. Not derived here: the size of :math:`\|\vec{f}\|_{\matr{A}^+}` for the bed's
 products. It needs their rounding and the tail's weights, and is measured by the dot test and repeated products
@@ -2362,11 +2376,13 @@ above).
     C_{pq} = \operatorname{Cov}(r_p, r_q),
 
 with :math:`C_{pp}` from :eq:`rec-expected`, :math:`C_{pq}` from :eq:`rec-cov-pair`, :math:`C_{pq} = 0` between frames, between dty rows, and between cells of one frame more than :math:`2(m - 1)`
-pixels apart. So :math:`\matr{\Sigma}` is block-diagonal over (row, block) of :eq:`rf-blocks`, up to the cells two
-blocks' truncated windows (:eq:`rf-truncate`) both reach within the stencil, and dense within a block. Each
-:math:`C_{pq}` needs the cells' expected light :math:`\lambda`. It is taken from the start's populations, rendered
-once at pixel level, and fixed before the fit like the windows, so the weights do not depend on the noise and
-:eq:`rf-linear`'s identity holds.
+pixels apart. :math:`\matr{\Sigma}` is dense within a (row, block) of :eq:`rf-blocks`. Two blocks are coupled where
+their truncated windows (:eq:`rf-truncate`) reach the same cells. Components are joined when their spots are within
+:math:`(R + 1)W`, so windows of different components can overlap over up to :math:`(R - 1)W`. Each :math:`C_{pq}`
+needs the cells' expected light :math:`\lambda`. It is taken from the start's populations, rendered once at pixel
+level, and fixed before the fit like the windows. The weights then depend on the data only through the indexer's
+populations, which were fitted to the same data, as the windows do. No bound like :eq:`rf-sandwich`'s for regions is
+derived for that dependence.
 
 **Definition:** the statistics' covariance, from :doc:`recording`; the light it is evaluated at.
 
@@ -2378,7 +2394,8 @@ since :math:`\phi` is entire. With :math:`\matr{D}_\delta` the Vandermonde matri
 (:math:`j < n`), :math:`\matr{D}_\delta^{-1}\vec{T} \to (S_0, \dots, S_{n-1})` as :math:`\delta \to 0`. Generalised
 least squares is unchanged by any invertible map :math:`\matr{B}` of the data (:math:`\matr{G} \to \matr{B}\matr{G}`,
 :math:`\matr{\Sigma} \to \matr{B}\matr{\Sigma}\matr{B}^T`): the estimate, its covariance and its bias are the same.
-So :math:`n` close boxes are the statistics :math:`S_0 \dots S_{n-1}`, which measure the light's moments up to order
+So :math:`n` close boxes are the statistics :math:`S_0 \dots S_{n-1}` (checked for :math:`n = 3`; for any
+:math:`n` by Taylor's theorem, :math:`\matr{D}_\delta` being invertible for distinct :math:`t_k`), which measure the light's moments up to order
 :math:`n - 1` at counting precision. The first-moment model (:eq:`rf-window`) leaves the second of these, the
 spread, in its remainder. For one population of :math:`V` photons, Gaussian with spread :math:`s`, centred on the
 boxes (:math:`c_0` at its mean, Poisson, no cut), generalised least squares on :math:`(S_0, S_1, S_2)` with unknowns
@@ -2408,13 +2425,58 @@ So the weights are per box: each box's own features, :math:`\matr{W} = \operator
     |\vec{c}^T\vec{b}| = |\vec{w}^T\matr{G}^T\matr{W}\vec{R}|
     \le (\vec{w}^T\matr{A}\vec{w})^{1/2}\Big(\sum_k \vec{R}_k^T\matr{\Sigma}_{kk}^{-1}\vec{R}_k\Big)^{1/2},
 
-each box's remainder measured against its own noise, as :eq:`rf-window-width` bounds it for the counts; the first
-moments' and the metric's parts are those :eq:`rf-width-check` tests. :math:`\matr{\Sigma}` itself gives the error bars
-(the sandwich :math:`\matr{A}^{-1}\matr{G}^T\matr{W}\matr{\Sigma}\matr{W}\matr{G}\matr{A}^{-1}`) and
-:eq:`rf-stop`'s :math:`\lambda_W`. How large a box's first-moment remainder is, off its centre, follows.
+each box's remainder measured against its own noise.
 
 **Proof:** ``tests/theory/test_refiner.py::test_box_weights`` (the bias as :math:`\vec{w}^T\matr{G}^T\matr{W}
 \vec{R}`, symbolic), ``tests/theory/test_refiner.py::test_stop`` (Cauchy-Schwarz by Lagrange's identity).
+
+**Many boxes.** The bound is a root sum of squares over the boxes, and it is reached. Take one unknown informed by
+:math:`n` boxes, with whitened sensitivities :math:`g_k` and remainders :math:`\rho_k` in units of each box's sd. Then
+
+.. math::
+    :label: rf-box-bias-n
+
+    \frac{b}{\operatorname{sd}} = \frac{\sum_k g_k\rho_k}{\big(\sum_k g_k^2\big)^{1/2}} \le \Big(\sum_k\rho_k^2\Big)^{1/2},
+    \qquad = \sqrt{n}\,\rho\ \text{ for } g_k = g,\ \rho_k = \rho; \qquad
+    W \ge a\Big(\frac{C\sqrt{N}\sqrt{n_{\text{eff}}}}{2\varepsilon}\Big)^{1/2}
+    \ \Rightarrow\ \frac{b}{\operatorname{sd}} \le \varepsilon .
+
+A remainder of one sign in every box adds coherently. The counts' and the central second moment's
+(:eq:`rf-features-remainder`) have one sign in a population's own boxes. So :eq:`rf-window-width`, which holds each box
+to :math:`\rho = 1`, allows :math:`\sqrt{n}` sds on an unknown that :math:`n` of its boxes inform equally, as
+:eq:`rf-bias-neff` found for the cut. Holding the bias to :math:`\varepsilon` sds needs each box at
+:math:`\varepsilon/\sqrt{n_{\text{eff}}}`, which widens the windows by :math:`n_{\text{eff}}^{1/4}`. For example, 29.4
+times :math:`a` instead of 7.07 at :math:`N = 10^4`, :math:`n_{\text{eff}} = 300`, :math:`\varepsilon = 1`, :math:`C = 1`.
+Remainders whose sign changes from box to box, like the pulls of populations on different sides of a box's centre, add
+less than this; no bound below :math:`\sqrt{n}` is derived for them.
+
+**Proof:** ``tests/theory/test_refiner.py::test_box_bias_n`` (the estimate's bias over its sd for one unknown, symbolic;
+Cauchy-Schwarz; equality for equal boxes; the width solved from :math:`\tfrac{1}{2}C\sqrt{N}a^2/W^2 =
+\varepsilon/\sqrt{n}`; the numbers).
+
+**The weights against the true noise.** For :math:`\vec{c} = \matr{A}\vec{w}` the estimate's variance under the weights
+is :math:`\operatorname{sd}_W^2 = \vec{w}^T\matr{A}\vec{w}`, and under the full :math:`\matr{\Sigma}` it is the sandwich.
+With :math:`\vec{v} = \matr{W}^{1/2}\matr{G}\vec{w}` and :math:`\matr{C}_W = \matr{W}^{1/2}\matr{\Sigma}\matr{W}^{1/2}`,
+
+.. math::
+    :label: rf-stop-col
+
+    \operatorname{sd}_W^2 = |\vec{v}|^2, \qquad \operatorname{sd}^2 = \vec{v}^T\matr{C}_W\vec{v}, \qquad
+    \lambda_G\,\operatorname{sd}_W^2 \le \operatorname{sd}^2 \le \Lambda_G\,\operatorname{sd}_W^2,
+
+with :math:`\lambda_G`, :math:`\Lambda_G` the extreme Rayleigh quotients of :math:`\matr{C}_W` on the column space of
+:math:`\matr{W}^{1/2}\matr{G}`. Only that subspace matters, so :eq:`rf-stop`'s :math:`\lambda_W` can be replaced by
+:math:`\lambda_G \ge \lambda_W`. Two boxes with correlation :math:`\rho` show both ways it can go. If they inform one
+unknown with sensitivities of one sign, :math:`\lambda_G \ge 1`: treating them as independent overcounts their
+information, and the error bar errs small, the safe side for :eq:`rf-stop`. If they inform two unknowns,
+:math:`\lambda_G = 1 - \rho`, which goes to zero as the boxes coincide. In a merged block every population's box
+weights the same light, so the combinations that separate populations have :math:`\lambda_G` near zero. There,
+:eq:`rf-stop`'s :math:`\varepsilon/\sqrt{\lambda_G}` guarantee is empty. So :eq:`rf-stop` guarantees each combination
+to :math:`\varepsilon\operatorname{sd}_W`. Each reported number's true sd comes from the sandwich, estimated by
+:eq:`rf-probe`, and is reported beside it. No a priori bound on :math:`\lambda_G` is derived.
+
+**Proof:** ``tests/theory/test_refiner.py::test_box_bias_n`` (both variances as quadratic forms in :math:`\vec{v}`,
+symbolic; the two-box cases, symbolic in :math:`\rho` and the sensitivities).
 
 **The weights in use: the cells' variances.** Each box's :math:`\matr{\Sigma}_{kk}` is computed with :math:`\matr{C}`
 replaced by its diagonal, :math:`\sum_p F_{(k,f),p}F_{(k,g),p}\operatorname{Var}(r_p)`: one pass over the cells, where
@@ -2508,17 +2570,21 @@ that remainder in the box's first moment about the light's own mean, :math:`\sum
 statistic's counting noise. The third is the bias of the mean that one box's two statistics, :math:`T_0` and
 :math:`T_1`, give under the model, over its sd. The pull itself is :math:`-(m - c)s^2/(W^2 + s^2)`, exactly. All three
 are first order in :math:`s/W` against the noise, where the counts' remainder is second order
-(:eq:`rf-gls-bias`, :math:`-\sqrt{V}s^2/2W^2`). So :eq:`rf-window-width`, a rule for the counts, does not hold the
-first moments below their noise. For the cell bed's light (:math:`s \approx 0.06°`, windows :math:`W \approx 1°`,
+(:eq:`rf-gls-bias`, :math:`-\sqrt{V}s^2/2W^2`). In a population's own box, :math:`m - c` is its prediction's error
+:math:`e`, and :eq:`rf-window-width`'s least width, :math:`W^2 = (s^2 + e^2)\sqrt{V}/2`, holds the ratio to
+:math:`2se/(s^2 + e^2) \le 1`. The hazard is other populations' light in shared boxes, at offsets the width rule does
+not see. For the cell bed's light (:math:`s \approx 0.06°`, windows :math:`W \approx 1°`,
 :math:`V = 2 \times 10^4`), a population whose light lies 0.3° from a box's centre, at the edge of a merged block, is
 off by 2.5 sds in that box. In its own box, :math:`m - c` is its prediction's error: 0.42 sd at 0.05°. Holding every
 population a box weights below :math:`\rho` would need :math:`W^2 \ge \sqrt{V}s|m - c|/\rho`. The pull is linear in
-:math:`\matr{S}`, so it is a model term, not a remainder, wherever :math:`\matr{S}` is in the model: the instrument's
+:math:`\matr{S}` to first order (exactly :math:`-\matr{S}(\matr{S} + \matr{\Sigma}_W)^{-1}(\vec{m} - \vec{c})`), so it is
+a model term, not a remainder, wherever :math:`\matr{S}` is in the model: the instrument's
 part is known (:eq:`rf-window-aniso`), the sample's spread is the second moments' (:eq:`rf-moments`).
 
 **Proof:** ``tests/theory/test_refiner.py::test_window_pull`` (the stationary point of the two Gaussians' exponent
 and the pull identity, 2 × 2 symbolic; the one-dimensional integrals in closed form, the exact pull, both series, the
-second through the exact covariance of the box's estimate; the numbers).
+second through the exact covariance of the box's estimate; the own box's ratio at the width rule's least width; the
+numbers).
 
 **The instrument's kernel in the model.** The instrument displaces each photon's recorded :math:`\vec{g}` from its
 sub-volume's by :math:`\vec{u}`, independent of the sub-volume and of the other photons: the point spread (through the
@@ -2564,7 +2630,7 @@ with these terms leaves one box's estimate of the mean biased by
 
 against :eq:`rf-window-pull`'s :math:`-\sqrt{V}s(m - c)/W^2` without them, and its count's remainder falls from
 second to fourth order in :math:`s/W`. For the cell bed's numbers above (light 0.3° off the centre) that is 0.013
-sd instead of 2.5. What remains is :eq:`rf-window`'s remainder for the sample's own extent (the indexer's error and
+sd instead of 2.5, if all of :math:`s` is the known kernel. These terms remove nothing of the sample's own spread. What remains is :eq:`rf-window`'s remainder for the sample's own extent (the indexer's error and
 the spread, the second moments' part), the kernel's third moments (the sensor's depth kernel is skewed), and the
 terms' variation over the light, of order :math:`\matr{S}_I/\matr{\Sigma}_W` times :eq:`rf-window`'s first-order
 term.
