@@ -2648,6 +2648,7 @@ not as an error in the statistics. An error in
 :math:`\matr{A}_k` itself, from its factorisation or from ``box_cov``'s rounding, changes the weights and creates no bias of its own,
 since the same :math:`\matr{A}_k` whitens the data and the model. The weights still set how the remainders bias the
 estimate (:eq:`rf-gls-bias`). Not derived:
+
 - several populations per box, a window not flat over the light, and anisotropic light (the thinnest direction then
   takes :math:`a`'s place);
 - cells correlated by the point spread;
@@ -2696,10 +2697,12 @@ numbers).
 
 **The instrument's kernel in the model.** The instrument displaces each photon's recorded :math:`\vec{g}` from its
 sub-volume's by :math:`\vec{u}`, independent of the sub-volume and of the other photons: the point spread (through the
-detector's Jacobian, as in :eq:`rf-window-aniso`), the bandwidth, and the convergence once it is calibrated. A known
+detector's Jacobian, as in :eq:`rf-window-aniso`), the bandwidth and the convergence (:eq:`rf-kernel-beam`). A known
 mean of :math:`\vec{u}` is part of the prediction; let :math:`\vec{u}` have mean zero and covariance
 :math:`\matr{S}_I`, known per spot. The pixels' and the frames' binning are not such displacements (each is a
-function of where the photon lands) and stay with :eq:`rf-omega-saw` and the pixels' section. The beam's weight
+function of where the photon lands). For light with no spread of its own along their grids, the expansion below
+needs only the recorded light's mean and covariance, and :eq:`rf-bin-cov` gives what binning does to them: its
+covariance terms join :math:`\matr{S}_I` and its mean's second order joins the prediction. The beam's weight
 depends on where the sub-volume diffracts, not on :math:`\vec{u}`, so a box's statistic of one population is
 :math:`\int w(\vec{g})\operatorname{E}_{\vec{u}}[(\phi f)(\vec{g} + \vec{u})]\,d\nu(\vec{g})`, with :math:`\nu` the
 sub-volumes' distribution. Taylor's theorem to second order in :math:`\vec{u}` gives, for :math:`h = \phi f`,
@@ -2745,6 +2748,168 @@ term.
 
 **Proof:** ``tests/theory/test_refiner.py::test_kernel`` (in one dimension the box's estimate with the terms, in
 closed form; its bias series through the exact covariance; the count's remainder series; the number).
+
+**The beam's spreads.** A cell's :math:`\vec{g}` is reconstructed with the nominal incident wavevector
+:math:`\vec{k}`: :math:`\vec{g}_{\text{rec}} = \matr{R}^T(\vec{k}_{\text{out}}|\vec{k}|/|\vec{k}_{\text{out}}| -
+\vec{k})`, with :math:`\matr{R}` the sample's rotation (wedge, chi and omega) at the omega it is read at. A photon
+whose incident wavevector is :math:`\vec{k}'` diffracts from :math:`\vec{G} = \matr{R}\vec{g}` where :math:`|\vec{G} +
+\vec{k}'| = |\vec{k}'|`, so :math:`\vec{k}_{\text{out}} = \vec{G} + \vec{k}'` has length :math:`|\vec{k}'|`. Read at the
+omega where it diffracts:
+
+.. math::
+    :label: rf-kernel-beam
+
+    \vec{k}' = \vec{k} + \delta\vec{k},\ |\vec{k}'| = |\vec{k}|:\ \ \vec{g}_{\text{rec}} = \vec{g} + \matr{R}^T\delta\vec{k};
+    \qquad \vec{k}' = (1 + \beta)\vec{k}:\ \ \vec{g}_{\text{rec}} = \frac{\vec{g}}{1 + \beta};
+    \qquad \varepsilon = -\frac{\vec{G}\cdot\delta\vec{k} + \beta\,\vec{k}\cdot\vec{G}}{\vec{k}\cdot(\hat{\vec{a}}\times\vec{G})},
+
+with :math:`\hat{\vec{a}}` the rotation axis in the lab (:math:`\hat{\vec{z}}` without wedge and chi). Both
+displacements are exact. The convergence displaces :math:`\vec{g}` by the tilt itself, :math:`\matr{R}^T\delta\vec{k}`,
+whatever the reflection. The bandwidth scales it, :math:`-\beta\vec{g}` to first order. The third expression is the
+first-order shift :math:`\varepsilon` of the omega where the photon diffracts. With tilts :math:`\delta\vec{k} =
+|\vec{k}|(a_h\hat{\vec{e}}_h + a_v\hat{\vec{e}}_v)` across the beam, of sds :math:`\sigma_h, \sigma_v`, and :math:`\beta`
+of sd :math:`\sigma_\lambda`, all independent, write :math:`\varepsilon = \ell_h a_h + \ell_v a_v + \ell_\beta\beta`. Then
+
+- :math:`\matr{S}_I` gains :math:`|\vec{k}|^2\matr{R}^T(\sigma_h^2\hat{\vec{e}}_h\hat{\vec{e}}_h^T +
+  \sigma_v^2\hat{\vec{e}}_v\hat{\vec{e}}_v^T)\matr{R} + \sigma_\lambda^2\vec{g}\vec{g}^T`;
+- :math:`v_I = \operatorname{Var}\varepsilon = \sigma_h^2\ell_h^2 + \sigma_v^2\ell_v^2 + \sigma_\lambda^2\ell_\beta^2`. For
+  :math:`\vec{k}` along :math:`x` and no wedge or chi it is :eq:`rf-omega-kernel`'s :math:`\sigma_h^2 +
+  \sigma_v^2\cot^2\eta + \sigma_\lambda^2\tan^2\theta/\sin^2\eta`;
+- :math:`\vec{c}_I = \operatorname{Cov}(\vec{g}_{\text{rec}}, \varepsilon) = |\vec{k}|\matr{R}^T(\sigma_h^2\ell_h
+  \hat{\vec{e}}_h + \sigma_v^2\ell_v\hat{\vec{e}}_v) - \sigma_\lambda^2\ell_\beta\,\vec{g}`, which the frames' binning
+  needs (:eq:`rf-bin-cov`).
+
+:math:`\sigma_\lambda` is relative, :math:`\Delta\lambda/\lambda`: the simulator's ``sig_wavelength`` is in ångström.
+
+**Proof:** ``tests/theory/test_refiner.py::test_kernel_beam`` (the length of :math:`\vec{k}_{\text{out}}` from the
+Ewald condition, and both displacements from it, symbolic; :math:`\varepsilon` by implicit differentiation, symbolic;
+the covariances of the linear forms, symbolic; the variance on the cone at :math:`(\theta, \eta)`, symbolic).
+
+**The binning's second moment.** A grid of step :math:`h` reads each photon at its cell's centre: omega at its frame's
+centre, the detector position at its pixel's. Let :math:`y` be the photon's coordinate along the grid (omega, or a
+detector axis) and :math:`u(y) = y - y_c(y)` the sawtooth of :eq:`rf-omega-saw` (:eq:`det-pixel-moments`'s
+:math:`-s`). The reading is :math:`\vec{g}_{\text{rec}}(\vec{\xi}, -u)`: the reconstruction :math:`\vec{\xi}` of the
+photon's true place, read :math:`u` earlier along the grid. Let :math:`\vec{n} = \partial\vec{g}_{\text{rec}}/\partial
+y`, :math:`\vec{n}_2` its second derivative and :math:`\matr{A} = \partial\vec{n}/\partial\vec{\xi}`. For frames,
+:math:`y` is the omega where the photon diffracts (:math:`\bar x + \varepsilon`) and the reading is a turn about the
+axis: :math:`\vec{n} = -\hat{\vec{z}}\times\bar{\vec{g}}` (a later reading turns the light back),
+:math:`\vec{n}_2 = -\bar{\vec{g}}_{xy}`, :math:`\matr{A}\vec{c} = -\hat{\vec{z}}\times\vec{c}`, in the sample frame. For
+pixels, :math:`\vec{n}` is the detector Jacobian's column. Let :math:`(\vec{\xi}, y)` be jointly Gaussian with
+:math:`\operatorname{Var}y = v`, :math:`\operatorname{Cov}(\vec{\xi}, y) = \vec{c}`, mean :math:`(\bar{\vec{\xi}}, \bar
+x)` and covariance :math:`\matr{S}` of :math:`\vec{\xi}`. Taylor's theorem in :math:`(\vec{\xi} - \bar{\vec{\xi}}, u)`
+to second order gives the recorded light's mean and covariance:
+
+.. math::
+    :label: rf-bin-cov
+
+    \vec{m}_{\text{rec}} = \bar{\vec{\xi}} - \operatorname{E}[u]\,\vec{n} + \tfrac{1}{2}\operatorname{E}[u^2]\,\vec{n}_2
+    - \kappa\,\matr{A}\vec{c}, \qquad
+    \matr{S}_{\text{rec}} = \matr{S} + \operatorname{Var}(u)\,\vec{n}\vec{n}^T - \kappa\,(\vec{c}\,\vec{n}^T + \vec{n}\,\vec{c}^T),
+    \qquad \kappa = \frac{\operatorname{Cov}(y, u)}{v}.
+
+:math:`\operatorname{E}[u]`, :math:`\operatorname{Var}(u) = \operatorname{E}[u^2] - \operatorname{E}[u]^2` and
+:math:`\operatorname{Cov}(y, u)` are :eq:`det-pixel-moments`'s series, with :math:`e_k = e^{-2\pi^2k^2v/h^2}` for
+:math:`\rho_k` and the offset :math:`\bar x` from a cell's centre: :math:`\kappa = 2\sum_{k \ge 1}(-1)^{k+1}e_k\cos(2\pi
+k\bar x/h)`. :eq:`rf-bin-cov`'s one-dimensional case (:math:`\vec{n} = 1`, :math:`\vec{c} = v`) is
+:eq:`det-pixel-moments`' :math:`\operatorname{Var}[i]`. In more dimensions :math:`\operatorname{Cov}(\vec{\xi}, u) =
+\kappa\vec{c}`, because :math:`\vec{\xi} - \vec{c}y/v` is uncorrelated with :math:`y`, hence independent of it.
+
+The mean's first two terms are :eq:`rf-omega-saw`'s offset, and :math:`\tfrac{1}{2}\operatorname{E}[u]^2\vec{n}_2` is the
+second order of its exact turn :math:`\matr{R}_z(\operatorname{E}[u])`, which the model takes. The rest,
+:math:`\delta\vec{m} = \tfrac{1}{2}\operatorname{Var}(u)\,\vec{n}_2 - \kappa\matr{A}\vec{c}`, is of the covariance terms'
+order and enters the model with them, as a known coefficient on :math:`V`. For frames,
+:math:`2\bar{\vec{g}}\cdot\delta\vec{m} + \operatorname{tr}\Delta\matr{S} = 0` exactly: a turn keeps :math:`|\vec{g}|`,
+where the covariance alone would add :math:`\operatorname{Var}(u)|\bar{\vec{g}}_{xy}|^2` to every photon's
+:math:`|\vec{g}|^2`. For pixels on the Ewald sphere, :math:`\vec{n}_2` changes :math:`|\vec{g}|^2` by
+:math:`-2\sin^2\theta` times the covariance's trace (2.2 % at the bed's (400), :math:`\sin\theta = 0.106`). It is left
+out, as it is for the point spread in :eq:`rf-kernel`.
+
+Where the terms hold:
+
+- **Only the instrument's spread.** A population with no spread of its own along :math:`y` has one binning offset for
+  all its sub-volumes, so the recorded light's mean and covariance are all that :eq:`rf-kernel`'s expansion needs. A
+  population with its own spread along :math:`y` (a turn about the axis for frames, a spread across the detector for
+  pixels) has an offset per sub-volume, which neither the mean nor :math:`\matr{S}_I` holds. Its spread adds to
+  :math:`v` and :math:`\vec{c}`, with coefficients linear in the second moments once :math:`\kappa` and
+  :math:`\operatorname{Var}(u)` are fixed. That part is NOT YET in the model.
+- **Gaussian light.** A rest that is not Gaussian changes :math:`\operatorname{E}[u]` and :math:`\operatorname{E}[u^2]`
+  term by term by at most :eq:`rf-omega-saw`'s factor :math:`\min(2, 2\pi^2k^2s_q^2/h^2)`, since
+  :math:`|\operatorname{Re}(\chi_q e^{i\phi}) - \cos\phi| \le |\chi_q - 1|`. :math:`\kappa` and
+  :math:`\operatorname{Cov}(\vec{\xi}, u) = \kappa\vec{c}` need the joint Gaussian and are not bounded for another rest.
+- **One grid at a time.** The covariance between two grids' offsets (frames and pixels, or a pixel's two axes) is left
+  out. Where one grid is wide, its offset given everything else has variance at least :math:`v_{\min}`, the light's
+  own along it (the point spread, independent of omega), so the covariance is at most
+  :math:`(h_1h_2/\pi)\sum_k e_k(v_{\min})/k`, with :math:`e_k(v_{\min})` the wide grid's.
+- **Second order.** The remainder is third order in :math:`(u, \vec{\xi} - \bar{\vec{\xi}})`, with :math:`|u| \le h/2`.
+  Terms are taken at the current mean (through :math:`\bar x`, as :eq:`rf-omega-saw`'s offset is), so the model stays
+  linear.
+
+Two limits:
+
+- **A wide grid** (:math:`v \gtrsim h^2/4`): :math:`|\operatorname{Var}(u) - h^2/12| \le (h^2/\pi^2)\sum e_k/k^2 +
+  ((h/\pi)\sum e_k/k)^2` and :math:`|\kappa| \le 2\sum e_k`, with :math:`e_k = e_1^{k^2} \le e_1^k`. The offset then
+  has variance :math:`h^2/12` and is uncorrelated with the light to within those bounds (:eq:`rec-sheppard`'s average
+  case, here at every position).
+- **A narrow turn** (the sample's own, the case left out above): a turn :math:`\psi` diffracts at :math:`\bar x - \psi`,
+  so :math:`\vec{\xi} = \bar{\vec{g}} + \varepsilon\vec{n}` and :math:`\vec{c} = v\vec{n}`. The variance along
+  :math:`\vec{n}` is :math:`v + \operatorname{Var}(u) - 2\kappa v`, the variance of the frame centre it is read at:
+  0 with all its light in one frame, :math:`p(1 - p)h^2 \le h^2/4` split between two with shares :math:`p, 1 - p`.
+
+**Sizes.** For Gaussian light the central second moment :math:`\sum(|\vec{x} - \vec{m}|^2 - \operatorname{tr}\matr{S})`
+of :math:`V` photons has mean 0 and variance :math:`2V\operatorname{tr}\matr{S}^2`. A covariance :math:`\Delta\matr{S}`
+missing from the model shifts its mean by :math:`V\operatorname{tr}\Delta\matr{S}`, so it is off by
+:math:`\sqrt{V}\operatorname{tr}\Delta\matr{S}/\sqrt{2\operatorname{tr}\matr{S}^2}` sds in that combination, which the
+weights see (:eq:`rf-features`). The cell bed has a 0.7 px point spread, 75 µm pixels at 139 mm, :math:`\sigma_h =
+\sigma_v = 10^{-4}` rad, :math:`\sigma_\lambda = 3 \times 10^{-5}` Å / 0.18972 Å, 0.125° frames, and a = 3.589 Å.
+
+- **The pixels** are wide (:math:`v = 0.49h^2`, :math:`e_1 = 6.3 \times 10^{-5}`). They add :math:`h^2/12`, 17 % of
+  the point spread's variance.
+- **The convergence** is 0.19 px at the detector, 7 %.
+- **The frames** are narrow (:math:`v/h^2 = 2 \times 10^{-3}` at :math:`\eta = 90°`).
+
+  - Averaged over the light's place in its frame, :math:`\kappa` averages 0 and :math:`\operatorname{Var}(u)` averages
+    :math:`(h^2/2\pi^2)\sum_k (1 - e_k^2)/k^2` (Parseval), a turn of :math:`1.1 \times 10^{-7}` rad². That is 0.7 % of
+    one direction's point spread at (111) and 3.6 % at (400), at :math:`\eta = 90°`.
+  - The average is not the typical case. Light inside one frame (:math:`\kappa \approx 1`,
+    :math:`\operatorname{Var}(u) \approx v`) changes the trace along :math:`\vec{n}` by :math:`v|\vec{n}|^2 -
+    2\vec{c}\cdot\vec{n}`. That is 0 for horizontal convergence at :math:`\eta = 90°`
+    (:math:`\vec{c}\cdot\vec{n} = \tfrac{1}{2}\sigma_h^2|\vec{n}|^2`).
+  - Light split between two frames changes it by up to :math:`h^2/4`.
+
+The pixels and the convergence together are 24 % of the point spread's variance in both of its directions. As
+:math:`2\theta \to 0`, where the convergence's plane is the detector's, that is :math:`0.19\sqrt{V}` sds per
+population in the central second moment. On a flat detector the point spread's part shrinks with :math:`2\theta`
+(by :math:`\cos^2 2\theta` across the ring, :math:`\cos^4 2\theta` along its radius) and the convergence's does not,
+so the figure grows with :math:`2\theta`. The sample's own spread :math:`\matr{S}_s` lowers it, because
+:math:`\operatorname{tr}(\matr{S}\matr{S}_s) \ge 0`. Each population's error has the sign of
+:math:`\operatorname{tr}\Delta\matr{S} > 0`, so a box's populations add with one sign.
+
+**Proof:** ``tests/theory/test_refiner.py::test_bin_cov``:
+
+- the joint-Gaussian covariance with a sawtooth, as a double integral;
+- the mean and covariance from the reading's Taylor series;
+- for frames, the turn's :math:`\vec{n}`, :math:`\vec{n}_2` and :math:`\matr{A}\vec{c}`, and the kept :math:`|\vec{g}|`;
+- for pixels, the sphere's curvature against the trace;
+- the narrow limit, :math:`p(1 - p) \le 1/4`;
+- the wide limit's bounds, term by term, and :math:`e_k = e_1^{k^2}`;
+- the bound on two grids' covariance;
+- Parseval, by the products' orthogonality;
+- the quadratic form's mean and variance, and :math:`\operatorname{tr}(\matr{S}\matr{S}_s) \ge 0`;
+- the flat detector's :math:`\cos^2 2\theta` and :math:`\cos^4 2\theta`;
+- the numbers.
+
+The one-dimensional series are :eq:`det-pixel-moments`'s proofs.
+
+**Measured:** on the 6-ring cell bed (float64, weighted by the cells' variances), the truth's whitened residual rms
+(:math:`T_0`; :math:`\vec{T}_1`; :math:`T_2`) changes as the model gains each term:
+
+- with the point spread and a bandwidth of 3e-5 alone: 3.9; 155, 154, 231; 321;
+- with the pixels' :math:`h^2/12`: 3.8; 43, 44, 67; 98;
+- with the convergence too: 3.8; 13, 20, 6.6; 10;
+- with the bed's bandwidth: no change.
+
+The frames' terms, covariance and mean shift, raise the median per box from 15.9 to 20.5. The cause is not yet
+found, and the frames' terms are not used until it is. One box stays at 1.3e4 sds in every case.
 
 The cost per iteration is set by :math:`F` and the reflections per voxel. Sub-populations per bin
 (:eq:`rf-bin-moments`) multiply :math:`F` by the bins each voxel lights. The iterations are set by the beam's

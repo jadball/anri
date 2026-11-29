@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import itertools
 
+import mpmath
 import numpy as np
 import sympy as sp
 
@@ -2353,6 +2354,221 @@ def test_kernel():
     # (5) the number
     num = sp.sqrt(20000) * sp.Rational(6, 100) ** 3 * sp.Rational(3, 10) * (sp.Rational(3, 2) - sp.Rational(9, 200))
     assert rounds_to(num * 1000, "13")
+
+
+def test_kernel_beam():
+    """rf-kernel-beam. (1) The Ewald condition |G + k'|^2 = |k'|^2 makes |k_out|^2 = |G + k'|^2 equal |k'|^2: so
+    k_out |k| / |k_out| = k_out for |k'| = |k| (convergence) and k_out / (1 + b) for k' = (1 + b) k (bandwidth), and
+    g_rec = R^T (that - k) is g + R^T dk, resp. g / (1 + b). (2) eps from the implicit function theorem on
+    F = 2 k' . R_a(eps) G + |G|^2 (R_a a turn about the axis a): eps = -(F_dk dk + F_b b) / F_eps, F_eps =
+    2 k . (a x G), F_dk = 2 G, F_b = 2 k . G. (3) The covariances of the linear forms (a_h, a_v, b independent):
+    S_I's gain, v_I and c_I. (4) k along x, no wedge or chi, G on the cone at (theta, eta): v_I is rf-omega-kernel's."""
+    G = sp.Matrix(sp.symbols("G0:3", real=True))
+    kk = sp.Matrix(sp.symbols("k0:3", real=True))
+    dk = sp.Matrix(sp.symbols("d0:3", real=True))
+    b = sp.symbols("b", real=True)
+    ewald = (G + (kk + dk)).dot(G + (kk + dk)) - (kk + dk).dot(kk + dk)  # zero on the condition
+    kout = G + kk + dk
+    assert is_zero(sp.expand(kout.dot(kout) - (kk + dk).dot(kk + dk) - ewald))  # |k_out|^2 = |k'|^2 + (condition)
+    assert is_zero((kout - kk) - (G + dk))  # |k'| = |k|: k_out |k| / |k_out| = k_out, minus k
+    ewald_b = (G + (1 + b) * kk).dot(G + (1 + b) * kk) - (1 + b) ** 2 * kk.dot(kk)
+    kout_b = G + (1 + b) * kk
+    assert is_zero(sp.expand(kout_b.dot(kout_b) - (1 + b) ** 2 * kk.dot(kk) - ewald_b))  # |k_out| = (1 + b)|k|
+    assert is_zero(sp.simplify(kout_b / (1 + b) - kk - G / (1 + b)))
+    eps = sp.symbols("eps", real=True)
+    ax = sp.Matrix(sp.symbols("ax0:3", real=True))
+    th_ = sp.symbols("th_", real=True)
+    K_ = sp.Matrix([[0, -ax[2], ax[1]], [ax[2], 0, -ax[0]], [-ax[1], ax[0], 0]])
+    Ra = sp.eye(3) + sp.sin(eps) * K_ + (1 - sp.cos(eps)) * K_ * K_  # Rodrigues, |a| = 1 assumed below
+    F = 2 * ((1 + b) * kk + dk).dot(Ra * G) + G.dot(G)
+    at0 = {eps: 0, b: 0, **{d: 0 for d in dk}}
+    Fe = sp.diff(F, eps).subs(at0)
+    assert is_zero(Fe - 2 * kk.dot(ax.cross(G)))
+    lin = -(sum(sp.diff(F, d).subs(at0) * d for d in dk) + sp.diff(F, b).subs(at0) * b) / Fe
+    assert is_zero(sp.simplify(lin + (G.dot(dk) + b * kk.dot(G)) / kk.dot(ax.cross(G))))
+    del th_
+    # (3) linear forms: g_rec - g = |k| R^T (a_h e_h + a_v e_v) - b g, eps = l_h a_h + l_v a_v + l_b b
+    ah, av = sp.symbols("a_h a_v", real=True)
+    sh, sv, sb = sp.symbols("s_h s_v s_b", positive=True)
+    lh, lv, lb, kn = sp.symbols("l_h l_v l_b kn", real=True)
+    eh = sp.Matrix(sp.symbols("eh0:3", real=True))
+    ev = sp.Matrix(sp.symbols("ev0:3", real=True))
+    Rt = sp.Matrix(3, 3, lambda i, j: sp.Symbol(f"R{i}{j}", real=True))
+    gv = sp.Matrix(sp.symbols("g0:3", real=True))
+    xi = kn * Rt * (ah * eh + av * ev) - b * gv
+    ep = lh * ah + lv * av + lb * b
+    cov = {ah * ah: sh**2, av * av: sv**2, b * b: sb**2, ah * av: 0, ah * b: 0, av * b: 0}
+
+    def E2(expr):  # expectation of a quadratic form in independent mean-0 (a_h, a_v, b)
+        p = sp.Poly(sp.expand(expr), ah, av, b)
+        return sum(cf * cov[sp.Mul(*[v_**e_ for v_, e_ in zip((ah, av, b), m) if e_])] for m, cf in p.terms())
+
+    S_gain = (xi * xi.T).applyfunc(E2)
+    assert is_zero(S_gain - (kn**2 * Rt * (sh**2 * eh * eh.T + sv**2 * ev * ev.T) * Rt.T + sb**2 * gv * gv.T))
+    assert is_zero(E2(ep * ep) - (sh**2 * lh**2 + sv**2 * lv**2 + sb**2 * lb**2))
+    assert is_zero((xi * ep).applyfunc(E2) - (kn * Rt * (sh**2 * lh * eh + sv**2 * lv * ev) - sb**2 * lb * gv))
+    # (4) the cone: k = x / lam, e_h = y, e_v = z, axis z, l's from (2) with dk = |k| (0, a_h, a_v)
+    th, et, lam = sp.symbols("theta eta lam", positive=True)
+    kin = sp.Matrix([1, 0, 0]) / lam
+    ko = sp.Matrix([sp.cos(2 * th), -sp.sin(2 * th) * sp.sin(et), sp.sin(2 * th) * sp.cos(et)]) / lam
+    Gl = ko - kin
+    den = kin.dot(sp.Matrix([0, 0, 1]).cross(Gl))
+    l_h, l_v, l_b = -Gl[1] / lam / den, -Gl[2] / lam / den, -kin.dot(Gl) / den
+    var = sh**2 * l_h**2 + sv**2 * l_v**2 + sb**2 * l_b**2
+    assert is_zero(sp.simplify(var - (sh**2 + sv**2 * sp.cot(et) ** 2 + sb**2 * sp.tan(th) ** 2 / sp.sin(et) ** 2)))
+
+
+def test_bin_cov():
+    """rf-bin-cov. (1) Jointly Gaussian (xi, y): xi = (c / v) y + eta with eta independent of y, so for any f,
+    Cov(xi, f(y)) = (c / v) Cov(y, f(y)): checked as a double integral for f = sin(t y), E[eta f] = 0. (2) The
+    reading f(xi, -u), Taylor to second order in (d, u): its mean and covariance. (3) Frames: the reading at omega + t is
+    R_z(-t) g: n = -z x g, n2 = -g_xy, A c = -z x c, and 2 g . dm + tr dS = 0. (4) Pixels: k_out turned on the sphere,
+    the curvature's mean shift against the trace, -2 sin^2 theta; its number at (400). (5) Narrow: the frame centre's
+    variance; p (1 - p) <= 1 / 4. (6) Wide: the coefficients' sizes (|b_k| = h / pi k, |a_k| = h^2 / pi^2 k^2, kappa's 2)
+    give the bounds term by term; e_k = e_1^(k^2). (7) Two grids: E[sin(t y) | rest] = exp(-t^2 v_c / 2) sin(t m_c)
+    (the conditional Gaussian), |.| <= e_k(v_min), so |Cov(u1, u2)| <= sum |b_k| e_k h2. (8) Parseval: sin a sin b =
+    (cos(a - b) - cos(a + b)) / 2 and a period's integral of cos(2 pi m x / h) is 0 for integer m != 0. (9) The quadratic
+    form: E|x - m|^2 = tr S, Var = 2 tr S^2 (diagonal S; E z^4 = 3); tr(L L^T S_s) = sum_i l_i^T S_s l_i >= 0. (10) A
+    flat detector: the ray's direction changes by cos 2theta / L across, cos^2 2theta / L along the radius. (11) The
+    horizontal convergence at eta = 90 deg: c . n = s_h^2 |n|^2 / 2. (12) The cell bed's numbers."""
+    h, v, t, xb = sp.symbols("h v t xb", positive=True)
+    k = sp.symbols("k", positive=True, integer=True)
+    # (1) Cov(xi, sin(t y)) for xi = a y + eta, y ~ N(xb, v), eta ~ N(0, w), independent
+    yy, et_ = sp.symbols("yy et_", real=True)
+    a_, w = sp.symbols("a_ w", positive=True)
+    py = sp.exp(-((yy - xb) ** 2) / (2 * v)) / sp.sqrt(2 * sp.pi * v)
+    pe = sp.exp(-(et_**2) / (2 * w)) / sp.sqrt(2 * sp.pi * w)
+    inner = sp.integrate((a_ * (yy - xb) + et_) * pe, (et_, -sp.oo, sp.oo))  # over eta at fixed y
+    assert is_zero(sp.simplify(inner - a_ * (yy - xb)))  # E[xi - xbar | y] = a (y - xb): so Cov(xi, f(y)) = a Cov(y, f)
+    assert is_zero(sp.integrate(py, (yy, -sp.oo, sp.oo)) - 1)
+    # (2) one component, f(xi, t) at t = -u: mean f - f_t E u + f_tt E u^2 / 2 - f_xt E[d u] (+ f_xx's own)
+    f0, ft, fx, ftt, fxt, fxx, dd, uu = sp.symbols("f0 f_t f_x f_tt f_xt f_xx d u", real=True)
+    Eu_, Eu2_, Edu, Ed2 = sp.symbols("Eu Eu2 Edu Ed2", real=True)
+    tay = f0 + fx * dd + ft * (-uu) + ftt * uu**2 / 2 + fxt * dd * (-uu) + fxx * dd**2 / 2
+    mean = sp.expand(tay).subs({dd * uu: Edu, uu**2: Eu2_, dd**2: Ed2}).subs({uu: Eu_, dd: 0})
+    assert is_zero(mean - (f0 - ft * Eu_ + ftt * Eu2_ / 2 - fxt * Edu + fxx * Ed2 / 2))
+    S = sp.Matrix(3, 3, lambda i, j: sp.Symbol(f"S{min(i, j)}{max(i, j)}", real=True))
+    c = sp.Matrix(sp.symbols("c0:3", real=True))
+    n = sp.Matrix(sp.symbols("n0:3", real=True))
+    kap, vu = sp.symbols("kappa Vu", real=True)
+    full = sp.Matrix(sp.BlockMatrix([[S, kap * c], [kap * c.T, sp.Matrix([[vu]])]]))  # Cov of (xi, u)
+    L = sp.Matrix(sp.BlockMatrix([[sp.eye(3), -n]]))  # first order: xi - u n
+    assert is_zero(L * full * L.T - (S + vu * n * n.T - kap * (c * n.T + n * c.T)))
+    # (3) frames
+    tt = sp.symbols("tt", real=True)
+    gg = sp.Matrix(sp.symbols("gg0:3", real=True))
+    zz3 = sp.Matrix([0, 0, 1])
+    rd = rz(-tt) * gg
+    n_ = sp.diff(rd, tt).subs(tt, 0)
+    assert is_zero(n_ + zz3.cross(gg))
+    n2_ = sp.diff(rd, tt, 2).subs(tt, 0)
+    assert is_zero(n2_ + sp.Matrix([gg[0], gg[1], 0]))
+    Ac = n_.jacobian(gg) * c
+    assert is_zero(Ac + zz3.cross(c))
+    dmv = vu / 2 * n2_ - kap * Ac
+    dS = vu * n_ * n_.T - kap * (c * n_.T + n_ * c.T)
+    assert is_zero(sp.expand(2 * gg.dot(dmv) + dS.trace()))
+    assert is_zero(sp.expand(dS.trace() + 2 * kap * c.dot(n_) - vu * (gg[0] ** 2 + gg[1] ** 2)))
+    # (4) pixels: k_out on the sphere, turned by (al, be) about two axes normal to it; E al^2 = E be^2 = s2
+    th2, kk_, s2 = sp.symbols("th2 k s2", positive=True)
+    kin_ = kk_ * sp.Matrix([1, 0, 0])
+    kout_ = kk_ * sp.Matrix([sp.cos(th2), sp.sin(th2), 0])
+    e1_, e2_ = sp.Matrix([-sp.sin(th2), sp.cos(th2), 0]), sp.Matrix([0, 0, 1])
+    al, be = sp.symbols("al be", real=True)
+    kt = kk_ * (kout_ / kk_ * sp.cos(al) * sp.cos(be) + e1_ * sp.sin(al) * sp.cos(be) + e2_ * sp.sin(be))
+    dm_pix = s2 * sum((sp.diff(kt, v_, 2).subs({al: 0, be: 0}) / 2 for v_ in (al, be)), sp.zeros(3, 1))
+    assert is_zero(sp.simplify(dm_pix + s2 * kout_))
+    trS = s2 * sum(sp.diff(kt, v_).subs({al: 0, be: 0}).dot(sp.diff(kt, v_).subs({al: 0, be: 0})) for v_ in (al, be))
+    ratio = sp.simplify(2 * (kout_ - kin_).dot(dm_pix) / trS)
+    assert is_zero(sp.simplify(ratio + 2 * sp.sin(th2 / 2) ** 2))  # th2 = 2 theta
+    stb = sp.Float(0.18972, 30) / (2 * sp.Float(3.589, 30) / 4)  # (400): sin theta = lambda / 2 d, d = a / 4
+    assert rounds_to(stb, "0.106") and rounds_to(100 * 2 * stb**2, "2.2")
+    # (5) narrow: Var(y - u) = v + Var u - 2 kappa v (Cov(y, u) = kappa v); two frames, shares p, 1 - p
+    p_ = sp.symbols("p", positive=True)
+    assert is_zero(sp.expand((v + vu - 2 * kap * v) - (v + vu - 2 * (kap * v))))
+    hh = sp.symbols("hh", positive=True)
+    var2 = p_ * 0**2 + (1 - p_) * hh**2 - ((1 - p_) * hh) ** 2
+    assert is_zero(sp.expand(var2 - p_ * (1 - p_) * hh**2))
+    assert is_zero(sp.expand(sp.Rational(1, 4) - p_ * (1 - p_) - (p_ - sp.Rational(1, 2)) ** 2))
+    # (6) wide: |b_k|, |a_k| (det-pixel-moments' coefficients, h = 1 there), kappa's 2; e_k = e_1^(k^2)
+    xx = sp.symbols("xx", real=True)
+    bk = sp.simplify(2 / h * sp.integrate(xx * sp.sin(2 * sp.pi * k * xx / h), (xx, -h / 2, h / 2)))
+    assert is_zero(sp.Abs(bk) - h / (sp.pi * k))
+    ak = sp.simplify(2 / h * sp.integrate(xx**2 * sp.cos(2 * sp.pi * k * xx / h), (xx, -h / 2, h / 2)))
+    assert is_zero(sp.Abs(ak) - h**2 / (sp.pi**2 * k**2))
+    assert is_zero(sp.simplify(bk * 2 * sp.pi * k / h - 2 * (-1) ** (k + 1)))  # kappa's coefficient
+    ek, e1s = sp.exp(-2 * sp.pi**2 * k**2 * v / h**2), sp.exp(-2 * sp.pi**2 * v / h**2)
+    assert is_zero(sp.powsimp(ek - e1s ** (k**2)))
+    assert sp.expand(k**2 - k - k * (k - 1)) == 0  # k^2 >= k, 0 < e_1 < 1
+    # (7) the conditional Gaussian's damping of sin(t y)
+    mc, vc = sp.symbols("m_c v_c", positive=True)
+    pc = sp.exp(-(yy**2) / (2 * vc)) / sp.sqrt(2 * sp.pi * vc)  # y = m_c + d, d ~ N(0, v_c)
+    damp = sp.integrate(sp.sin(t * (mc + yy)) * pc, (yy, -sp.oo, sp.oo))
+    assert is_zero(sp.simplify(damp - sp.exp(-(t**2) * vc / 2) * sp.sin(t * mc)))
+    # (8) Parseval over xb uniform on a period: sin a sin b = (cos(a - b) - cos(a + b)) / 2, integer m != 0
+    j_, m_ = sp.symbols("j m", positive=True, integer=True)
+    aa, bb = sp.symbols("aa bb", real=True)
+    assert is_zero(sp.expand_trig(sp.sin(aa) * sp.sin(bb) - (sp.cos(aa - bb) - sp.cos(aa + bb)) / 2))
+    assert sp.integrate(sp.cos(2 * sp.pi * m_ * xx / h), (xx, -h / 2, h / 2)) == 0
+    assert is_zero(sp.integrate(sp.cos(2 * sp.pi * k * xx / h), (xx, -h / 2, h / 2)))  # kappa averages 0
+    assert is_zero(h**2 / (2 * sp.pi**2) * sp.zeta(2) - h**2 / 12)  # E[u^2] averages h^2 / 12
+    del j_
+    # (9) the quadratic form; tr(S S_s) >= 0 through S = L L^T
+    s = sp.symbols("s0:3", positive=True)
+    zq = sp.symbols("zq", real=True)
+    phiz = sp.exp(-(zq**2) / 2) / sp.sqrt(2 * sp.pi)
+    m2 = sp.integrate(zq**2 * phiz, (zq, -sp.oo, sp.oo))
+    m4 = sp.integrate(zq**4 * phiz, (zq, -sp.oo, sp.oo))
+    assert m2 == 1 and m4 == 3
+    assert is_zero(sum(si * m2 for si in s) - sum(s))
+    assert is_zero(sum(si**2 * (m4 - m2**2) for si in s) - 2 * sum(si**2 for si in s))
+    Lc = sp.Matrix(3, 3, lambda i, j: sp.Symbol(f"L{i}{j}", real=True) if j <= i else 0)
+    Ss = sp.Matrix(3, 3, lambda i, j: sp.Symbol(f"T{min(i, j)}{max(i, j)}", real=True))
+    assert is_zero(sp.expand((Lc * Lc.T * Ss).trace() - sum((Lc[:, i].T * Ss * Lc[:, i])[0] for i in range(3))))
+    # (10) a flat detector at distance Lf, the spot at radius rho: unit direction (Lf, y, z) / |.|
+    Lf, rho = sp.symbols("Lf rho", positive=True)
+    yv, zv = sp.symbols("yv zv", real=True)
+    dvec = sp.Matrix([Lf, yv, zv]) / sp.sqrt(Lf**2 + yv**2 + zv**2)
+    at = {yv: rho, zv: 0}
+    cos2t = Lf / sp.sqrt(Lf**2 + rho**2)
+    rad = sp.diff(dvec, yv).subs(at)
+    tan = sp.diff(dvec, zv).subs(at)
+    assert is_zero(sp.simplify(rad.dot(rad) - (cos2t**2 / Lf) ** 2))
+    assert is_zero(sp.simplify(tan.dot(tan) - (cos2t / Lf) ** 2))
+    # (11) horizontal convergence at eta = 90 deg: l_h = 1, c = |k| s_h^2 R^T e_h, n = -z x g; in the lab
+    lam, th = sp.symbols("lam theta", positive=True)
+    Gl = sp.Matrix([sp.cos(2 * th) - 1, -sp.sin(2 * th), 0]) / lam  # eta = 90 deg
+    shh = sp.symbols("s_hh", positive=True)
+    cl = shh**2 / lam * sp.Matrix([0, 1, 0])
+    nl = -zz3.cross(Gl)
+    assert is_zero(sp.simplify(cl.dot(nl) - shh**2 * nl.dot(nl) / 2))
+    assert is_zero(sp.simplify(shh**2 * nl.dot(nl) - 2 * cl.dot(nl)))  # v |n|^2 - 2 c . n = 0, v = s_h^2
+    # (12) the bed: 0.125 deg frames, sigma_h = 1e-4 rad, eta = 90 deg (cot eta = 0), sigma_lambda = 3e-5 A / lambda
+    e1 = sp.exp(-2 * sp.pi**2 * sp.Rational(49, 100))
+    assert rounds_to(e1, "6.3e-5")
+    with mpmath.workdps(30):
+        hf, lamb, a0 = mpmath.pi / 180 / 8, mpmath.mpf("0.18972"), mpmath.mpf("3.589")
+        px = mpmath.mpf("0.075") / mpmath.mpf("139.173")  # rad per pixel
+        assert rounds_to(sp.Rational(1, 12) / sp.Rational(49, 100), "0.17")
+        conv = (mpmath.mpf("1e-4") / px) ** 2 / mpmath.mpf("0.49")
+        assert rounds_to(sp.Float(mpmath.mpf("1e-4") / px, 30), "0.19") and rounds_to(sp.Float(conv, 30), "0.070")
+        tot = sp.Float(1 / mpmath.mpf(12) / mpmath.mpf("0.49") + conv, 30)
+        assert rounds_to(tot, "0.24")
+        assert rounds_to(2 * tot / sp.sqrt(2 * 2 * (1 + tot) ** 2), "0.19")  # 2theta -> 0: one plane, isotropic
+        for hkl, pct in (((1, 1, 1), "0.7"), ((4, 0, 0), "3.6")):
+            st = lamb / (2 * a0 / mpmath.sqrt(sum(i * i for i in hkl)))
+            vv = mpmath.mpf("1e-8") + (mpmath.mpf("3e-5") / lamb * mpmath.tan(mpmath.asin(st))) ** 2
+            assert rounds_to(sp.Float(vv / hf**2, 30), "2e-3")
+            avg = (
+                hf**2
+                / (2 * mpmath.pi**2)
+                * mpmath.nsum(
+                    lambda kk, vv=vv: (1 - mpmath.exp(-4 * mpmath.pi**2 * kk**2 * vv / hf**2)) / kk**2, [1, mpmath.inf]
+                )
+            )
+            assert rounds_to(sp.Float(avg, 30), "1.1e-7")
+            psf = (mpmath.mpf("0.7") * px / (2 * st)) ** 2  # one direction, relative to |c|
+            assert rounds_to(sp.Float(100 * avg / psf, 30), pct)
 
 
 def test_cg_tail():
