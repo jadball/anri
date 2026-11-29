@@ -2442,13 +2442,13 @@ def test_features():
     r = 0, eigenvalues 1 and 8 +- sqrt 58, kappa = (61 + 8 sqrt 58) / 3; for any r, det = 6 and trace r^4 + 11 r^2 + 19;
     the least eigenvalue is 6 r^-4 (1 + o(1)): the 3 x 3 block's cubic changes sign across 6 / e2 (1 -+ 1%) at r = 100
     and 1000 in exact rationals, and 6 r^4 / e2 -> 6; v = (r^2 - 3, -2 r, 1), the light's central second moment
-    |x - m|^2 / a^2 - 3, has v^T K v = 6 for every r and |v|^2 ~ r^4. (4) The old basis (1, x / |c|, (2 |c| x_0 + |x|^2) / |c|^2) at
-    r = 0, a = tau |c|: largest eigenvalue -> 1, least 6 tau^4 / 5 + O(tau^6) (from the characteristic polynomial's two
-    lowest coefficients, the root bracketed as in (3) at tau = 1e-3). (5) One dimension, window exp(-x^2 / 2 W^2) at 0,
-    light N(m, s^2), V photons: R / sd for f = 1, x^2, (x - m)^2 against the model phi(m) int f, as series in s
-    (closed-form integrals). (6) Var |y|^2 = 2 tr S^2 = 6 a^4 for y ~ N(0, a^2 I); the rounding ratios
-    2 u sqrt(V) (|c| / a)^2 / sqrt 6 = 15 and 2 u sqrt(V) (|c| / a) sqrt(r^2 + 3) / sqrt 6 = 0.027 (r = 0), 0.081 (r = 5)
-    at V = 1e5, a / |c| = 1e-3, u = 2^-24."""
+    |x - m|^2 / a^2 - 3, has v^T K v = 6 for every r and |v|^2 ~ r^4. (4) Jacobi scaling: the new basis's kappa = 4 + sqrt 15 at r = 0 (exact), ~2.0e3 at r = 5
+    (exact polynomial, 30-digit roots); the old basis's least eigenvalue (3/4) tau^2 (r = 0) and (78/2704) tau^2 (r = 5),
+    largest 2 and 3/2 + sqrt(1469)/26 (limit matrices), the least root bracketed at tau = 1e-3; unscaled, the new basis's
+    least eigenvalue is the Schur complement 6 tau^4, so a 1e-12 cut zeroes light narrower than 0.037 deg. (5) One
+    dimension, m = t s: R / sd at leading order in s for f = 1, x^2, (x - m)^2 - s^2 (closed-form integrals). (6) One
+    population centred in its own box: R^T Sigma^-1 R over all features is 3 (1-D) and 5/3 (3-D isotropic, separable)
+    times the counts' alone; 3^(1/4) = 1.32, (5/3)^(1/4) = 1.14, sqrt(5/3) = 1.29."""
     # (1) the split and the moment identity
     cv, xv = vec("c"), vec("x")
     nc2 = (cv.T * cv)[0]
@@ -2515,7 +2515,28 @@ def test_features():
         e2v = e2.subs(r, rv)
         lo, hi = sp.Rational(99, 100) * 6 / e2v, sp.Rational(101, 100) * 6 / e2v
         assert cp3.as_expr().subs({r: rv, lam: lo}) * cp3.as_expr().subs({r: rv, lam: hi}) < 0
-    # (4) the old basis at r = 0
+
+    # (4) Jacobi scaling (each feature by its own sd): the new basis exactly at r = 0; both bases at r = 5 from the exact
+    # characteristic polynomial; the old basis (1, x/|c|, (2|c| x_0 + |x|^2)/|c|^2): least eigenvalue as a series in tau,
+    # largest as the tau -> 0 limit matrix's (its other eigenvalues are 1)
+    def jacobi(Km):
+        Dg = sp.diag(*[1 / sp.sqrt(Km[i, i]) for i in range(Km.shape[0])])
+        return sp.simplify(Dg * Km * Dg)
+
+    def kappa_at(Km):  # the (1, x_0, |x|^2) block's exact polynomial, roots to 30 digits; the y, z rows give 1
+        blk = Km.extract([0, 1, 4], [0, 1, 4])
+        rts = sorted([sp.re(v) for v in sp.Poly(blk.charpoly(lam).as_expr(), lam).nroots(n=30, maxsteps=200)] + [1])
+        return rts[-1] / rts[0]
+
+    Jn = jacobi(K)
+    assert is_zero(
+        sp.radsimp(
+            max(Jn.subs(r, 0).eigenvals(), key=lambda v: float(v))
+            / min(Jn.subs(r, 0).eigenvals(), key=lambda v: float(v))
+            - (4 + sp.sqrt(15))
+        )
+    )
+    assert rounds_to(4 + sp.sqrt(15), "7.87") and rounds_to(kappa_at(Jn.subs(r, 5)) / 1000, "2.0")
     tau, cc = sp.symbols("tau c", positive=True)
     Bo = sp.Matrix(
         [
@@ -2526,44 +2547,58 @@ def test_features():
             [0, 2 / cc, 0, 0, 1 / cc**2],
         ]
     )
-    Ko = sp.simplify((Bo * EF * Bo.T).subs(r, 0).subs(a, tau * cc))
-    assert is_zero(sp.limit(Ko[0, 0], tau, 0) - 1)
-    cpo = sp.Poly(sp.simplify(Ko.charpoly(lam).as_expr()), lam).all_coeffs()
-    lmin = sp.series(-cpo[-1] / cpo[-2], tau, 0, 6).removeO()
-    assert is_zero(sp.simplify(lmin - sp.Rational(6, 5) * tau**4))
-    tv = sp.Rational(1, 1000)
-    lo, hi = (sp.Rational(99, 100) * lmin).subs(tau, tv), (sp.Rational(101, 100) * lmin).subs(tau, tv)
-    po = sp.Poly(Ko.charpoly(lam).as_expr(), lam)
-    assert po.as_expr().subs({tau: tv, lam: lo}) * po.as_expr().subs({tau: tv, lam: hi}) < 0
-    # (5) the remainders against their own noise, one dimension
-    x, mx = sp.symbols("x m", real=True)
+    Jo = jacobi((Bo * EF * Bo.T).subs(a, tau * cc))
+    for rv, least, largest in (
+        (0, sp.Rational(3, 4), 2),
+        (5, sp.Rational(78, 2704), sp.Rational(3, 2) + sp.sqrt(1469) / 26),
+    ):
+        Jr = sp.simplify(Jo.subs(r, rv))
+        cpo = sp.Poly(sp.simplify(Jr.charpoly(lam).as_expr()), lam).all_coeffs()
+        lmin = sp.series(sp.simplify(-cpo[-1] / cpo[-2]), tau, 0, 3).removeO()
+        assert is_zero(sp.simplify(lmin - least * tau**2))
+        J0 = Jr.applyfunc(lambda q: sp.limit(q, tau, 0))
+        assert is_zero(sp.radsimp(max(J0.eigenvals(), key=lambda v: float(v)) - largest))
+        tv = sp.Rational(1, 1000)  # the least root bracketed at tau = 1e-3
+        lo, hi = sp.Rational(99, 100) * least * tv**2, sp.Rational(101, 100) * least * tv**2
+        po = Jr.subs(tau, tv).charpoly(lam).as_expr()
+        assert sp.N(po.subs(lam, lo), 50) * sp.N(po.subs(lam, hi), 50) < 0
+    assert rounds_to(sp.Rational(8, 3) * 10**6 / 10**6, "2.7") and rounds_to(largest / least / 100, "1.03")
+    # unscaled, x in units of |c|: the new basis's least eigenvalue is the Schur complement 15 tau^4 - 9 tau^4 = 6 tau^4
+    Kc = sp.diag(1, tau, tau, tau, tau**2) * K.subs(r, 0) * sp.diag(1, tau, tau, tau, tau**2)
+    assert is_zero(sp.expand(Kc[4, 4] - Kc[4, 0] ** 2 / Kc[0, 0] - 6 * tau**4))
+    assert rounds_to(sp.deg((sp.Rational(1, 6) * sp.Rational(1, 10**12)) ** sp.Rational(1, 4)) * 100, "3.7")
+    # (5) the remainders against their own noise, one dimension, uniformly in t = m / s, leading order in s
+    x, tt = sp.symbols("x t", real=True)
     W, s, V = sp.symbols("W s V", positive=True)
     phi = sp.exp(-(x**2) / (2 * W**2))
-    dens = sp.exp(-((x - mx) ** 2) / (2 * s**2)) / sp.sqrt(2 * sp.pi * s**2)
+    mt = tt * s
+    dens = sp.exp(-((x - mt) ** 2) / (2 * s**2)) / sp.sqrt(2 * sp.pi * s**2)
 
-    def integral(g):
-        return sp.simplify(sp.integrate(sp.expand(g * dens), (x, -sp.oo, sp.oo)), conds="none")
+    def integral(g, dd=dens):
+        return sp.simplify(sp.integrate(sp.expand(g * dd), (x, -sp.oo, sp.oo)), conds="none")
 
     expected = {
-        sp.Integer(1): sp.sqrt(V) * s**2 * (mx**2 - W**2) / (2 * W**4),
-        x**2: sp.sqrt(V) * s**2 * (mx**2 - 5 * W**2) / (2 * W**4),
-        (x - mx) ** 2: sp.sqrt(3) * sp.sqrt(V) * s**2 * (mx**2 - W**2) / (2 * W**4),
+        sp.Integer(1): -sp.sqrt(V) * s**2 / (2 * W**2),
+        x**2: -sp.sqrt(V) * s**2 * (5 * tt**2 + 3) / (2 * W**2 * sp.sqrt(tt**4 + 6 * tt**2 + 3)),
+        (x - mt) ** 2 - s**2: -sp.sqrt(2) * sp.sqrt(V) * s**2 / (2 * W**2),
     }
     for f, lead in expected.items():
-        R = V * (integral(phi * f) - phi.subs(x, mx) * integral(f))
+        R = V * (integral(phi * f) - phi.subs(x, mt) * integral(f))
         sd = sp.sqrt(V * integral(phi**2 * f**2))
-        rho = sp.simplify(R / sd)
-        assert is_zero(sp.simplify(sp.series(rho, s, 0, 4).removeO() - lead))
-    # (6) the variance of |y|^2 and the rounding ratios
-    m0 = {m[0]: 0, m[1]: 0, m[2]: 0, s_[0]: a**2, s_[1]: a**2, s_[2]: a**2, s_[3]: 0, s_[4]: 0, s_[5]: 0}
-    assert is_zero(sp.expand((Ex4 - Ex2**2).subs(m0) - 6 * a**4))
-    assert is_zero(sp.expand(Ex2.subs(sub) - a**2 * (r**2 + 3)))
-    u, Vn, ca = sp.Rational(1, 2**24), 10**5, 1000
-    old = 2 * u * sp.sqrt(Vn) * ca**2 / sp.sqrt(6)
-    assert rounds_to(old, "15")
-    new0 = 2 * u * sp.sqrt(Vn) * ca * sp.sqrt(3) / sp.sqrt(6)
-    new5 = 2 * u * sp.sqrt(Vn) * ca * sp.sqrt(28) / sp.sqrt(6)
-    assert rounds_to(new0 * 1000, "27") and rounds_to(new5 * 1000, "81")
+        assert is_zero(sp.simplify(sp.series(sp.simplify(R / sd), s, 0, 3).removeO() - lead))
+    # (6) all features of a population centred in its own box: R^T Sigma^-1 R over the counts' alone, 1-D and 3-D
+    d0 = sp.exp(-(x**2) / (2 * s**2)) / sp.sqrt(2 * sp.pi * s**2)
+    R1 = sp.Matrix([V * (integral(phi, d0) - 1), 0, V * (integral(phi * x**2, d0) - integral(x**2, d0))])
+    f1 = [sp.Integer(1), x, x**2]
+    S1 = sp.Matrix(3, 3, lambda i, j: V * integral(phi**2 * f1[i] * f1[j], d0))
+    assert sp.limit(sp.simplify((R1.T * S1.inv() * R1)[0] / (R1[0] ** 2 / S1[0, 0])), s, 0) == 3
+    A0, A2 = integral(phi, d0), integral(phi * x**2, d0)
+    B0, B2, B4 = integral(phi**2, d0), integral(phi**2 * x**2, d0), integral(phi**2 * x**4, d0)
+    R3 = sp.Matrix([V * (A0**3 - 1), V * (3 * A2 * A0**2 - 3 * integral(x**2, d0))])  # separable: counts, |x|^2
+    S3 = sp.Matrix([[V * B0**3, 3 * V * B2 * B0**2], [3 * V * B2 * B0**2, V * (3 * B4 * B0**2 + 6 * B2**2 * B0)]])
+    assert sp.limit(sp.simplify((R3.T * S3.inv() * R3)[0] / (R3[0] ** 2 / S3[0, 0])), s, 0) == sp.Rational(5, 3)
+    assert rounds_to(3 ** sp.Rational(1, 4), "1.32") and rounds_to(sp.Rational(5, 3) ** sp.Rational(1, 4), "1.14")
+    assert rounds_to(sp.sqrt(sp.Rational(5, 3)), "1.29")
 
 
 def test_box_bias_n():

@@ -1253,7 +1253,10 @@ cell weighted by :math:`\phi_{k,p} = \phi_k(\hat{\vec{g}}_p)`:
 .. math::
 
     T_k[f] = \sum_p \frac{M_{\text{ref}}}{M_j}\,\frac{r_p\,\phi_{k,p}\, f(\hat{\vec{g}}_p)}{L(\hat{\vec{g}}_p) P(\hat{\vec{g}}_p)},
-    \qquad f \in \{1,\ \vec{g} - \vec{c}_k,\ |\vec{g}|^2 - |\vec{c}_k|^2\} .
+    \qquad f \in \{1,\ \vec{g} - \vec{c}_k,\ |\vec{g}|^2 - |\vec{c}_k|^2\},
+
+computed in the basis :math:`\{1,\ \vec{g} - \vec{c}_k,\ |\vec{g} - \vec{c}_k|^2\}`, which spans the same statistics
+(:eq:`rf-features`). The model below is written for the first; the two are the same linear map.
 
 The soft boxes of other populations overlap it freely. Every population whose light reaches it is in its model: a
 photon of population :math:`k'` with scattering vector :math:`\vec{g}` has the weight :math:`\chi(\vec{g}) =
@@ -2228,8 +2231,10 @@ So the measure of convergence is :math:`\|\vec{e}\|_{\matr{A}}`: the excess of :
 units of the noise. A solve with :math:`\|\vec{e}\|_{\matr{A}} \le \varepsilon` has every combination the data
 determine (every :math:`\vec{c}` in the row space) within :math:`\varepsilon` of its sd under the weights, and within
 :math:`\varepsilon/\sqrt{\lambda_G}` of its true sd (:eq:`rf-stop-col`, which also shows when that second form is
-empty). That is the stopping rule. Stopping there is not :eq:`rf-cost`'s filter, beyond those
-:math:`\varepsilon` sds. Combinations outside the row space are not determined. A preconditioned solver still moves them, obliquely in its
+empty). That is the stopping rule. Stopping there is not :eq:`rf-cost`'s filter beyond :math:`\varepsilon`
+:math:`\operatorname{sd}_W`. In true sds the margin is :math:`\varepsilon/\sqrt{\lambda_G}`, which can be large for the
+combinations that separate populations in merged blocks (:eq:`rf-stop-col`). There stopping does act as a filter, and
+the sandwich reports it. Combinations outside the row space are not determined. A preconditioned solver still moves them, obliquely in its
 own metric, so their values depend on the solver and its start (:eq:`rf-null-bias`). The
 residual's norm relative to its start, :math:`|\vec{r}_k|/|\vec{r}_0|`, is no such measure. It mixes unknowns of
 different units, and by the last relation (with :math:`\matr{M} = \matr{I}`) it can differ from
@@ -2240,7 +2245,9 @@ factor is unbounded where :math:`\matr{A}` has a tail of small eigenvalues (a me
 How far the solve must go: a start whose error is distributed like :math:`s` times the noise (:math:`\vec{e}_0` of
 covariance :math:`s^2\matr{A}^+` when :math:`\matr{W} = \matr{\Sigma}^{-1}`) has :math:`\operatorname{E}
 \|\vec{e}_0\|_{\matr{A}}^2 = s^2\operatorname{rank}\matr{A}`. So the solve must reduce :math:`\|\vec{e}\|_{\matr{A}}`
-by :math:`\tau = \varepsilon/(s\sqrt{\operatorname{rank}\matr{A}})`. For example :math:`s = 100` (a start 0.05° off
+by :math:`\tau = \varepsilon/(s\sqrt{\operatorname{rank}\matr{A}})`. That needs :math:`\matr{W} =
+\matr{\Sigma}^{-1}`; under the per-box weights in use (:eq:`rf-box-bias`) the noise's covariance is the sandwich, and
+the example below only shows the scale. For example :math:`s = 100` (a start 0.05° off
 against a noise of 5 × 10\ :sup:`-4` °), rank :math:`10^5` and :math:`\varepsilon = 0.1` give :math:`\tau = 3.2 \times
 10^{-6}`. :eq:`rf-cg` reaches that in 17 iterations at :math:`\kappa = 5.9`, 212 at :math:`10^3` and 668 at
 :math:`10^4`.
@@ -2447,6 +2454,8 @@ to :math:`\rho = 1`, allows :math:`\sqrt{n}` sds on an unknown that :math:`n` of
 :eq:`rf-bias-neff` found for the cut. Holding the bias to :math:`\varepsilon` sds needs each box at
 :math:`\varepsilon/\sqrt{n_{\text{eff}}}`, which widens the windows by :math:`n_{\text{eff}}^{1/4}`. For example, 29.4
 times :math:`a` instead of 7.07 at :math:`N = 10^4`, :math:`n_{\text{eff}} = 300`, :math:`\varepsilon = 1`, :math:`C = 1`.
+That counts the counts' remainder alone. With all of a box's features weighted, a population's own box costs more
+(:eq:`rf-features-remainder`), a further :math:`(5/3)^{1/4}` for isotropic light.
 Remainders whose sign changes from box to box, like the pulls of populations on different sides of a box's centre, add
 less than this; no bound below :math:`\sqrt{n}` is derived for them.
 
@@ -2480,14 +2489,16 @@ symbolic; the two-box cases, symbolic in :math:`\rho` and the sensitivities).
 
 **The weights in use: the cells' variances.** Each box's :math:`\matr{\Sigma}_{kk}` is computed with :math:`\matr{C}`
 replaced by its diagonal, :math:`\sum_p F_{(k,f),p}F_{(k,g),p}\operatorname{Var}(r_p)`: one pass over the cells, where
-the cells' covariances (:eq:`rec-cov-pair`) need a pass over every pair in each cell's stencil. Fixed weights keep the
-noise from biasing the estimate (:eq:`rf-linear`); they do set how the model's remainder biases it
-(:eq:`rf-gls-bias`). The weights also cost efficiency and their fit to the noise, which :eq:`rf-stop`'s
-:math:`\lambda_W` measures against the modelled :math:`\matr{\Sigma}`. The covariances left out are non-negative
+the cells' covariances (:eq:`rec-cov-pair`) need a pass over every pair in each cell's stencil. Weights fixed
+independently of the data would keep the noise from biasing the estimate (:eq:`rf-linear`). These depend on the data
+through the indexer (:eq:`rf-box-cov`). Either way the weights set how the model's remainder biases the estimate
+(:eq:`rf-gls-bias`). They also cost efficiency and their fit to the noise, which :eq:`rf-stop-col`'s :math:`\lambda_G`
+measures against the modelled :math:`\matr{\Sigma}`. The covariances left out are non-negative
 (:eq:`rf-harris`), so :math:`\matr{\Sigma}_{kk}` errs small for the counts. :math:`\matr{\Sigma}_{kk}` is factorised in
 float64 and applied as :math:`\matr{A}_k = \matr{\Sigma}_{kk}^{-1/2}` to the statistics and the model, in the basis of
-:eq:`rf-features` below. A combination with no variance in the start's light, an eigenvalue below :math:`10^{-12}` of
-the box's largest, gets weight zero and is counted.
+:eq:`rf-features` below. A combination with no variance in the start's light gets weight zero and is counted: an
+eigenvalue below :math:`10^{-12}` of the box's largest, after each feature is scaled by its own sd
+(:eq:`rf-features`).
 
 **Definition:** the weights in use; their omission of the cells' covariances, and the light they are evaluated at
 (:eq:`rf-box-cov`).
@@ -2508,49 +2519,50 @@ light, :math:`\matr{S} = a^2\matr{I}`, at :math:`|\vec{m}| = d`, :math:`r = d/a`
 .. math::
     :label: rf-features
 
-    \kappa\big(T_0, \vec{T}_1, T_2\big) = \tfrac{5}{6}\,\tau^{-4} + O(\tau^{-2}) \ (d = 0); \qquad
-    \kappa\big(T_0, \vec{T}_1/\tau, Q/\tau^2\big) = \tfrac{61 + 8\sqrt{58}}{3} = 40.6\ (d = 0),
-    \quad \det = 6,\ \lambda_{\max} \sim r^4,\ \lambda_{\min} \sim 6r^{-4}\ (r \to \infty).
+    \kappa_J\big(T_0, \vec{T}_1, T_2\big) = \tfrac{8}{3}\tau^{-2} + O(1)\ (r = 0),\ \approx 103\,\tau^{-2}\ (r = 5);
+    \qquad \kappa_J\big(T_0, \vec{T}_1, Q\big) = 4 + \sqrt{15} = 7.87\ (r = 0),\ \approx 2.0 \times 10^3\ (r = 5),
 
-The old basis is ill conditioned at any offset: :math:`T_2` is :math:`2\hat{\vec{c}}\cdot\vec{T}_1` plus a part
-:math:`\tau` times smaller. In the scaled new basis, for isotropic light, the conditioning does not depend on
-:math:`|\vec{c}|/a`. It grows only with the light's offset from the box's centre. The near-null combination is then
-that light's second moment about its own mean, :math:`|\vec{x} - \vec{m}|^2/a^2 - 3`: its variance is 6 at every
-:math:`r` while its coefficients grow as :math:`r^2`. In the cell bed's merged blocks :math:`r \lesssim L/a = 5`
-(:math:`L \approx 0.3°`, :math:`a \approx 0.06°`).
+with :math:`\kappa_J` the condition number after scaling each feature by its own sd (Jacobi), the scaling the weights
+use before their eigenvalue cut. :math:`T_2` is :math:`2\hat{\vec{c}}\cdot\vec{T}_1` plus a part :math:`\tau` times
+smaller, so the old basis's near-dependence grows as :math:`\tau^{-2}`: 2.7e6 at :math:`\tau = 10^{-3}`. The new
+basis's does not depend on :math:`\tau`. It grows only with the light's offset, as the scaled covariance's exact
+eigenstructure shows. Scaled by :math:`a`, its determinant is 6 at every :math:`r`, its largest eigenvalue grows as
+:math:`r^4` and its least falls as :math:`6r^{-4}`. The near-null combination is the light's second moment about its
+own mean, :math:`|\vec{x} - \vec{m}|^2/a^2 - 3`, of variance 6 at every :math:`r`. In the cell bed's merged blocks
+:math:`r \lesssim L/a = 5` (:math:`L \approx 0.3°`, :math:`a \approx 0.06°`). Unscaled, with :math:`\vec{x}` in units
+of :math:`|\vec{c}|`, any basis has :math:`\lambda_{\min}/\lambda_{\max} \sim \tau^4`. A cut on that ratio, such as
+:math:`10^{-12}`, would zero the metric's combination for light narrower than about 0.04°. So the cut is applied after
+the Jacobi scaling.
 
 **Proof:** ``tests/theory/test_refiner.py::test_features`` (the split and the exact moment identity, symbolic; the
-Gaussian moments from the moment-generating function in three dimensions, symbolic; the scaled covariances, their
-eigenvalues and determinant, exact; the old basis's least eigenvalue as a series in :math:`\tau`; the offset light's
-limits and its near-null combination's variance).
+Gaussian moments from the moment-generating function in three dimensions, symbolic; the Jacobi-scaled covariances:
+the new basis's eigenvalues at :math:`r = 0` exact, the old basis's least eigenvalue as a series in :math:`\tau` and
+largest as the limit matrix's, exact; the :math:`r = 5` values from the exact characteristic polynomials; the
+:math:`a`-scaled determinant, limits and near-null combination).
 
 The weights give each combination its own noise. That is safe where each combination's remainder is small against
 that noise, not just against the largest feature's. In one dimension (a Gaussian window of width :math:`W` at the box's
-centre, light :math:`\mathcal{N}(m, s^2)`, the model of :eq:`rf-window` at the light's mean):
+centre, light :math:`\mathcal{N}(m, s^2)` with :math:`m = ts`, the model of :eq:`rf-window` at the light's mean), at
+leading order in :math:`s` and uniformly in :math:`t`:
 
 .. math::
     :label: rf-features-remainder
 
-    \frac{R}{\operatorname{sd}} = \sqrt{V}\frac{s^2(m^2 - W^2)}{2W^4}\ (T_0), \qquad
-    \sqrt{V}\frac{s^2(m^2 - 5W^2)}{2W^4}\ (Q), \qquad
-    \sqrt{3}\sqrt{V}\frac{s^2(m^2 - W^2)}{2W^4}\ \big((x - m)^2\big), \qquad + O(s^4):
+    \frac{R}{\operatorname{sd}} = -\frac{\sqrt{V}s^2}{2W^2}\ (T_0), \qquad
+    -\frac{\sqrt{V}s^2}{2W^2}\frac{5t^2 + 3}{\sqrt{t^4 + 6t^2 + 3}}\ (Q), \qquad
+    -\frac{\sqrt{2}}{2}\frac{\sqrt{V}s^2}{W^2}\ \big((x - m)^2 - s^2\big).
 
-all second order, the counts' order. Only the first moment about the light's own mean is first order
-(:eq:`rf-window-pull`). Rounding is another matter. Formed as :math:`|\vec{g}|^2 - |\vec{c}|^2` per cell, or as
-:math:`s_2 - s_0|\vec{c}|^2` per box, each term errs by up to :math:`u(|\vec{g}|^2 + |\vec{c}|^2)`. Summed over a box's
-:math:`V` photons that is up to :math:`2uV|\vec{c}|^2`, against the central second moment's noise
-:math:`\sqrt{6V}a^2`: a ratio of :math:`2u\sqrt{V}(|\vec{c}|/a)^2/\sqrt{6}`, 15 at :math:`V = 10^5`, :math:`a/|\vec{c}| =
-10^{-3}` and :math:`u = 2^{-24}`. Formed from :math:`\vec{x}` directly, with :math:`\vec{g}` correct to
-:math:`u|\vec{c}|`, the error of :math:`|\vec{x}|^2` is up to :math:`2u|\vec{c}||\vec{x}|`, and
-:math:`\operatorname{E}|\vec{x}| \le a\sqrt{r^2 + 3}`. The ratio becomes :math:`2u\sqrt{V}(|\vec{c}|/a)\sqrt{r^2 + 3}/\sqrt{6}`:
-0.027 at :math:`r = 0` and 0.081 at :math:`r = 5`. The noise used is that of the near-null combination,
-:math:`|\vec{x}|^2 - \operatorname{E}|\vec{x}|^2` per photon, of variance :math:`2\operatorname{tr}\matr{S}^2 = 6a^4`.
-The model is formed
-the same way, per pair, with :math:`\vec{g}_0 - \vec{c}` and no subtraction of large sums.
+All three are second order, the counts' order; :math:`Q`'s factor runs from :math:`\sqrt{3}` at :math:`t = 0` to 5
+far off. Only the first moment about the light's own mean is first order (:eq:`rf-window-pull`). Weighting all
+features at once costs more than any one does. For one population centred in its own box,
+:math:`\vec{R}^T\matr{\Sigma}^{-1}\vec{R}` is 3 times the counts' alone in one dimension, and :math:`5/3` times for
+isotropic light in three. So the bias over its sd is :math:`\sqrt{3}` or 1.29 times the counts', and
+:eq:`rf-box-bias-n`'s widths need a further :math:`3^{1/4} = 1.32` or :math:`(5/3)^{1/4} = 1.14`. Several populations
+in one box, and anisotropic light, are not derived. Rounding is taken path by path in the next section.
 
-**Proof:** ``tests/theory/test_refiner.py::test_features`` (the three remainders' series from closed-form Gaussian
-integrals; the rounding ratios as algebra under the model :math:`\text{fl}(a \circ b) = (a \circ b)(1 + \delta)`,
-:math:`|\delta| \le u`; the numbers).
+**Proof:** ``tests/theory/test_refiner.py::test_features`` (the three remainders' leading terms from closed-form
+Gaussian integrals with :math:`m = ts`; the combined :math:`\vec{R}^T\matr{\Sigma}^{-1}\vec{R}` against the counts', in
+one dimension and in three by separability).
 
 **The first moments off a box's centre.** A window of covariance :math:`\matr{\Sigma}_W` centred at :math:`\vec{c}`,
 times Gaussian light of mean :math:`\vec{m}` and covariance :math:`\matr{S}`, is Gaussian light again, with its mean
