@@ -2446,7 +2446,8 @@ def test_features():
     (exact polynomial, 30-digit roots); the old basis's least eigenvalue (3/4) tau^2 (r = 0) and (78/2704) tau^2 (r = 5),
     largest 2 and 3/2 + sqrt(1469)/26 (limit matrices), the least root bracketed at tau = 1e-3; unscaled, the new basis's
     least eigenvalue is the Schur complement 6 tau^4, so a 1e-12 cut zeroes light narrower than 0.037 deg. (5) One
-    dimension, m = t s: R / sd at leading order in s for f = 1, x^2, (x - m)^2 - s^2 (closed-form integrals). (6) One
+    dimension, m = t s: R / sd at leading order in s for f = 1, x^2, (x - m)^2 - s^2 (closed-form integrals), and the
+    next order's ratio, -(4 t^2 + 1) / 4 and 1 - t^2 times s^2 / W^2 (exact), Q's bounded by 1 + t^2. (6) One
     population centred in its own box: R^T Sigma^-1 R over all features is 3 (1-D) and 5/3 (3-D isotropic, separable)
     times the counts' alone; 3^(1/4) = 1.32, (5/3)^(1/4) = 1.14, sqrt(5/3) = 1.29."""
     # (1) the split and the moment identity
@@ -2567,7 +2568,7 @@ def test_features():
     Kc = sp.diag(1, tau, tau, tau, tau**2) * K.subs(r, 0) * sp.diag(1, tau, tau, tau, tau**2)
     assert is_zero(sp.expand(Kc[4, 4] - Kc[4, 0] ** 2 / Kc[0, 0] - 6 * tau**4))
     assert rounds_to(sp.deg((sp.Rational(1, 6) * sp.Rational(1, 10**12)) ** sp.Rational(1, 4)) * 100, "3.7")
-    # (5) the remainders against their own noise, one dimension, uniformly in t = m / s, leading order in s
+    # (5) the remainders against their own noise, one dimension, at fixed t = m / s, leading order in s
     x, tt = sp.symbols("x t", real=True)
     W, s, V = sp.symbols("W s V", positive=True)
     phi = sp.exp(-(x**2) / (2 * W**2))
@@ -2582,10 +2583,18 @@ def test_features():
         x**2: -sp.sqrt(V) * s**2 * (5 * tt**2 + 3) / (2 * W**2 * sp.sqrt(tt**4 + 6 * tt**2 + 3)),
         (x - mt) ** 2 - s**2: -sp.sqrt(2) * sp.sqrt(V) * s**2 / (2 * W**2),
     }
+    nxt = {}
     for f, lead in expected.items():
         R = V * (integral(phi * f) - phi.subs(x, mt) * integral(f))
         sd = sp.sqrt(V * integral(phi**2 * f**2))
-        assert is_zero(sp.simplify(sp.series(sp.simplify(R / sd), s, 0, 3).removeO() - lead))
+        ser = sp.series(sp.simplify(R / sd), s, 0, 5).removeO()
+        assert is_zero(sp.simplify(ser.coeff(s, 2) * s**2 - lead))
+        nxt[f] = sp.simplify(ser.coeff(s, 4) / ser.coeff(s, 2) * W**2)  # the relative correction over s^2 / W^2
+    # the correction is O(s^2 (1 + t^2) / W^2): exact for the counts and the central moment, bounded by (1 + t^2) for Q
+    assert is_zero(sp.simplify(nxt[sp.Integer(1)] + (4 * tt**2 + 1) / 4))
+    assert is_zero(sp.simplify(nxt[(x - mt) ** 2 - s**2] - (1 - tt**2)))
+    qn = nxt[x**2]
+    assert sp.limit(qn / (1 + tt**2), tt, sp.oo).is_finite and qn.subs(tt, 0).is_finite
     # (6) all features of a population centred in its own box: R^T Sigma^-1 R over the counts' alone, 1-D and 3-D
     d0 = sp.exp(-(x**2) / (2 * s**2)) / sp.sqrt(2 * sp.pi * s**2)
     R1 = sp.Matrix([V * (integral(phi, d0) - 1), 0, V * (integral(phi * x**2, d0) - integral(x**2, d0))])
@@ -2655,50 +2664,104 @@ def test_box_bias_n():
 
 
 def test_rounding():
-    """rf-round. (1) rho_x = 2 delta_x V E|x| / (sqrt(6 V) a^2) with E|x| <= a sqrt(r^2 + 3) is 2 sqrt(V) (delta_x / a)
-    sqrt(r^2 + 3) / sqrt 6; rho_gamma = gamma V a^2 (r^2 + 3) / (sqrt(6 V) a^2) (symbolic). (2) The cell chain: two unit
-    vectors each correct to u (|delta k| <= u |k|) differ by at most 2u more, so delta g <= 2u / lambda, which is
-    u |c| / sin(theta) with |c| = 2 sin(theta) / lambda; on Ni 111 at 0.18972 A that is 21.8 u |c|. (3) Offsets from a
-    reference: |x_ref|, |c_k - c_ref| <= D_b, each stored to a relative u: delta_x <= 2 u D_b. (4) A sum's term passes
-    through at most m additions, m = n - 1 sequentially and ceil(log2 n) pairwise, so its relative error is at most
-    (1 + u)^m - 1 <= m u / (1 - m u) (test_cg_gap's lemma). (5) The numbers at V = 1e5, a / |c| = 1e-3, u = 2^-24,
-    r = 0 and 5: 0.58, 1.78 (the chain); 0.053, 0.16 (2u|c|); 0.0074, 0.023 (D_b = 2 R W, R = 4, W = 1 deg); 0.023, 0.22
-    (n = 1e3) and 0.12, 1.08 (n = 5e3) sequential; 0.0022 pairwise (n = 1e3, r = 5); 0.0011 (gamma_5, r = 5); the
-    metric's 2 k u sqrt(V) delta (|c| / a)^2 / sqrt 6 = 0.031 (k = 2, delta = 1e-3)."""
-    V, a, r, dx, gam = sp.symbols("V a r delta_x gamma", positive=True)
-    rho_x = 2 * dx * V * a * sp.sqrt(r**2 + 3) / (sp.sqrt(6 * V) * a**2)
-    assert is_zero(sp.simplify(rho_x - 2 * sp.sqrt(V) * (dx / a) * sp.sqrt(r**2 + 3) / sp.sqrt(6)))
-    rho_g = gam * V * a**2 * (r**2 + 3) / (sp.sqrt(6 * V) * a**2)
-    assert is_zero(sp.simplify(rho_g - gam * sp.sqrt(V) * (r**2 + 3) / sp.sqrt(6)))
-    # (2) the cell chain
-    u, lam, th = sp.symbols("u lambda theta", positive=True)
-    c_ = 2 * sp.sin(th) / lam
-    assert is_zero(sp.simplify(2 * u / lam - u * c_ / sp.sin(th)))
+    """rf-round. (1) Light N(m, a^2 I), Poisson: 1, y = x - m and |y|^2 - 3 a^2 uncorrelated, noises sqrt V, sqrt V a,
+    sqrt(6 V) a^2 (moment-generating function). (2) Position errors: the parts change by sum delta (<= V delta_x) and
+    sum 2 y.delta (<= 2 sqrt3 V a delta_x): rho_x = sqrt 3 sqrt V delta_x / a. (3) The features: x - m = |c| (x / |c|)
+    - m; |x - m|^2 - 3 a^2 = |c|^2 T2 - 2 (c + m).x + (|m|^2 - 3 a^2) (symbolic). (4) The magnitudes give rho_gamma's
+    three parts (algebra). (5) R2: per source, M (V g0 + D g0) w - V w c = V w (M g0 - c) + w M D g0 and (V |g0|^2 +
+    g0^T E g0) w - V w |c|^2 = V w (g0 - c).(g0 + c) + w g0^T E g0 (M, D general, E symmetric, symbolic). (6) The
+    numbers, u = 2^-53, r = 5: R1 0.19 and 36 (6e-5 px, 75 um, 139173 um, the bed's 111 ring); R2's current form 8.9e-5
+    and 0.097, difference form 4.7e-7 and 8.7e-5; R3 3.0e-7 and 5.6e-3, 5.6e-4 at n = 1e4; the budget 5.77e-3; the
+    float32 per-cell 69 and the float32 inner solve's relative error 150 (a / |c| = 1e-3, m = 1024); the per-cell
+    features at the extreme, 1.4e-4, a 41st of the budget."""
+    # (1) orthogonality and noises
+    a, V, dx, gam, r = sp.symbols("a V delta_x gamma r", positive=True)
+    t = sp.Matrix(sp.symbols("t0:3", real=True))
+    M = sp.exp(a**2 * (t.T * t)[0] / 2)  # y ~ N(0, a^2 I)
+
+    def E(*idx):
+        dd = M
+        for i_ in idx:
+            dd = sp.diff(dd, t[i_])
+        return sp.simplify(dd.subs({ti: 0 for ti in t}))
+
+    Ey2 = sum(E(i_, i_) for i_ in range(3))
+    Ey4 = sum(E(i_, i_, j_, j_) for i_ in range(3) for j_ in range(3))
+    assert is_zero(Ey2 - 3 * a**2) and all(E(i_) == 0 for i_ in range(3))
+    assert all(is_zero(sum(E(k_, i_, i_) for i_ in range(3)) - 3 * a**2 * E(k_)) for k_ in range(3))
+    assert is_zero(sp.expand(Ey4 - 6 * a**2 * Ey2 + 9 * a**4 - 6 * a**4)) and is_zero(E(0, 0) - a**2)
+    # (2) position errors
+    rho1 = V * dx / (sp.sqrt(V) * a)
+    rho2 = 2 * sp.sqrt(3) * V * a * dx / (sp.sqrt(6 * V) * a**2)
+    assert is_zero(sp.simplify(sp.sqrt(rho1**2 + rho2**2) - sp.sqrt(3) * sp.sqrt(V) * dx / a))
+    # (3) the features
+    xv, mv, cv = vec("x"), vec("m"), vec("c")
+    nc2 = (cv.T * cv)[0]
+    a3 = sp.Symbol("a3", positive=True)
+    T2 = (((cv + xv).T * (cv + xv))[0] - nc2) / nc2
+    assert is_zero(
+        sp.simplify(
+            ((xv - mv).T * (xv - mv))[0] - 3 * a3 - (nc2 * T2 - 2 * ((cv + mv).T * xv)[0] + (mv.T * mv)[0] - 3 * a3)
+        )
+    )
+    # (4) the magnitudes
+    C = sp.Symbol("C", positive=True)
+    form = (
+        gam * sp.sqrt(V) * sp.sqrt(1 + (sp.sqrt(r**2 + 3) + r) ** 2 + (4 / sp.sqrt(6) * C / a * sp.sqrt(r**2 + 3)) ** 2)
+    )
+    parts = [
+        gam * V / sp.sqrt(V),
+        gam * V * a * (sp.sqrt(r**2 + 3) + r) / (sp.sqrt(V) * a),
+        4 * gam * V * C * a * sp.sqrt(r**2 + 3) / (sp.sqrt(6 * V) * a**2),
+    ]
+    assert is_zero(sp.simplify(sp.sqrt(sum(q**2 for q in parts)) - form))
+    # (5) R2's difference form, per source
+    g0 = vec("g")
+    Mm = sp.Matrix(3, 3, sp.symbols("M0:9", real=True))
+    Dm = sp.Matrix(3, 3, sp.symbols("D0:9", real=True))
+    e_ = sp.symbols("E0:6", real=True)
+    Em = sp.Matrix([[e_[0], e_[3], e_[4]], [e_[3], e_[1], e_[5]], [e_[4], e_[5], e_[2]]])
+    Vs, w = sp.symbols("V_s w", real=True)
+    a1 = Mm * (Vs * g0 + Dm * g0) * w
+    assert is_zero(sp.expand(a1 - Vs * w * cv - (Vs * w * (Mm * g0 - cv) + w * Mm * Dm * g0)))
+    a2 = (Vs * (g0.T * g0)[0] + (g0.T * Em * g0)[0]) * w
+    assert is_zero(sp.expand(a2 - Vs * w * nc2 - (Vs * w * ((g0 - cv).T * (g0 + cv))[0] + w * (g0.T * Em * g0)[0])))
+    # (6) the numbers
+    uv = sp.Rational(1, 2**53)
+
+    def gm(n):
+        return n * uv / (1 - n * uv)
+
+    def rg(g_, Vv, ca, rv=5):
+        return form.subs({gam: g_, V: Vv, C: ca, a: 1, r: rv})
+
     a0, wl = sp.Rational(3589, 1000), sp.Rational(18972, 100000)
     c111 = sp.sqrt(3) / a0
-    n111 = 2 / (wl * c111)  # 1 / sin(theta) = 2 / (lambda |c|)
-    assert rounds_to(n111, "21.8")
-    # (5) the numbers
-    uv, Vv, ta = sp.Rational(1, 2**24), 10**5, sp.Rational(1, 1000)
-
-    def rx(n, rv):
-        return 2 * sp.sqrt(Vv) * (n * uv / ta) * sp.sqrt(rv**2 + 3) / sp.sqrt(6)
-
-    def rg(g, rv):
-        return g * sp.sqrt(Vv) * (rv**2 + 3) / sp.sqrt(6)
-
-    def gamma(m):
-        return m * uv / (1 - m * uv)
-
-    assert rounds_to(rx(n111, 0), "0.58") and rounds_to(rx(n111, 5), "1.78")
-    assert rounds_to(rx(2, 0), "0.053") and rounds_to(rx(2, 5), "0.16")
-    Db = 2 * 4 * sp.pi / 180  # 2 R W in units of |c|
-    assert rounds_to(rx(2 * Db, 0) * 1000, "7.4") and rounds_to(rx(2 * Db, 5), "0.023")
-    assert rounds_to(rg(gamma(10**3), 0), "0.023") and rounds_to(rg(gamma(10**3), 5), "0.22")
-    assert rounds_to(rg(gamma(5 * 10**3), 0), "0.12") and rounds_to(rg(gamma(5 * 10**3), 5), "1.08")
-    assert rounds_to(rg(gamma(10), 5) * 1000, "2.2") and rounds_to(rg(gamma(5), 5) * 1000, "1.1")
-    assert rounds_to(2 * 2 * uv * sp.sqrt(Vv) * sp.Rational(1, 1000) * ta**-2 / sp.sqrt(6), "0.031")
-    assert sp.ceiling(sp.log(10**3, 2)) == 10
+    dg = (2000 * sp.Rational(1, 2**24) / 2) * 75 / (139173 * wl)
+    assert rounds_to(sp.sqrt(3) * sp.sqrt(10**5) * dg / (c111 / 1000), "0.19")
+    assert rounds_to(sp.sqrt(3) * 10**4 * dg / (c111 * sp.Rational(17, 100000)), "36")
+    for Vv, ta, cur, dif in (
+        (10**5, sp.Rational(1, 1000), "8.9e-5", "4.7e-7"),
+        (10**8, sp.Rational(17, 100000), "0.097", "8.7e-5"),
+    ):
+        rV, ca = sp.sqrt(Vv), 1 / ta
+        for val, want in (
+            (6 * gm(1032) * rV * ca**2 / sp.sqrt(6), cur),
+            (6 * gm(1032) * rV * ca * sp.sqrt(28) / sp.sqrt(6), dif),
+        ):
+            mant, _, e10 = want.partition("e")
+            assert rounds_to(val * 10 ** (-int(e10 or 0)), mant)
+    assert rounds_to(rg(gm(10**3), 10**5, 1000) * 10**7, "3.0") and rounds_to(
+        rg(gm(10**5), 10**8, 100000 / sp.Integer(17)) * 1000, "5.6"
+    )
+    assert rounds_to(rg(gm(10**4), 10**8, 100000 / sp.Integer(17)) * 10**4, "5.6")
+    budget = sp.Rational(1, 10) / sp.sqrt(300)
+    assert rounds_to(budget * 1000, "5.77")
+    assert rounds_to(9 * sp.Rational(1, 2**24) * sp.sqrt(10**5) * 10**6 / sp.sqrt(6), "69")
+    u32 = sp.Rational(1, 2**24)
+    assert rounds_to(6 * (1032 * u32 / (1 - 1032 * u32)) * 10**6 / sp.sqrt(6) / 100, "1.5")
+    assert rounds_to(9 * uv * 10**4 * (100000 / sp.Integer(17)) ** 2 / sp.sqrt(6) * 10**4, "1.4")  # the fortieth
+    assert rounds_to(budget / (9 * uv * 10**4 * (100000 / sp.Integer(17)) ** 2 / sp.sqrt(6)), "41")
 
 
 def test_resolution():

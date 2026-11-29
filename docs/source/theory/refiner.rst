@@ -1255,8 +1255,8 @@ cell weighted by :math:`\phi_{k,p} = \phi_k(\hat{\vec{g}}_p)`:
     T_k[f] = \sum_p \frac{M_{\text{ref}}}{M_j}\,\frac{r_p\,\phi_{k,p}\, f(\hat{\vec{g}}_p)}{L(\hat{\vec{g}}_p) P(\hat{\vec{g}}_p)},
     \qquad f \in \{1,\ \vec{g} - \vec{c}_k,\ |\vec{g}|^2 - |\vec{c}_k|^2\},
 
-computed in the basis :math:`\{1,\ \vec{g} - \vec{c}_k,\ |\vec{g} - \vec{c}_k|^2\}`, which spans the same statistics
-(:eq:`rf-features`). The model below is written for the first; the two are the same linear map.
+(the basis :math:`\{1,\ \vec{g} - \vec{c}_k,\ |\vec{g} - \vec{c}_k|^2\}` spans the same statistics, :eq:`rf-features`;
+the code keeps the basis written above, in float64, :eq:`rf-round`).
 
 The soft boxes of other populations overlap it freely. Every population whose light reaches it is in its model: a
 photon of population :math:`k'` with scattering vector :math:`\vec{g}` has the weight :math:`\chi(\vec{g}) =
@@ -2233,8 +2233,9 @@ determine (every :math:`\vec{c}` in the row space) within :math:`\varepsilon` of
 :math:`\varepsilon/\sqrt{\lambda_G}` of its true sd (:eq:`rf-stop-col`, which also shows when that second form is
 empty). That is the stopping rule. Stopping there is not :eq:`rf-cost`'s filter beyond :math:`\varepsilon`
 :math:`\operatorname{sd}_W`. In true sds the margin is :math:`\varepsilon/\sqrt{\lambda_G}`, which can be large for the
-combinations that separate populations in merged blocks (:eq:`rf-stop-col`). There stopping does act as a filter, and
-the sandwich reports it. Combinations outside the row space are not determined. A preconditioned solver still moves them, obliquely in its
+combinations that separate populations in merged blocks (:eq:`rf-stop-col`). There stopping does act as a filter. The
+sandwich gives each reported number's true sd, and with it the margin :math:`\varepsilon\operatorname{sd}_W/\operatorname{sd}`;
+it does not measure the stopping error itself. Combinations outside the row space are not determined. A preconditioned solver still moves them, obliquely in its
 own metric, so their values depend on the solver and its start (:eq:`rf-null-bias`). The
 residual's norm relative to its start, :math:`|\vec{r}_k|/|\vec{r}_0|`, is no such measure. It mixes unknowns of
 different units, and by the last relation (with :math:`\matr{M} = \matr{I}`) it can differ from
@@ -2323,8 +2324,9 @@ bound.
 the white start's weight, :math:`\operatorname{E}(\vec{v}^T\matr{S}\vec{e})^2 = \sigma_0^2\vec{v}^T\matr{A}\vec{v}`).
 
 **Computed products.** Every product is computed with some error: in float32, a sum of :math:`n` terms is off by up
-to :math:`\gamma_n = nu/(1 - nu)` of the sum of their magnitudes (:math:`u = 2^{-24}`, with matrix products at full
-float32 precision, as :func:`anri.utils.setup` sets; at TF32 :math:`u = 2^{-11}`), and on a GPU the order of the sum,
+to :math:`\gamma_n = nu/(1 - nu)` of the sum of their magnitudes. That is :math:`u = 2^{-24}` in float32, with matrix
+products at full float32 precision as :func:`anri.utils.setup` sets, :math:`2^{-11}` at TF32, and :math:`2^{-53}` in
+float64, which the refiner uses (:eq:`rf-round`). On a GPU the order of the sum,
 and so the error, can change from call to call. Let a solver keep :math:`\vec{Y}_k = \vec{Y}_0 + \sum_{j<k}\alpha_j
 \vec{p}_j` and :math:`\vec{r}_k = \vec{r}_0 - \sum_{j<k}\alpha_j\vec{q}_j`, with computed :math:`\vec{r}_0 = \vec{b} -
 \matr{A}\vec{Y}_0 + \vec{f}_0` and :math:`\vec{q}_j = \matr{A}\vec{p}_j + \vec{f}_j`. Whatever the errors
@@ -2366,7 +2368,7 @@ down to the floor of one accurate residual, not the sum of
 every product's error. The inner solve needs only :math:`\eta < 1`, so its own floor need only lie below
 :math:`\eta` of the current error. Not derived here: the size of :math:`\|\vec{f}\|_{\matr{A}^+}` for the bed's
 products. It needs their rounding and the tail's weights, and is measured by the dot test and repeated products
-against float64.
+against a higher precision.
 
 **Proof:** ``tests/theory/test_refiner.py::test_cg_gap`` (the error's identity after one outer step, symbolic, given
 :math:`\vec{d} = \matr{A}^+(\vec{r}_{\text{true}} + \bar{\vec{f}})`; the bound by the triangle inequality, as
@@ -2495,8 +2497,8 @@ through the indexer (:eq:`rf-box-cov`). Either way the weights set how the model
 (:eq:`rf-gls-bias`). They also cost efficiency and their fit to the noise, which :eq:`rf-stop-col`'s :math:`\lambda_G`
 measures against the modelled :math:`\matr{\Sigma}`. The covariances left out are non-negative
 (:eq:`rf-harris`), so :math:`\matr{\Sigma}_{kk}` errs small for the counts. :math:`\matr{\Sigma}_{kk}` is factorised in
-float64 and applied as :math:`\matr{A}_k = \matr{\Sigma}_{kk}^{-1/2}` to the statistics and the model, in the basis of
-:eq:`rf-features` below. A combination with no variance in the start's light gets weight zero and is counted: an
+float64 and applied as :math:`\matr{A}_k = \matr{\Sigma}_{kk}^{-1/2}` to the statistics and the model, in the
+code's basis (:math:`T_0`, :math:`\vec{T}_1`, :math:`T_2`). A combination with no variance in the start's light gets weight zero and is counted: an
 eigenvalue below :math:`10^{-12}` of the box's largest, after each feature is scaled by its own sd
 (:eq:`rf-features`).
 
@@ -2504,9 +2506,9 @@ eigenvalue below :math:`10^{-12}` of the box's largest, after each feature is sc
 (:eq:`rf-box-cov`).
 
 **A box's features.** For :math:`\vec{g} = \vec{c} + \vec{x}` the windows' third feature splits as :math:`(|\vec{g}|^2 -
-|\vec{c}|^2)/|\vec{c}|^2 = 2\hat{\vec{c}}\cdot\vec{x}/|\vec{c}| + |\vec{x}|^2/|\vec{c}|^2`. So the statistics are taken
-in the basis :math:`f \in \{1,\ \vec{x}/|\vec{c}|,\ |\vec{x}|^2/|\vec{c}|^2\}` (:math:`T_0`, :math:`\vec{T}_1`,
-:math:`Q`), which spans the same statistics, and :math:`Q` is computed from :math:`\vec{x}` directly. Its model is
+|\vec{c}|^2)/|\vec{c}|^2 = 2\hat{\vec{c}}\cdot\vec{x}/|\vec{c}| + |\vec{x}|^2/|\vec{c}|^2`. So the basis :math:`f \in
+\{1,\ \vec{x}/|\vec{c}|,\ |\vec{x}|^2/|\vec{c}|^2\}` (:math:`T_0`, :math:`\vec{T}_1`, :math:`Q`) spans the same
+statistics; it is the one in which a box's information is read. Its model is
 exact in the moments, like the others: :math:`\int|\vec{g} - \vec{c}|^2\,d\mu = \vec{g}_0^T\matr{Y}^C\vec{g}_0 -
 2\vec{c}^T\matr{Y}^{(1)}\vec{g}_0 + |\vec{c}|^2V`. :math:`Q` holds everything :math:`T_2` adds to :math:`\vec{T}_1`,
 so it carries the metric. For light :math:`\mathcal{N}(\vec{m}, \matr{S})` of :math:`V` photons (Poisson, the window
@@ -2519,7 +2521,7 @@ light, :math:`\matr{S} = a^2\matr{I}`, at :math:`|\vec{m}| = d`, :math:`r = d/a`
 .. math::
     :label: rf-features
 
-    \kappa_J\big(T_0, \vec{T}_1, T_2\big) = \tfrac{8}{3}\tau^{-2} + O(1)\ (r = 0),\ \approx 103\,\tau^{-2}\ (r = 5);
+    \kappa_J\big(T_0, \vec{T}_1, T_2\big) = \tfrac{8}{3}\tau^{-2} + O(1)\ (r = 0),\ \approx 103\,\tau^{-2}\ (r = 5,\ \text{offset along } \hat{\vec{c}});
     \qquad \kappa_J\big(T_0, \vec{T}_1, Q\big) = 4 + \sqrt{15} = 7.87\ (r = 0),\ \approx 2.0 \times 10^3\ (r = 5),
 
 with :math:`\kappa_J` the condition number after scaling each feature by its own sd (Jacobi), the scaling the weights
@@ -2543,7 +2545,8 @@ largest as the limit matrix's, exact; the :math:`r = 5` values from the exact ch
 The weights give each combination its own noise. That is safe where each combination's remainder is small against
 that noise, not just against the largest feature's. In one dimension (a Gaussian window of width :math:`W` at the box's
 centre, light :math:`\mathcal{N}(m, s^2)` with :math:`m = ts`, the model of :eq:`rf-window` at the light's mean), at
-leading order in :math:`s` and uniformly in :math:`t`:
+leading order in :math:`s` at fixed :math:`t` (the relative error is :math:`O(s^2(1 + t^2)/W^2)`, so these hold for light well
+inside the window):
 
 .. math::
     :label: rf-features-remainder
@@ -2556,7 +2559,7 @@ All three are second order, the counts' order; :math:`Q`'s factor runs from :mat
 far off. Only the first moment about the light's own mean is first order (:eq:`rf-window-pull`). Weighting all
 features at once costs more than any one does. For one population centred in its own box,
 :math:`\vec{R}^T\matr{\Sigma}^{-1}\vec{R}` is 3 times the counts' alone in one dimension, and :math:`5/3` times for
-isotropic light in three. So the bias over its sd is :math:`\sqrt{3}` or 1.29 times the counts', and
+isotropic light in three. So :eq:`rf-box-bias`'s bound on the bias over its sd is :math:`\sqrt{3}` or 1.29 times the counts', and
 :eq:`rf-box-bias-n`'s widths need a further :math:`3^{1/4} = 1.32` or :math:`(5/3)^{1/4} = 1.14`. Several populations
 in one box, and anisotropic light, are not derived. Rounding is taken path by path in the next section.
 
@@ -2564,51 +2567,98 @@ in one box, and anisotropic light, are not derived. Rounding is taken path by pa
 Gaussian integrals with :math:`m = ts`; the combined :math:`\vec{R}^T\matr{\Sigma}^{-1}\vec{R}` against the counts', in
 one dimension and in three by separability).
 
-**Rounding, path by path.** The weights give a box's most precise combination its own noise
-(:eq:`rf-features`). That combination is the light's second moment about its own mean, of noise :math:`\sqrt{6V}a^2` in
-units of :math:`|\vec{x}|^2` (isotropic light, Poisson). An error :math:`\delta x` in every photon's position, or a
-relative error :math:`\gamma` in a box's sum, reaches it at most as
+**Rounding.** Everything is computed in float64 (:math:`u = 2^{-53}`). That covers the pass over the cells, the
+whitening, the model and its transpose, and both the inner and outer solves of :eq:`rf-refine`. Float32 is not enough. The
+per-cell :math:`|\vec{g}|^2 - |\vec{c}|^2` takes 9 roundings of size :math:`|\vec{c}|^2`:
+- :math:`|\vec{g}|^2`, three squares and two additions;
+- :math:`|\vec{c}|^2` formed as :math:`(\sqrt{\sum c_i^2})^2`;
+- the subtraction.
+
+In float32 that can reach :math:`9u\sqrt{V}(|\vec{c}|/a)^2/\sqrt{6} = 69` times the noise below in the example's light. A
+float32 inner solve with the model in its current form has a relative error up to :math:`6\gamma_{m+8}(|\vec{c}|/a)^2/\sqrt{6}
+\approx 150` at :math:`a/|\vec{c}| = 10^{-3}`, whatever :math:`V`, so :eq:`rf-refine` cannot contract.
+
+A rounding error biases the estimate as a remainder does (:eq:`rf-box-bias`), so each box's errors are measured in
+:math:`\matr{\Sigma}_{kk}`'s norm, :math:`\rho = |\matr{\Sigma}_{kk}^{-1/2}\delta\vec{T}_k|`. Take one population, Gaussian
+light :math:`\mathcal{N}(\vec{m}, a^2\matr{I})` of :math:`V` photons under Poisson, the window flat over the light. Then
+the per-photon combinations :math:`1`, :math:`\vec{x} - \vec{m}` and :math:`|\vec{x} - \vec{m}|^2 - 3a^2` are
+uncorrelated, with noises :math:`\sqrt{V}`, :math:`\sqrt{V}a` and :math:`\sqrt{6V}a^2`, so :math:`\rho^2` is the sum
+of the three parts' squares. An error of at most :math:`\delta x` in every photon's position, or errors of at most
+:math:`\gamma` times the sum of the terms' magnitudes in each of a box's sums (the code's basis :math:`T_0`,
+:math:`\vec{T}_1`, :math:`T_2`), give
 
 .. math::
     :label: rf-round
 
-    \rho_x = \frac{2\sqrt{V}}{\sqrt{6}}\frac{\delta x}{a}\sqrt{r^2 + 3}, \qquad
-    \rho_\gamma = \frac{\gamma\sqrt{V}}{\sqrt{6}}\,(r^2 + 3),
+    \rho_x = \sqrt{3}\,\sqrt{V}\,\frac{\delta x}{a}, \qquad
+    \rho_\gamma = \gamma\sqrt{V}\,\Big[1 + \big(\sqrt{r^2 + 3} + r\big)^2 + \Big(\frac{4}{\sqrt{6}}\frac{|\vec{c}|}{a}\sqrt{r^2 + 3}\Big)^2\Big]^{1/2},
 
-in units of that noise: the sum's errors aligned, the worst case. The first follows from
-:math:`|\delta|\vec{x}|^2| \le 2|\vec{x}|\delta x` and :math:`\operatorname{E}|\vec{x}| \le (\operatorname{E}|\vec{x}|^2)^{1/2}
-= a\sqrt{r^2 + 3}`; the second from :math:`\operatorname{E}|\vec{x}|^2`. Under :math:`\text{fl}(a \circ b) = (a \circ b)(1 +
-\delta)`, :math:`|\delta| \le u = 2^{-24}`, at :math:`V = 10^5` and :math:`a/|\vec{c}| = 10^{-3}`, with
-:math:`\rho` at :math:`r = 0` and :math:`r = 5`:
+the second at leading order in :math:`a/|\vec{c}|`, the dropped terms being :math:`O(ra/|\vec{c}|)` of it. Under position
+errors the first-moment part changes by :math:`\sum_p\delta\vec{x}_p` and the second-moment part by :math:`\sum_p
+2(\vec{x}_p - \vec{m})\cdot\delta\vec{x}_p`, with :math:`\operatorname{E}|\vec{x} - \vec{m}| \le a\sqrt{3}`. For the sums,
+the three parts are written in the features: :math:`\sum(\vec{x} - \vec{m}) = |\vec{c}|\vec{T}_1 - \vec{m}T_0` and
+:math:`\sum(|\vec{x} - \vec{m}|^2 - 3a^2) = |\vec{c}|^2T_2 - 2|\vec{c}|(\vec{c} + \vec{m})\cdot\vec{T}_1 + (|\vec{m}|^2
+- 3a^2)T_0`. Their magnitudes are bounded by :math:`\operatorname{E}|\vec{x}| \le a\sqrt{r^2 + 3}`.
 
-- **Each cell's g, as computed** (:math:`\vec{k}_{\text{out}} - \vec{k}_{\text{in}}`, two unit vectors each correct to
-  :math:`u`, whose difference is :math:`2\sin\theta` long): :math:`\delta x \le 2u/\lambda = u|\vec{c}|/\sin\theta`.
-  That is 21.8 :math:`u|\vec{c}|` on Ni 111 at 0.18972 Å, so :math:`\rho_x` is up to 0.58 and 1.78. The bound does not
-  hold it below the noise.
-- **g computed in float64 and stored in float32, less a float32 centre:** :math:`\delta x \le 2u|\vec{c}|`, so 0.053
-  and 0.16.
-- **Positions stored as float32 offsets from a float64 reference per block** (a block's extent :math:`D_b \le 2RW`):
-  :math:`\delta x \le 2uD_b`, so 0.0074 and 0.023 at :math:`R = 4`, :math:`W = 1°`.
-- **A box's sum over n cells, sequential** (a scatter-add): :math:`\gamma_n`, so 0.023 and 0.22 at
-  :math:`n = 10^3`, and 0.12 and 1.08 at :math:`5 \times 10^3`. The bound fails for large offset boxes.
-- **The same sum taken pairwise:** :math:`\gamma_{\lceil\log_2 n\rceil}`, so 0.0022 at :math:`n = 10^3`,
-  :math:`r = 5`.
-- **The whitening,** a dot product of five: :math:`\gamma_5`, so 0.0011 at :math:`r = 5`.
-- **The model's metric part,** written as :math:`\vec{g}_0^T(\matr{E} - \matr{D} - \matr{D}^T)\vec{g}_0 +
-  2(\vec{g}_0 - \vec{c})^T\matr{D}\vec{g}_0`: the first term subtracts terms of size :math:`\delta|\vec{c}|^2` (the
-  deformation :math:`\delta \approx 10^{-3}`). It errs by :math:`2ku\delta|\vec{c}|^2` per photon for :math:`k`
-  roundings, so :math:`\rho = 2ku\sqrt{V}\delta(|\vec{c}|/a)^2/\sqrt{6}`: 0.031 at :math:`k = 2`.
+Errors of one sign add over the boxes an estimate draws on (:eq:`rf-box-bias-n`), and a box's paths add. Rounding is
+given a share :math:`\varepsilon_r` of the bias, so each box's paths must sum below
+:math:`\varepsilon_r/\sqrt{n_{\text{eff}}}`: :math:`5.77 \times 10^{-3}` at :math:`\varepsilon_r = 0.1`, :math:`n_{\text{eff}} =
+300`. Values below are at :math:`r = 5` for an example (:math:`V = 10^5`, :math:`a/|\vec{c}| = 10^{-3}`, :math:`n = 10^3`
+cells per box) and an extreme (:math:`V = 10^8`, :math:`a/|\vec{c}| = 1.7 \times 10^{-4}`, 0.01° light, :math:`n = 10^5`),
+with :math:`m = 1024` sources per block. Three requirements decide the outcome:
 
-So as built, two paths can exceed the noise: each cell's g, and sequential sums over large boxes. Both are in the
-one-off pass over the cells. Every cell's g is computed in float64 and stored, like every centre and prediction, as a
-float32 offset from a float64 reference per block, and each box's cells are summed pairwise. The products of every
-iteration then stay in float32 with :math:`\rho \lesssim 0.03`. These are worst cases over the errors' signs;
-independent roundings would be smaller, but no bound relies on that.
+- **R1: the coordinates in float64.** Each cell's distortion-corrected pixel coordinates are formed in float64 from the
+  stored integers and corrections. Stored in float32, a half-ulp at pixel 2000 is :math:`6 \times 10^{-5}` pixel, or
+  :math:`1.7 \times 10^{-7}` Å\ :sup:`-1` in :math:`\vec{g}` at 139 mm with 75 µm pixels. That is :math:`\rho_x` of 0.19 and
+  36.
+- **R2: the model and its transpose in difference form.** The code holds :eq:`rf-moments`' unknowns as :math:`V`,
+  :math:`\matr{D} = \matr{Y}^{(1)} - V\matr{I}` and :math:`\matr{E} = \matr{Y}^C - V\matr{I}`. Take each source with
+  beam weight :math:`w`, binning turn :math:`\matr{M}` (:eq:`rf-omega-saw`), :math:`a_0 = Vw`, and window
+  :math:`\phi` at :math:`\bar{\vec{g}}`. Its terms in box :math:`k` are
+  :math:`|\vec{c}|\,T_1 \leftarrow \phi\,[\,a_0(\matr{M}\vec{g}_0 - \vec{c}) + w\matr{M}\matr{D}\vec{g}_0\,]` and
+  :math:`|\vec{c}|^2\,T_2 \leftarrow \phi\,[\,a_0(\vec{g}_0 - \vec{c})\cdot(\vec{g}_0 + \vec{c}) + w\,\vec{g}_0^T\matr{E}\vec{g}_0\,]`,
+  identities of the current model. :math:`\matr{M}\vec{g}_0 - \vec{c}` is formed as :math:`(\matr{M} -
+  \matr{I})\vec{g}_0 + (\vec{g}_0 - \vec{c})`. :math:`\matr{M} - \matr{I}` comes from the turn's angle :math:`\alpha`
+  about its axis :math:`\matr{K}` as :math:`\sin\alpha\,\matr{K} + 2\sin^2(\alpha/2)\matr{K}^2`. A naive
+  :math:`\text{fl}(\matr{M}\vec{g}_0)` errs by about :math:`3u|\vec{c}|`, and since it changes :math:`T_1` but not
+  :math:`T_2`'s :math:`|\vec{g}_0|^2`, that would cost about :math:`2 \times 10^{-4}` at the extreme. :eq:`rf-kernel`'s
+  terms, at :math:`\bar{\vec{g}}`, are formed the same way: :math:`|\vec{c}|T_1` gets :math:`a_0[\tfrac{1}{2}\operatorname{tr}
+  (\nabla^2\phi\matr{S}_I)(\bar{\vec{g}} - \vec{c}) + \matr{S}_I\nabla\phi]`, and :math:`|\vec{c}|^2T_2` gets
+  :math:`a_0[\tfrac{1}{2}\operatorname{tr}(\nabla^2\phi\matr{S}_I)(\bar{\vec{g}} - \vec{c})\cdot(\bar{\vec{g}} + \vec{c}) +
+  2\bar{\vec{g}}^T\matr{S}_I\nabla\phi + \phi\operatorname{tr}\matr{S}_I]`. The transpose is the adjoint of these
+  expressions, as one function: the code's present two-step transpose cancels in the same way. The current form,
+  :math:`s_1 - s_0\vec{c}` and :math:`s_2 - s_0|\vec{c}|^2`, subtracts terms totalling :math:`6V|\vec{c}|^2`. Over
+  :math:`m + 8` roundings that is :math:`6\gamma_{m+8}\sqrt{V}(|\vec{c}|/a)^2/\sqrt{6}`: :math:`8.9 \times 10^{-5}` and 0.097.
+  The difference form's terms total at most :math:`6V|\vec{c}|a\sqrt{r^2 + 3}`, giving :math:`4.7 \times 10^{-7}` and
+  :math:`8.7 \times 10^{-5}`. That assumes :math:`\vec{g}_0` lies near the light: :math:`|\matr{M}\vec{g}_0 - \vec{c}|`,
+  :math:`|\matr{M}\matr{D}\vec{g}_0|/V` and :math:`\vec{g}_0^T\matr{E}\vec{g}_0/(2V|\vec{c}|)` each at most
+  :math:`a\sqrt{r^2 + 3}`. Taking :math:`\vec{g}_0` at the current means (:eq:`rf-mean-omega`) keeps it so.
+- **R3: a box's cells summed pairwise beyond** :math:`10^4` **cells** (a choice that holds the extreme to a tenth of the
+  budget). Sequential sums carry :math:`\gamma_n` in
+  :math:`\rho_\gamma`: :math:`3.0 \times 10^{-7}` and :math:`5.6 \times 10^{-3}`, the latter using up the extreme's
+  budget at :math:`n = 10^5`. At :math:`n = 10^4` it is :math:`5.6 \times 10^{-4}`. Pairwise sums carry
+  :math:`\gamma_{\lceil\log_2 n\rceil}`.
 
-**Proof:** ``tests/theory/test_refiner.py::test_rounding`` (both forms of :eq:`rf-round` as algebra, symbolic; the
-cell chain's bound from two unit vectors correct to :math:`u`, with :math:`|\vec{c}| = 2\sin\theta/\lambda`; the offsets'
-bound; sequential and pairwise sums from the product of at most :math:`m` factors :math:`(1 + \delta)`, as
-``test_cg_gap``; the numbers).
+Every other path is estimated, not bounded, at :math:`10^{-4}` of the budget or less in the example and a fortieth of
+it at the extreme. The fortieth is the per-cell features' :math:`9u\sqrt{V}(|\vec{c}|/a)^2/\sqrt{6} = 1.4 \times
+10^{-4}`; the others are smaller. The paths are each cell's :math:`\vec{g}`, the per-cell features, the metric's part,
+the whitening and the residuals. Each is to be measured on the built code by emulating it against 40-digit arithmetic.
+So is the transpose's rounding: it enters the normal equations as :math:`\delta\matr{G}^T` acting on the residual,
+not as an error in the statistics. An error in
+:math:`\matr{A}_k` itself, from its factorisation or from ``box_cov``'s rounding, changes the weights and creates no bias of its own,
+since the same :math:`\matr{A}_k` whitens the data and the model. The weights still set how the remainders bias the
+estimate (:eq:`rf-gls-bias`). Not derived:
+- several populations per box, a window not flat over the light, and anisotropic light (the thinnest direction then
+  takes :math:`a`'s place);
+- cells correlated by the point spread;
+- offsets other than :math:`r = 5`;
+- :math:`\matr{M}`'s own departure from a rotation;
+- the inputs' own accuracy, a matter of calibration.
+
+**Proof:** ``tests/theory/test_refiner.py::test_rounding`` (the three combinations' orthogonality and noises from the
+Gaussian moments; the changes under position errors; the features' rewriting, symbolic; the magnitudes; R2's two forms
+of the model against :eq:`rf-moments` per source, symbolic; the numbers). **Measured:** the other paths, by emulation
+of the built code (pending).
 
 **The first moments off a box's centre.** A window of covariance :math:`\matr{\Sigma}_W` centred at :math:`\vec{c}`,
 times Gaussian light of mean :math:`\vec{m}` and covariance :math:`\matr{S}`, is Gaussian light again, with its mean
