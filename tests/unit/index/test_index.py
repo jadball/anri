@@ -1,3 +1,4 @@
+import math
 import os
 import tempfile
 import unittest
@@ -332,9 +333,15 @@ class TestOccupancy(unittest.TestCase):
         self.assertEqual(ix.occupancy.censor_level(np.zeros(4, np.float32)), (0.0, 0.0))
 
     def test_censored_blocks(self):
-        # the censored terms in blocks that do not divide the bins, against one block: the ratio bin by bin
-        # identically (the same operations on the same values); the deviance differs only by the float32 sum's
+        # the censored terms in blocks that do not divide the bins, against one block. The ratio: recorded and
+        # saturated bins identically (one division, or computed outside the blocks); empty bins to rounding, since
+        # XLA compiles the special functions (gammaincc, its loops) once per block shape and may round them
+        # differently. There r = 1 - exp(e), e = log P(n = c) + mu - (log q + mu), q = Q(c + 1, mu): each term of e
+        # rounds to eps of its size, q to KAPPA_Q ulps (gammaincc's float32 accuracy, assumed), exp to one ulp and
+        # the subtraction to one, so |dr| <= eps ((1 - r)(c |log mu| + |lgamma(c + 1)| + |log q| + mu + KAPPA_Q + 1)
+        # + 1); two such results differ by at most twice that. The deviance differs only by the float32 sum's
         # order, at most n eps sum |term| (Higham's gamma_n)
+        KAPPA_Q = 4
         r = np.random.default_rng(7)
         n = 1000
         mu = r.gamma(0.5, 8.0, n).astype(np.float32)
@@ -342,9 +349,17 @@ class TestOccupancy(unittest.TestCase):
         d = np.where(r.random(n) < 0.4, 0.0, r.poisson(mu + 1.0)).astype(np.float32)
         sat = np.array([3, 250, 999])
         d[sat] = np.maximum(d[sat], 5.0)
+        empty = (d == 0) & (mu > 0)
+        empty[sat] = False
         for c in (0.0, 2.7):
-            one = ix.occupancy.censored_ratio(d, mu, c, sat, block=4096)
-            np.testing.assert_array_equal(ix.occupancy.censored_ratio(d, mu, c, sat, block=64), one)
+            one = np.asarray(ix.occupancy.censored_ratio(d, mu, c, sat, block=4096))
+            r64 = np.asarray(ix.occupancy.censored_ratio(d, mu, c, sat, block=64))
+            np.testing.assert_array_equal(r64[~empty], one[~empty])
+            m = mu[empty].astype(np.float64)
+            log_q = np.asarray(ix.occupancy.censored_below(mu[empty], c)[0], np.float64) - m
+            size = c * np.abs(np.log(m)) + abs(math.lgamma(c + 1)) + np.abs(log_q) + m + KAPPA_Q + 1
+            bound = 2 * E32 * ((1 - one[empty]) * size + 1)
+            self.assertTrue(np.all(np.abs(r64[empty] - one[empty]) <= bound))
             dev1 = float(ix.occupancy.deviance(d, mu, c, sat, block=4096))
             dev64 = float(ix.occupancy.deviance(d, mu, c, sat, block=64))
             # every term once, |term| <= its own size: the bound is n eps times their total (non-negative terms)
