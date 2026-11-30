@@ -2060,6 +2060,57 @@ def test_split_precond():
     assert is_zero(sp.simplify((L.inv() * M * L.inv()) * (L * N * L) - L.inv() * (M * N) * L))
 
 
+def test_block_precond():
+    """rf-block-precond. (0) Population j's light in box k: Y1 g0 - V c = D g0 + V (g0 - c) with D = Y1 - V I
+    (symbolic). (1) Two unknowns of correlation rho, scaled by their diagonal: eigenvalues 1 +- rho, kappa
+    (1 + rho) / (1 - rho). (2) The similarity: (T^T B T)^-1 T^T A T = T^-1 (B^-1 A) T for T = blockdiag(T1, T2) and B
+    A's block diagonal (A symmetric 4 x 4, T_p general 2 x 2, symbolic). (3) [[I, K], [K^T, I]] = L diag(I, I - K^T K)
+    L^T with L = [[I, 0], [K^T, I]], and the determinant identity det((x-1)^2 I - K^T K) (K 2 x 2, symbolic). (4) The
+    block Gershgorin bound and the eigenvalues in [0, max_p sum_q |C_pq|], on A = G^T G with G an integer 9 x 6 matrix
+    (three blocks of two), the eigenvalues and norms to 30 digits."""
+    # (0) the first moment about the box's centre in the difference form
+    Y1 = sp.Matrix(3, 3, sp.symbols("y0:9", real=True))
+    V = sp.Symbol("V", real=True)
+    g0, cc = vec("g"), vec("c")
+    D = Y1 - V * sp.eye(3)
+    assert is_zero(sp.expand(Y1 * g0 - V * cc - (D * g0 + V * (g0 - cc))))
+    # (1) diagonal scaling keeps a correlation
+    x, rho = sp.Symbol("x"), sp.Symbol("rho", real=True)
+    assert is_zero(sp.factor(sp.Matrix([[1, rho], [rho, 1]]).charpoly(x).as_expr() - (x - 1 - rho) * (x - 1 + rho)))
+    # (2) the similarity under a change of each block's unknowns
+    A = sp.Matrix(4, 4, lambda i, j: sp.Symbol(f"a{min(i, j)}{max(i, j)}", real=True))
+    B = sp.diag(A[:2, :2], A[2:, 2:])
+    T1, T2 = sp.Matrix(2, 2, sp.symbols("s0:4", real=True)), sp.Matrix(2, 2, sp.symbols("t0:4", real=True))
+    T = sp.diag(T1, T2)
+    lhs = (T.T * B * T).inv() * (T.T * A * T)
+    rhs = T.inv() * (B.inv() * A) * T
+    assert is_zero(sp.simplify(lhs - rhs))
+    # (3) the congruence and the determinant identity
+    K = sp.Matrix(2, 2, sp.symbols("k0:4", real=True))
+    I2, Z2 = sp.eye(2), sp.zeros(2)
+    Cm = sp.Matrix(sp.BlockMatrix([[I2, K], [K.T, I2]]))
+    L = sp.Matrix(sp.BlockMatrix([[I2, Z2], [K.T, I2]]))
+    assert is_zero(sp.expand(Cm - L * sp.diag(I2, I2 - K.T * K) * L.T))
+    assert is_zero(sp.expand((x * sp.eye(4) - Cm).det() - ((x - 1) ** 2 * I2 - K.T * K).det()))
+    # (4) the bound on an exact example: three populations of two unknowns, coupled
+    G = sp.Matrix(
+        [[3, 1, 2, 0, 0, 0], [1, 2, 1, 1, 0, 0], [0, 1, 3, 2, 1, 0], [2, 0, 0, 1, 2, 1], [0, 0, 1, 0, 3, 2],
+         [1, 1, 0, 0, 1, 3], [0, 2, 0, 1, 0, 1], [1, 0, 1, 0, 0, 2], [0, 0, 2, 1, 1, 0]]
+    )  # fmt: skip
+    A = G.T * G
+    blocks = [slice(0, 2), slice(2, 4), slice(4, 6)]
+    Bi = sp.diag(*[A[b, b].inv() for b in blocks])
+    lam = sorted(sp.Poly((Bi * A).charpoly(x).as_expr(), x).nroots(n=30))
+    norms = [[sp.sqrt(max(sp.Poly((A[p, p].inv() * A[p, q] * A[q, q].inv() * A[q, p]).charpoly(x).as_expr(), x).nroots(n=30)))
+              for q in blocks] for p in blocks]  # fmt: skip
+    for p in range(3):
+        assert abs(norms[p][p] - 1) < sp.Float("1e-25")
+        assert all(norms[p][q] <= 1 for q in range(3))
+    bound = max(sum(row) for row in norms)
+    assert lam[0] > 0 and lam[-1] <= bound
+    assert all(abs(sp.im(v)) < sp.Float("1e-25") for v in lam)
+
+
 def test_stop():
     """rf-stop. (1) chi^2(Y + e) - chi^2(Y) - e^T A e - 2 e^T G^T W (G Y - T) = 0 as a polynomial (G 4 x 2, W
     symmetric, all symbolic): the excess is |e|_A^2 wherever the normal equations hold, at any rank. (2) c = A w:

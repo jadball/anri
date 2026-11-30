@@ -2196,6 +2196,64 @@ form.
 form; the reduction to it by :math:`\matr{A}^{-1/2}` and :math:`C^{-1/2}`; the Schur complement; the similarity under
 any block-diagonal :math:`\matr{\Lambda}`, symbolic).
 
+**A block per population.** A population's 16 unknowns, :math:`V`, :math:`\matr{D} = \matr{Y}^{(1)} - V\matr{I}` and
+the metric's :math:`\matr{E}`, are measured from its own reference :math:`\vec{g}_{0j}`, and a box's first moment from
+its centre :math:`\vec{c}_k`. Population :math:`j`'s light in population :math:`k`'s box gives that moment
+:math:`\matr{Y}^{(1)}_j\vec{g}_{0j} - V_j\vec{c}_k = \matr{D}_j\vec{g}_{0j} + V_j(\vec{g}_{0j} - \vec{c}_k)`, times
+its weight there. So :math:`V_j`'s column carries the light's offset from the box's centre: zero in its own box, and in
+a neighbour's the difference of their references, a rotation of :math:`\vec{g}_{0j}` by their misorientation and
+starting errors. After the box's weights, that part is :math:`r = |\vec{g}_{0j} - \vec{c}_k|/a` times the count's
+(:math:`a` the light's width), up to about 5 in the cell bed's merged boxes (:eq:`rf-features`). The part of it common
+to all of :math:`j`'s boxes, :math:`j`'s own starting error, is a column of :math:`\matr{D}_j` too. So :math:`V` and
+:math:`\matr{D}` of one population are correlated, as are the rotation and the strain within :math:`\matr{D}` and the
+features within one box. Scaling each unknown by its diagonal cannot remove a correlation: two unknowns with
+correlation :math:`\rho` keep :math:`\kappa = (1 + \rho)/(1 - \rho)` after it. Precondition instead by each
+population's whole block of the normal operator, :math:`\matr{A}_{\text{b}} = \operatorname{blockdiag}_p
+\matr{A}_{pp}`, and write :math:`\matr{C} = \matr{A}_{\text{b}}^{-1/2}\matr{A}\matr{A}_{\text{b}}^{-1/2}`:
+
+.. math::
+    :label: rf-block-precond
+
+    \matr{T} = \operatorname{blockdiag}_p\matr{T}_p:\
+    (\matr{T}^T\matr{A}_{\text{b}}\matr{T})^{-1}\,\matr{T}^T\matr{A}\matr{T}
+    = \matr{T}^{-1}(\matr{A}_{\text{b}}^{-1}\matr{A})\,\matr{T};
+    \qquad
+    \matr{C}_{pp} = \matr{I},\ \ \|\matr{C}_{pq}\| \le 1,\ \
+    \operatorname{eig}(\matr{A}_{\text{b}}^{-1}\matr{A}) \subset \big[\lambda_{\min}(\matr{C}),\
+    \max_p \textstyle\sum_q \|\matr{C}_{pq}\|\big];
+    \qquad
+    \det\begin{pmatrix} (x - 1)\matr{I} & -\matr{K} \\ -\matr{K}^T & (x - 1)\matr{I}\end{pmatrix}
+    = \det\big((x - 1)^2\matr{I} - \matr{K}^T\matr{K}\big).
+
+The first: any invertible change of each population's own unknowns (its units, :math:`V` mixed into :math:`\matr{D}`,
+the rotation and the strain) leaves the preconditioned operator similar to itself, so the population's own scales and
+correlations drop out of the iteration, as the weak block's scale does in :eq:`rf-split-precond`. Diagonal scaling has
+this only for diagonal :math:`\matr{T}_p`. The second: :math:`\matr{C}` is positive semidefinite, so each principal
+submatrix :math:`\left(\begin{smallmatrix}\matr{I} & \matr{K} \\ \matr{K}^T & \matr{I}\end{smallmatrix}\right)`,
+:math:`\matr{K} = \matr{C}_{pq}`, is too. It is congruent to :math:`\operatorname{diag}(\matr{I}, \matr{I} -
+\matr{K}^T\matr{K})`, so :math:`\|\matr{K}\| \le 1`. For an eigenvector, take :math:`p` with the largest
+:math:`\|\vec{x}_p\|`: :math:`|\lambda|\,\|\vec{x}_p\| \le \sum_q \|\matr{C}_{pq}\|\,\|\vec{x}_q\| \le \sum_q
+\|\matr{C}_{pq}\|\,\|\vec{x}_p\|`. So the largest eigenvalue is at most the number of populations whose light meets
+:math:`p`'s in some box or row, itself included. The third: two populations alone have eigenvalues :math:`1 \pm
+\sigma_i`, with :math:`\sigma_i` the singular values of :math:`\matr{C}_{pq}`, their columns' canonical correlations,
+which generalises :eq:`rf-split-precond`'s :math:`1 \pm \rho`. With the ramp, :math:`\matr{M} =
+\matr{A}_{\text{b}}^{-1/2}\matr{F}\matr{A}_{\text{b}}^{-1/2}` (:math:`\matr{F}` :eq:`rf-cost`'s filter on the voxel grid,
+the same for every component) is symmetric positive definite by congruence, and is :math:`\matr{A}_{\text{b}}^{-1}` at
+:math:`\matr{F} = \matr{I}`.
+
+What a block leaves is the coupling between populations: through the rays they share (the tomography, which the ramp
+treats) and through light they share in boxes (the :math:`\sigma_i`). A block also leaves the weak combinations
+(:eq:`rf-amplify`): they depend on the frequency, through :math:`\hat{\vec{\xi}}(\vec{k})`, not on one population, so
+:math:`\matr{A}_{pp}`, which pools every direction, sees them at full weight and the factors :math:`1/\sin^2\theta` and
+:math:`1/\sin^4\theta` of :eq:`rf-cost` remain. :eq:`rf-split-precond` removes those. Not derived here:
+:math:`\lambda_{\min}(\matr{C})`, the composition with the ramp in closed form, and the composition with the split.
+
+**Proof:** ``tests/theory/test_refiner.py::test_block_precond`` (the first moment's split into
+:math:`\matr{D}_j\vec{g}_{0j}` and the offset, symbolic; :math:`(1 + \rho)/(1 - \rho)` after diagonal scaling; the
+similarity, two blocks of 2, symbolic; the congruence to :math:`\operatorname{diag}(\matr{I}, \matr{I} -
+\matr{K}^T\matr{K})` and the determinant identity, :math:`\matr{K}` 2 × 2 symbolic; the block Gershgorin bound on an
+exact rational example of three blocks).
+
 **When the solve has converged.** The solve minimises :math:`\chi^2(\vec{Y}) = (\matr{G}\vec{Y} -
 \vec{T})^T\matr{W}(\matr{G}\vec{Y} - \vec{T})` with symmetric positive definite weights :math:`\matr{W}`, by conjugate
 gradients on :math:`\matr{A}\vec{Y} = \matr{G}^T\matr{W}\vec{T}`, :math:`\matr{A} = \matr{G}^T\matr{W}\matr{G}` (the
