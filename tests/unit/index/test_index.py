@@ -322,6 +322,49 @@ class TestOccupancy(unittest.TestCase):
         )
         self.assertLessEqual(dev_sq, dev_plain * 1.0001)
 
+    def test_reachable_bins_not_charged(self):
+        """D1: bins no kept prediction can reach (|sin eta| <= etacut) hold data the model cannot explain, so the
+        deviance charges the constant d(log d - log 1e-30) - d per bin (mu = 0). Zeroing them (as load_histogram's
+        reachable_eta mask does) removes exactly that and leaves the MLEM update where a prediction is kept alone."""
+        etacut = 0.2
+        b_e, n_e = 4.0, 90  # coarse eta bins: several lie within the etacut caps
+        from anri.index.data import reachable_eta
+
+        c, B, _ = iron()
+        rings = ix.data.ring_table(*c, PARS["wavelength"], 2)
+        pred = ix.search.predictions(rotations(16, 2), B, rings, geometry(), etacut)
+        rng = np.random.default_rng(5)
+        nv = 16
+        pos = np.column_stack([rng.uniform(-3, 3, (nv, 2)), np.zeros(nv)]).astype(np.float32)
+        scan = {"y0": 0.0, "dty0": -4.0, "ystep": 1.0, "n_rows": 9, "om0": 0.0}
+        dims = (b_e, 4.0, n_e, 45)
+        n_cells = 2 * n_e * 45 * 9
+        ring_j = jnp.asarray(rings["ring_j"])
+        cand = jnp.asarray(np.argsort(rng.uniform(size=(nv, 16)), 1)[:, :4], jnp.int32)
+        f_true = jnp.asarray(rng.uniform(size=(nv, 4)) * (rng.uniform(size=(nv, 4)) > 0.5), jnp.float32)
+        mu = ix.occupancy.forward(f_true, cand, pred, ring_j, pos, scan, dims, n_cells, 8)
+        reach = np.broadcast_to(
+            reachable_eta(b_e, n_e, etacut).reshape(1, n_e, 1, 1), (2, n_e, 45, 9)
+        ).reshape(-1)
+        # real data is recorded near the axis too, even though no kept prediction lands there
+        d = jnp.where(jnp.asarray(~reach), jnp.asarray(mu) + 5.0, mu)
+        d_masked = jnp.where(jnp.asarray(reach), d, jnp.zeros((), d.dtype))
+        dev = float(ix.occupancy.deviance(d, mu, 0.0))
+        dev_masked = float(ix.occupancy.deviance(d_masked, mu, 0.0))
+        d_u = np.asarray(d, np.float64)[~reach]
+        want = 2.0 * float(np.sum(d_u * np.log(d_u / 1e-30) - d_u))
+        self.assertLess(dev_masked, dev)
+        np.testing.assert_allclose(dev - dev_masked, want, rtol=2e-4)
+        # the MLEM update is unchanged: the unreachable bins contribute nothing to A^T r (A's columns there are 0)
+        norm = ix.occupancy.backward(jnp.ones(n_cells), cand, pred, ring_j, pos, scan, dims, 8)
+        r = ix.occupancy.censored_ratio(d, mu, 0.0)
+        r_masked = ix.occupancy.censored_ratio(d_masked, mu, 0.0)
+        np.testing.assert_allclose(
+            np.asarray(ix.occupancy.backward(r, cand, pred, ring_j, pos, scan, dims, 8) / norm),
+            np.asarray(ix.occupancy.backward(r_masked, cand, pred, ring_j, pos, scan, dims, 8) / norm),
+            atol=0, rtol=1e-6,
+        )
+
     def test_censor_level(self):
         # pixels of 2 counts and up (cut 1), monitor-normalised by 0.95: the smallest bin is one pixel
         H = np.zeros((3, 4, 5), np.float32)

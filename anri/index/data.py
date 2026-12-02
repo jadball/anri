@@ -540,6 +540,36 @@ def omega_bin(om: jax.Array, om0: ArrayLike, b_o: float) -> jax.Array:
     return jnp.floor((om - om0) / b_o).astype(jnp.int32)
 
 
+def reachable_eta(b_e: float, n_e: int, etacut: float) -> np.ndarray:
+    """[n_e] bool: which eta bins of a histogram (width ``b_e`` from -180) a kept prediction can reach.
+
+    A prediction at angle eta is shared (idx-bilinear) only into bins whose centres lie within one bin width of it,
+    so a bin e, of width ``b_e`` centred on c_e = -180 + (e + 1/2) b_e, is reachable iff some eta in
+    [c_e - b_e, c_e + b_e] has ``|sin eta|`` > ``etacut``. With ``|sin eta|`` = sin(theta(eta)) and theta the angular
+    distance from the rotation axis (eta = 0 and 180), strictly increasing on [0, 90], this is theta_e + b_e > alpha
+    with alpha = asin(etacut) (theory page, idx-reachable). Bins no kept prediction can reach hold intensity no
+    occupancy can explain; the fit zeroes them.
+
+    Parameters
+    ----------
+    b_e
+        Eta bin width (degrees), from -180
+    n_e
+        Number of eta bins
+    etacut
+        Reflections with ``|sin eta|`` at or below this are not predicted
+
+    Returns
+    -------
+    np.ndarray
+        [n_e] bool, True where a kept prediction can reach the bin
+    """
+    c = -180.0 + (np.arange(n_e, dtype=np.float64) + 0.5) * b_e
+    theta = np.minimum(np.abs(c), 180.0 - np.abs(c))
+    alpha = float(np.degrees(np.arcsin(min(max(float(etacut), 0.0), 1.0))))
+    return theta > alpha - b_e
+
+
 def eta_omega_corners(
     eta: jax.Array, om: jax.Array, om0: ArrayLike, b_e: float, b_o: float, n_e: int, n_o: int
 ) -> list:

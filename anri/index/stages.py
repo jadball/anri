@@ -50,7 +50,7 @@ from anri.io.provenance import (
     write_results,
 )
 
-from .data import B_E, B_O, R_E, R_O, sample_groups
+from .data import B_E, B_O, R_E, R_O, reachable_eta, sample_groups
 from .mask import voxel_grid
 from .orientations import select_by_likelihood
 from .populations import N_POP, occupancy_weighted, select_populations
@@ -146,8 +146,15 @@ def _lattice(lattice: np.ndarray, sg: int) -> tuple:
     )
 
 
-def load_histogram(path: str) -> dict:
+def load_histogram(path: str, etacut: float | None = None) -> dict:
     """Read a histogram stage file back: setup, rings, scan and the histograms, ready for the later stages.
+
+    The fit's data are the eta bins in reach (:eq:`idx-reachable`): a kept prediction (``|sin eta|`` above ``etacut``)
+    is shared only into bins whose centres lie within one bin of it, so data no such prediction can reach carries
+    intensity no occupancy can explain, and the likelihood must not be charged for it. Those bins of ``H`` are zeroed
+    here (their model intensity is exactly 0, so they contribute nothing to the objective but the spurious deviance),
+    and the saturated-bin indices inside them are dropped. ``etacut`` defaults to the value the histogram stage was
+    run with (older files: 0.2).
 
     "H_sino" [omega, row] is the whole sample's sinogram at the frames' omega step ("sino_omega_step"), rings and
     eta summed, for back-projections (None in files from before it).
@@ -171,6 +178,14 @@ def load_histogram(path: str) -> dict:
         sino = (h["H_sino"][()], float(h["H_sino"].attrs["omega_step"])) if "H_sino" in h else (None, None)
     geom = _geometry(geo, r.get("y0_dataset", 0.0), r["voxel_size"], prov["options"].get("pol_factor", 1.0))
     scan.update({"k_in_lab": geom["k_in_lab"], "wedge": geom["wedge"], "chi": geom["chi"]})
+    if etacut is None:
+        etacut = prov["options"].get("etacut", 0.2)
+    n_e, n_o, n_k = scan["n_e"] // R_E, scan["n_o"] // R_O, scan["n_rows"]
+    reach_eta = reachable_eta(B_E * R_E, n_e, etacut)
+    reach = np.broadcast_to(reach_eta.reshape(1, n_e, 1, 1), (len(rings["tth"]), n_e, n_o, n_k)).reshape(-1)
+    H = jnp.where(jnp.asarray(reach, jnp.bool_), H, jnp.zeros((), H.dtype))
+    if saturated is not None and len(saturated):
+        saturated = np.asarray(saturated)[reach[np.asarray(saturated)]]
     B, B64, ops = _lattice(np.asarray(r["lattice"]), r["space_group"])
     return {"prov": prov, "geom": geom, "rings": rings, "scan": scan, "H": H, "H_lit": H_lit, "B": B, "B64": B64,
             "ops": ops, "n_rings": len(rings["tth"]), "grid": grid, "saturated": saturated, "H_sino": sino[0],
@@ -794,12 +809,12 @@ def stage_filter(
     options = {"prune": prune, "min_comp": min_comp, "min_lr": min_lr, "keep": keep, "censor": censor,
                "filter_iter": filter_iter}  # fmt: skip
     s_prov = read_provenance(search_file)
+    so, sr = s_prov["options"], s_prov["results"]
     hist_file = upstream(search_file, "histogram")
-    d = load_histogram(hist_file)
+    d = load_histogram(hist_file, etacut=so["etacut"])
     censor = _censor(d["H"], censor, log)
     with h5py.File(search_file, "r") as h:
         U_grid, comp = h["U_grid"][()], h["completeness"][()]
-    so, sr = s_prov["options"], s_prov["results"]
     fitted = lr = None
     if prune == "likelihood":  # everything above min_comp, judged by a global orientation fit to the row-summed data
         t1 = time.perf_counter()
@@ -1037,8 +1052,8 @@ def _fit_setup(filter_file: str, y0: float | str | None, beam: float, mask: str 
 
     search_file = upstream(filter_file, "search")
     hist_file = upstream(search_file, "histogram")
-    d = load_histogram(hist_file)
     so = read_provenance(search_file)["options"]
+    d = load_histogram(hist_file, etacut=so["etacut"])
     with h5py.File(filter_file, "r") as h:
         U_kept, comp_kept = h["U"][()], h["completeness"][()]
     r = d["prov"]["resolved"]

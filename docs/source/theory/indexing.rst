@@ -125,6 +125,35 @@ which sum to 1 and whose weighted bin centre is :math:`a`: the prediction keeps 
 
 **Code:** :func:`anri.index.data.eta_omega_corners`.
 
+**Which bins the fit can explain.** A prediction at :math:`\eta` is shared (:eq:`idx-bilinear`) only into bins whose
+centres lie within one bin width of it: with :math:`x = (\eta - a_0)/b_\eta - \tfrac12`, the two reached bins have
+centres :math:`a_0 + (\lfloor x \rfloor + \tfrac12)b_\eta` and :math:`a_0 + (\lfloor x \rfloor + \tfrac32)b_\eta`, each
+within :math:`b_\eta` of :math:`\eta` (their offsets from it are in :math:`(-b_\eta, 0]` and :math:`(0, b_\eta]`). So a
+bin :math:`e`, of width :math:`b_\eta` centred on :math:`c_e = a_0 + (e + \tfrac12)b_\eta`, holds a prediction only if
+some prediction angle :math:`\eta` with :math:`|\sin\eta| > \texttt{etacut}` (the others are dropped, the search) is
+within :math:`b_\eta` of :math:`c_e`. Bins no such prediction can reach carry intensity no occupancy can explain; the
+fit must not be charged for it (the likelihood and the pricing gap count every bin of the data). The fit's data are
+therefore the bins in reach: the others are set to zero when the histogram is loaded.
+
+The set :math:`\{\eta : |\sin\eta| > \texttt{etacut}\}` is the circle (of period :math:`360°`) less the two caps of
+half-angle :math:`\alpha = \arcsin\,\texttt{etacut}` about :math:`\eta = 0` and :math:`\eta = 180°`. Measuring a
+bin's centre by its angular distance :math:`\theta_e` from the nearer of those two points (its distance from the
+rotation axis), bin :math:`e` is reachable iff the window :math:`[c_e - b_\eta, c_e + b_\eta]` meets the reachable set,
+i.e. iff it reaches past the cap by any amount:
+
+.. math::
+    :label: idx-reachable
+
+    \theta_e > \alpha - b_\eta, \qquad
+    \theta_e = \min(|c_e|, 180° - |c_e|), \qquad
+    \alpha = \arcsin\,\texttt{etacut}.
+
+**Proof:** ``tests/theory/test_indexing.py::test_reachable_eta`` (a prediction reaches only bins whose centres lie
+within one bin width of it; :math:`|\sin\eta| > \sin\alpha` iff :math:`\theta(\eta) > \alpha`; the window's farthest
+point from the axis is :math:`\theta_e + b_\eta`, so it meets the reachable set iff :math:`\theta_e + b_\eta > \alpha`).
+
+**Code:** :func:`anri.index.data.reachable_eta`.
+
 **Coverage at the prediction.** A point-like prediction's light lands where it is predicted, at :math:`(2\theta_j,
 \eta_j)`, and is recorded only if that point is measured. Its expected measured share is :math:`m(2\theta_j, \eta_j)`,
 with :math:`m = 1` on measured detector area and 0 elsewhere. :eq:`idx-weight` uses instead its bin's coverage

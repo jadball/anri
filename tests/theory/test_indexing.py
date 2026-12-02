@@ -51,6 +51,36 @@ def test_bilinear_code():
     agree(np.array(want, float), weights, eta, om, om0, b_e, b_o, n_e, n_o, rtol=0, atol=tol)
 
 
+def test_reachable_eta():
+    """idx-reachable: bin e, of width b centred at c_e, is in reach iff some eta in [c_e - b, c_e + b] has
+    |sin eta| > etacut. Writing theta(eta) for the angular distance from the rotation axis (eta = 0 and 180),
+    |sin eta| = sin(theta(eta)) with sin strictly increasing on [0, 90 deg], and alpha = asin(etacut), this holds
+    iff theta_e + b > alpha, theta_e = min(|c_e|, 180 - |c_e|)."""
+    from anri.index.data import reachable_eta
+
+    # sin(asin(e)) = e: alpha = asin(etacut) is where |sin eta| crosses etacut, and |sin eta| = sin(theta(eta)).
+    for e in (sp.Rational(1, 5), sp.Rational(1, 2), sp.Rational(3, 20)):
+        assert is_zero(sp.sin(sp.asin(e)) - e)
+
+    for etacut in (0.2, 0.3, 0.5, 0.05, 0.9):
+        for b in (1.0, 0.5, 2.0):
+            n_e = round(360.0 / b)
+            got = reachable_eta(b, n_e, etacut)
+            # the definition, independently: max |sin eta| over bin e's window [c_e - b, c_e + b] > etacut. The max is
+            # at a window endpoint or at eta = +/-90 (mod 360) where |sin| = 1; both are evaluated directly.
+            c = -180.0 + (np.arange(n_e, dtype=np.float64) + 0.5) * b
+            lo, hi = c - b, c + b
+            sweep = np.linspace(-180.0, 180.0, 360 * 2001, endpoint=False) + 0.5 * b / 2001  # a fine eta grid
+            s = np.abs(np.sin(np.radians(sweep)))
+            e_bin = np.floor((sweep + 180.0) / b).astype(np.int64) % n_e
+            max_s = np.zeros(n_e)
+            np.maximum.at(max_s, e_bin, s)
+            max_s = np.maximum(max_s, np.abs(np.sin(np.radians(lo))))
+            max_s = np.maximum(max_s, np.abs(np.sin(np.radians(hi))))
+            want = max_s > etacut
+            np.testing.assert_array_equal(got, want)
+
+
 def test_grid_covers_the_scan():
     """idx-grid: the axis is s = floor(n/2) - (y0 - y_first) / step rows from the middle of the n scanned rows, so the
     first row is floor(n/2) - s steps from it and the last n - 1 - floor(n/2) + s. A grid of N >= n + 2|s| + 1 voxels
