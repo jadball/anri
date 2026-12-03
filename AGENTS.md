@@ -331,6 +331,12 @@ CI (`.github/workflows/main.yml`) tests Python 3.9 and 3.14 on Ubuntu for pushes
 - Cite papers in the style of `CONTRIBUTING.md` ("Citing papers"). Never cite a paper, page or DOI you have not checked: ask
   the maintainer for the PDF.
 - Hooks in `.githooks/` catch CI failures early: pre-commit runs `ruff check .`; pre-push builds the docs with `sphinx-build -W` (notebooks not executed, ~30 s). Enable them once per clone with `git config core.hooksPath .githooks`.
+- **Docstrings are reStructuredText: never write a bare `|x|`.** reStructuredText reads `|...|` as a substitution
+  reference, and the docs build (`sphinx-build -W`) fails on it, but only in the deploy job on `main`, after
+  the merge: PR CI does not build the docs. Write absolute values and norms as literals (``` ``|F|^2`` ```,
+  ``` ``-|u|`` ```) or in words ("the absolute value of x", `abs(x)`); in the theory pages, inside `:math:`. This has
+  broken the deploy more than once. If sphinx-build is not installed (so the pre-push hook cannot run), at least
+  parse the docstrings you changed with docutils and look for "substitution" in its messages.
 - If `ty` can't find the environment (e.g. `VIRTUAL_ENV` points at a conda env), run `env -u VIRTUAL_ENV ty check --python <env>/bin/python`.
 - Shared test data lives in `tests/data/`. Docs notebooks load it by relative path, e.g. `../../../tests/data/cif/Si.cif`.
 - `anri/sandbox` is unstable and gitignored.
