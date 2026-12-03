@@ -740,25 +740,22 @@ class TestProvenance(unittest.TestCase):
                     write_provenance(h, stage, source, opts, {"iterations": "until converged"} if stage == "filter" else {})
                 source = path
             args = parse_args(shlex.split(ix.stages.run_command(source))[3:])
-            # a plain fit from before the levels: the same fit, of the grid's orientations on one level
-            path = os.path.join(tmp, "old_fit.h5")
-            with h5py.File(path, "w") as h:
-                write_provenance(h, "fit", os.path.join(tmp, "x_filter.h5"), {"cand": 64, "coarse": 1}, {})
-            old = parse_args(shlex.split(ix.stages.run_command(path))[3:])
-            self.assertEqual((old.refine_to, old.levels, old.cand), (0.0, 0, 64))
-            # a filter from before its fit ran to convergence ran 20 iterations; one with a cap, that cap
-            for name, resolved, opts, want in (("old_filter", {}, {}, 20),
-                                               ("cap_filter", {"iterations": 50}, {"filter_iter": 50}, 50)):  # fmt: skip
+            # a filter with a cap gives that cap; one that recorded prune="likelihood" (now the only filter) the same
+            for name, opts in (("cap_filter", {"filter_iter": 50}), ("lr_filter", {"filter_iter": 50, "prune": "likelihood"})):
                 path = os.path.join(tmp, f"{name}.h5")
                 with h5py.File(path, "w") as h:
-                    write_provenance(h, "filter", os.path.join(tmp, "x_search.h5"), opts, resolved)
-                self.assertEqual(parse_args(shlex.split(ix.stages.run_command(path))[3:]).filter_iter, want)
-            # a local search or a coarse fit: no longer in the fit stage, so run cannot remake them
-            for name, stage, opts in (("ls", "localsearch", {"cover": 0.95}), ("coarse", "fit", {"coarse": 4})):
+                    write_provenance(h, "filter", os.path.join(tmp, "x_search.h5"), opts, {"iterations": 50})
+                self.assertEqual(parse_args(shlex.split(ix.stages.run_command(path))[3:]).filter_iter, 50)
+            # stages from an older anri are refused, naming the stage to run again: a local search or a coarse fit,
+            # a fit from before the levels, a filter from before it recorded its cap, one by completeness
+            old = (("ls", "localsearch", {"cover": 0.95}, {}), ("coarse", "fit", {"coarse": 4}, {}),
+                   ("plain", "fit", {"cand": 64, "coarse": 1}, {}), ("uncapped", "filter", {}, {}),
+                   ("by_completeness", "filter", {"prune": "completeness"}, {"iterations": 50}))  # fmt: skip
+            for name, stage, opts, resolved in old:
                 path = os.path.join(tmp, f"{name}.h5")
                 with h5py.File(path, "w") as h:
-                    write_provenance(h, stage, os.path.join(tmp, "x_filter.h5"), opts, {})
-                with self.assertRaises(ValueError):
+                    write_provenance(h, stage, os.path.join(tmp, "x_filter.h5"), opts, resolved)
+                with self.assertRaisesRegex(ValueError, f"run the {stage} stage again"):
                     ix.stages.run_command(path)
             # one ring is a list of one, not the number of first rings
             path = os.path.join(tmp, "one_histogram.h5")
@@ -876,13 +873,13 @@ class TestDatasetGroups(unittest.TestCase):
 
 class TestDiscMask(unittest.TestCase):
     def test_back_projection_grid(self):
-        """The back-projection is on the histogram's grid (with --grid-pad), as the disc and the fit; else voxel_grid."""
+        """The back-projection is on the histogram's grid (with --grid-pad), as the disc and the fit, or the one given."""
         scan = {"dty0": -5.0, "ystep": 1.0, "n_rows": 11, "om0": -90.0}
         scan.update(n_e=2 * ix.data.R_E, n_o=8 * ix.data.R_O)  # 2 x 8 fit bins
         nr = ix.mask.voxel_grid(scan, 0.0)
-        d = {"H": np.ones(2 * 8 * 11), "n_rings": 1, "scan": scan, "grid": {"n": nr + 6, "step": 1.0}}
+        d = {"H_sino": np.ones((8, 11)), "sino_omega_step": 1.0, "n_rings": 1, "scan": scan,
+             "grid": {"n": nr + 6, "step": 1.0}}  # fmt: skip
         self.assertEqual(ix.diagnostics.back_projection(d, 0.0).shape, (nr + 6, nr + 6))
-        self.assertEqual(ix.diagnostics.back_projection({**d, "grid": None}, 0.0).shape, (nr, nr))
         self.assertEqual(ix.diagnostics.back_projection(d, 0.0, nr).shape, (nr, nr))
 
     def test_support(self):

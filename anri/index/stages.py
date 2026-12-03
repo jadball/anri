@@ -67,10 +67,9 @@ def run_command(path: str) -> str:
     Every option recorded along the chain is given, defaults included, so that the command runs the same on another
     dataset (change the dataset's three arguments). Options the command line cannot take (save_model) are left out;
     where two stages recorded different values of one option (censor, in filter and fit), the later stage's is given.
-    A filter from before its fit ran to convergence gets ``--filter-iter 20``, the iterations it ran.
-    A fit from before the fit's levels (a plain fit) gets ``--refine-to 0 --levels 0``, the same fit; a chain
-    with a local search or a coarse fit (both since folded into the fit) cannot be remade. The chain stops at its (latest) histogram stage: a
-    calibration before it, whose parameters it read, is remade by :func:`anri.calib.stages.commands`.
+    A chain with a stage from an older anri (:func:`refuse_old`) cannot be remade. The chain stops at its (latest)
+    histogram stage: a calibration before it, whose parameters it read, is remade by
+    :func:`anri.calib.stages.commands`.
 
     Parameters
     ----------
@@ -86,33 +85,32 @@ def run_command(path: str) -> str:
     if "histogram" in stages_of:  # the indexer's own stages: a calibration before them has its own command
         files = files[: stages_of.index("histogram") + 1]
     opts: dict = {}
-    stages = []
     for p in reversed(files):  # the first stage first, so that a later stage's value wins
         prov = read_provenance(p)
+        if prov["stage"] == "localsearch" or "coarse" in prov["options"]:
+            refuse_old(p, prov["stage"], "a local search or a coarse fit, since folded into the fit")
+        if prov["stage"] == "filter":
+            _filter_cap(prov, p)
+        if prov["stage"] == "fit" and "levels" not in prov["options"]:
+            refuse_old(p, "fit", "no levels")
         opts.update(prov["options"])
-        stages.append(prov["stage"])
-        if prov["stage"] == "filter" and _filter_cap(prov) is not None:  # a cap, or a filter from before it had one
-            opts["filter_iter"] = _filter_cap(prov)
-    if "localsearch" in stages or opts.get("coarse", 1) != 1:
-        msg = (f"{path} was made with a local search or a coarse fit, which the fit stage no longer has: run cannot "
-               "remake it")  # fmt: skip
-        raise ValueError(msg)
-    if "fit" in stages and "levels" not in opts:  # a fit from before the levels: the filter's orientations, one level
-        opts.pop("coarse", None)
-        opts.update(refine_to=0.0, levels=0)
     opts.pop("save_model", None)
+    opts.pop("prune", None)  # filters recorded prune="likelihood", now the only filter (_filter_cap refuses others)
     dataset = [opts.pop(k) for k in ("analysisroot", "sample", "dataset")]
     return shlex.join(command_line(parser(), "run", dataset, opts))
 
 
-def _filter_cap(prov: dict) -> int | None:
-    """Return a filter stage's iteration cap from its provenance: None (until converged), or the cap it was given.
+def _filter_cap(prov: dict, path: str) -> int | None:
+    """Return a filter stage's iteration cap from its provenance: None (until converged), or the cap it was given."""
+    if "iterations" not in prov["resolved"] or prov["options"].get("prune", "likelihood") != "likelihood":
+        refuse_old(path, "filter", "a fixed iteration count or prune='completeness'")
+    return prov["options"].get("filter_iter")  # None (until converged) is not recorded
 
-    A filter from before the global orientation fit ran to convergence records no ``iterations``: it ran 20.
-    """
-    if "iterations" not in prov["resolved"]:
-        return 20
-    return prov["options"].get("filter_iter")
+
+def refuse_old(path: str, stage: str, what: str) -> None:
+    """Refuse a stage file written by an older anri, naming the stage to run again."""
+    msg = f"{path} was written by an older {stage} stage ({what}): run the {stage} stage again"
+    raise ValueError(msg)
 
 
 # ----------------------------------------------------------------------------------------- shared setup (one source)
@@ -156,7 +154,7 @@ def load_histogram(path: str, etacut: float | None = None) -> dict:
     gap.
 
     "H_sino" [omega, row] is the whole sample's sinogram at the frames' omega step ("sino_omega_step"), rings and
-    eta summed, for back-projections (None in files from before it).
+    eta summed, for back-projections. A file from an older histogram stage is refused.
     """
     import jax.numpy as jnp
 
@@ -164,6 +162,11 @@ def load_histogram(path: str, etacut: float | None = None) -> dict:
     r = prov["resolved"]
     with h5py.File(path, "r") as h:
         geo = read_attrs(h["geometry"])
+        for k in ("grid", "H_sino"):
+            if k not in h:
+                refuse_old(path, "histogram", f"no {k}")
+        if "coverage" in h["rings"] and "coverage_point" not in h["rings"]:
+            refuse_old(path, "histogram", "no coverage_point")
         rings = {k: h["rings"][k][()] for k in h["rings"]}
         scan = read_attrs(h["scan"])
         for k in ("ddty", "exposure"):
@@ -171,11 +174,12 @@ def load_histogram(path: str, etacut: float | None = None) -> dict:
                 scan[k] = jnp.asarray(h["scan"][k][()], jnp.float32)
         H = h["H"][()]
         H_lit = jnp.asarray(h["H_lit"][()])
-        grid = read_attrs(h["grid"]) if "grid" in h else None  # files from before the grid record: None
+        grid = read_attrs(h["grid"])
         saturated = h["H_saturated"][()] if "H_saturated" in h else None
-        # the sinogram at the frames' omega step (files from before it: None)
-        sino = (h["H_sino"][()], float(h["H_sino"].attrs["omega_step"])) if "H_sino" in h else (None, None)
-    geom = _geometry(geo, r.get("y0_dataset", 0.0), r["voxel_size"], prov["options"].get("pol_factor", 1.0))
+        sino = h["H_sino"][()], float(h["H_sino"].attrs["omega_step"])  # the frames' omega step
+    if "pol_factor" not in prov["options"]:
+        refuse_old(path, "histogram", "no pol_factor")
+    geom = _geometry(geo, r.get("y0_dataset", 0.0), r["voxel_size"], prov["options"]["pol_factor"])
     scan.update({"k_in_lab": geom["k_in_lab"], "wedge": geom["wedge"], "chi": geom["chi"]})
     if etacut is not None:  # the fit's data: only the bins in reach (idx-reachable)
         reach = reachable_eta(B_E * R_E, scan["n_e"] // R_E, etacut)
@@ -757,14 +761,14 @@ def stage_search(
 
 # ------------------------------------------------------------------------------------------------------------ 3. filter
 def stage_filter(
-    search_file: str, out: str | None = None, *, prune: str = "likelihood", min_comp: float | None = None,
-    min_lr: float = 25.0, keep: int = 100000, censor: float | None = None, filter_iter: int | None = 300,
+    search_file: str, out: str | None = None, *, min_comp: float | None = None, min_lr: float = 25.0, keep: int = 100000, censor: float | None = None, filter_iter: int | None = 300,
     command: str | None = None, log: Callable = print,
 ) -> str:  # fmt: skip
-    """Choose the orientations for the fit.
+    """Choose the orientations for the fit, by a global orientation fit to the row-summed data.
 
-    Writes the orientations kept, and for prune="likelihood" every orientation fitted with its likelihood ratio, so
-    that :func:`anri.index.orientations.select_by_likelihood` can redo the choice for other min_lr and keep without fitting again.
+    Every orientation above min_comp is fitted, and those whose likelihood ratio is above min_lr are kept. Writes the orientations kept, and every orientation fitted with its likelihood ratio, so that
+    :func:`anri.index.orientations.select_by_likelihood` can redo the choice for other min_lr and keep without fitting
+    again.
 
     Parameters
     ----------
@@ -772,17 +776,13 @@ def stage_filter(
         From :func:`stage_search`
     out
         Output file (default: the input's name with ``_filter``)
-    prune
-        "likelihood": every orientation above min_comp, kept by the likelihood ratio of a global orientation fit to
-        the row-summed data (intensity-aware); or "completeness": every orientation at or above min_comp
     min_comp
-        Completeness needed. Default: for prune="likelihood" the chance level (the grid's median completeness;
-        raising it drops decoys, and small grains, whose completeness is lower); for prune="completeness" halfway from
-        the chance level to the grid's maximum
+        Completeness needed to be fitted. Default: the chance level (the grid's median completeness; raising it drops
+        decoys, and small grains, whose completeness is lower)
     min_lr
         Likelihood ratio needed to keep an orientation (about 5 sigma at 25)
     keep
-        At most this many orientations, the most likely (or most complete) first
+        At most this many orientations, the most likely first
     censor
         Counts per histogram bin below which an empty bin agrees with the model (every pixel in it was below the
         segmentation cut). Default: measured, the least a spot can hold and go unrecorded
@@ -801,11 +801,9 @@ def stage_filter(
         The file written
     """
     from . import orientations
-    from .search import select_by_completeness
 
     log, lines = recorder(log)
-    options = {"prune": prune, "min_comp": min_comp, "min_lr": min_lr, "keep": keep, "censor": censor,
-               "filter_iter": filter_iter}  # fmt: skip
+    options = {"min_comp": min_comp, "min_lr": min_lr, "keep": keep, "censor": censor, "filter_iter": filter_iter}
     s_prov = read_provenance(search_file)
     so, sr = s_prov["options"], s_prov["results"]
     hist_file = upstream(search_file, "histogram")
@@ -813,28 +811,18 @@ def stage_filter(
     censor = _censor(d["H"], censor, log)
     with h5py.File(search_file, "r") as h:
         U_grid, comp = h["U_grid"][()], h["completeness"][()]
-    fitted = lr = None
-    if prune == "likelihood":  # everything above min_comp, judged by a global orientation fit to the row-summed data
-        t1 = time.perf_counter()
-        min_comp_used = sr["chance_completeness"] if min_comp is None else min_comp
-        fitted = np.flatnonzero(comp > min_comp_used)
-        sc = d["scan"]
-        data = d["H"].reshape(-1, sc["n_rows"]).sum(1)
-        bins_o = (B_E * R_E, B_O * R_O, sc["n_e"] // R_E, sc["n_o"] // R_O, sc["om0"])
-        _, lr = orientations.fit(data, U_grid[fitted], d["B"], d["rings"], d["geom"], bins_o, so["etacut"],
-                                 n_iter=filter_iter, log=log, censor=censor)  # fmt: skip
-        kept = select_by_likelihood(fitted, lr, min_lr, keep)
-        n_above = int(np.sum(lr > min_lr))
-        log(f"orientation fit of the {len(fitted)} above chance ({time.perf_counter() - t1:.0f} s): {n_above} with "
-            f"likelihood ratio > {min_lr:g}" + (f", the top {keep} kept" if n_above > keep else ", all kept"))  # fmt: skip
-    elif prune == "completeness":
-        min_comp_used = sr["completeness_halfway"] if min_comp is None else min_comp
-        kept = select_by_completeness(comp, min_comp_used, keep)
-        log(f"{int(np.sum(comp >= min_comp_used))} orientations at completeness >= {min_comp_used:.2f}; "
-            f"{len(kept)} kept")  # fmt: skip
-    else:
-        msg = f"prune must be 'likelihood' or 'completeness', not {prune!r}"
-        raise ValueError(msg)
+    t1 = time.perf_counter()
+    min_comp_used = sr["chance_completeness"] if min_comp is None else min_comp
+    fitted = np.flatnonzero(comp > min_comp_used)
+    sc = d["scan"]
+    data = d["H"].reshape(-1, sc["n_rows"]).sum(1)
+    bins_o = (B_E * R_E, B_O * R_O, sc["n_e"] // R_E, sc["n_o"] // R_O, sc["om0"])
+    _, lr = orientations.fit(data, U_grid[fitted], d["B"], d["rings"], d["geom"], bins_o, so["etacut"],
+                             n_iter=filter_iter, log=log, censor=censor)  # fmt: skip
+    kept = select_by_likelihood(fitted, lr, min_lr, keep)
+    n_above = int(np.sum(lr > min_lr))
+    log(f"orientation fit of the {len(fitted)} above chance ({time.perf_counter() - t1:.0f} s): {n_above} with "
+        f"likelihood ratio > {min_lr:g}" + (f", the top {keep} kept" if n_above > keep else ", all kept"))  # fmt: skip
     out = stage_path(search_file, "filter", out)
     check_out(out, chain(search_file))
     with h5py.File(out, "w") as h:
@@ -844,9 +832,8 @@ def stage_filter(
         h["kept"] = np.asarray(kept)
         h["U"] = np.asarray(U_grid[kept])
         h["completeness"] = np.asarray(comp[kept])
-        if lr is not None:
-            h["fitted"] = np.asarray(fitted)  # grid indices of every orientation fitted, and their likelihood ratios
-            h["likelihood_ratio"] = np.asarray(lr)
+        h["fitted"] = np.asarray(fitted)  # grid indices of every orientation fitted, and their likelihood ratios
+        h["likelihood_ratio"] = np.asarray(lr)
     write_results(out, {"orientations_kept": len(kept)})
     log(f"-> {out}")
     write_log(out, lines)
@@ -978,8 +965,8 @@ def stage_fit(
         data = d["H"].reshape(-1, sc["n_rows"]).sum(1)
         bins_o = (B_E * R_E, B_O * R_O, sc["n_e"] // R_E, sc["n_o"] // R_O, sc["om0"])
         U, comp, step, worst = local.refine(data, U, comp, step, worst, refine_to, s["B"], s["rings"], s["geom"],
-                                            bins_o, s["etacut"], fo.get("min_lr", 25.0), fo.get("keep", 100000),
-                                            censor, _filter_cap(f_prov), log)  # fmt: skip
+                                            bins_o, s["etacut"], fo["min_lr"], fo["keep"], censor,
+                                            _filter_cap(f_prov, filter_file), log)  # fmt: skip
     pos = np.asarray(s["pos"][s["sel"]], np.float32)
     radius = float(np.hypot(pos[:, 0], pos[:, 1]).max())
     rows = local.level_rows(radius, worst, s["YSTEP"], levels)
@@ -1042,7 +1029,7 @@ def _fit_setup(filter_file: str, y0: float | str | None, beam: float, mask: str 
     import anri.geom
     from anri.maths.utils import fwhm_to_sigma
 
-    from .data import coarsen_coverage, scan_beam
+    from .data import scan_beam
     from .drift import offsets
     from .mask import disc_mask, load_mask, support_mask
     from .mask import seen as seen_fraction
@@ -1074,7 +1061,7 @@ def _fit_setup(filter_file: str, y0: float | str | None, beam: float, mask: str 
         if y0 == "pairs":
             Y0 = pairs["y0"]
     YSTEP = sc["ystep"]
-    NR = d["grid"]["n"] if d["grid"] is not None else voxel_grid(sc, Y0)  # the histogram stage's grid
+    NR = d["grid"]["n"]  # the histogram stage's grid
     NV = NR * NR
     log(f"y0 {Y0:.6g}: voxels {NR} x {NR} of {YSTEP:g}")
     pos = np.asarray(anri.geom.scan.recon_positions(NR, YSTEP), np.float32)
@@ -1089,8 +1076,6 @@ def _fit_setup(filter_file: str, y0: float | str | None, beam: float, mask: str 
     dims = (B_E * R_E, B_O * R_O, sc["n_e"] // R_E, sc["n_o"] // R_O)
     if rings.get("coverage_point") is not None:  # measured or not where each prediction lands (idx-coverage)
         scan["coverage"] = jnp.asarray(rings["coverage_point"], jnp.float32)
-    elif rings.get("coverage") is not None:  # older files: each (ring, eta bin)'s measured share
-        scan["coverage"] = jnp.asarray(coarsen_coverage(rings["coverage"], dims[2]), jnp.float32)
     if beam > 0:  # the beam's profile across dty, over voxels of YSTEP; summed rows widen its flat top
         scan.update({"sig_beam": fwhm_to_sigma(beam), "width_beam": sc["width_beam"], "voxel": sc["voxel"]})
         dims = (*dims, beam_rows(scan))
@@ -1280,11 +1265,15 @@ def stage_populations(
     fr = read_provenance(fit_file)["resolved"]
     with h5py.File(fit_file, "r") as h:
         f, cands, U_kept, sel = h["f"][()], h["cand"][()], h["U"][()], h["mask"][()]
-        seen = h["seen"][()] if "seen" in h else np.full(len(sel), np.nan, np.float32)  # older fits: not recorded
+        if "seen" not in h:
+            refuse_old(fit_file, "fit", "no seen")
+        seen = h["seen"][()]
     NR, YSTEP = fr["voxels"], fr["voxel_size"]
     NV = NR * NR
     step, delta = sres["grid_step"], sres["grid_worst_case_deg"]
-    rad = populations.radius(fr.get("orientation_step", step))  # a fit from before the levels: the grid's
+    if "orientation_step" not in fr:
+        refuse_old(fit_file, "fit", "no levels")
+    rad = populations.radius(fr["orientation_step"])
     tot = f.sum(1)
     t1 = time.perf_counter()
     frac, U_pop, spread, n_pop = populations.group(f, cands, U_kept, d["ops"], rad, p=N_POP)

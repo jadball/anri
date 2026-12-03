@@ -17,7 +17,7 @@ import jax.numpy as jnp
 import numpy as np
 from jax.typing import ArrayLike
 
-from .data import coarsen_coverage, coverage_at, eta_omega_corners
+from .data import coverage_at, eta_omega_corners
 from .occupancy import (
     add_cells,
     censored_below,
@@ -54,16 +54,11 @@ def _system(
     return jnp.stack(idx, -1), jnp.stack(wt, -1)
 
 
-def _coverage(rings: dict, n_e: int) -> jax.Array | None:
-    """Return the rings' coverage where predictions land, else their bins' coverage in n_e eta bins, or None.
-
-    The first is :func:`anri.index.data.point_coverage`'s table; histogram files from before it carry only the second.
-    """
-    if rings.get("coverage_point") is not None:
-        return jnp.asarray(rings["coverage_point"], jnp.float32)
-    if rings.get("coverage") is None:
+def _coverage(rings: dict) -> jax.Array | None:
+    """Return the rings' coverage where predictions land (:func:`anri.index.data.point_coverage`'s table), or None."""
+    if rings.get("coverage_point") is None:
         return None
-    return jnp.asarray(coarsen_coverage(rings["coverage"], n_e), jnp.float32)
+    return jnp.asarray(rings["coverage_point"], jnp.float32)
 
 
 @partial(jax.jit, static_argnames=("bins", "n_cells"))
@@ -164,8 +159,8 @@ def fit(
     B
         [3, 3] B matrix
     rings
-        From :func:`anri.index.data.ring_table` ("hkls", "ring_j" and, optionally, "F2" and the measured share of
-        each (ring, eta bin), "coverage" from the histogram stage, averaged here into the histogram's eta bins)
+        From :func:`anri.index.data.ring_table` ("hkls", "ring_j" and, optionally, "F2" and the histogram stage's
+        "coverage_point", whether each prediction lands on measured pixels)
     geom
         Geometry dict, see :func:`anri.index.search.predict`
     bins
@@ -218,7 +213,7 @@ def fit(
     d = jnp.asarray(d, jnp.float32)
     F2 = np.repeat(rings.get("F2", np.ones(len(rings["hkls"]))), 2)
     args = (jnp.asarray(B, jnp.float32), jnp.asarray(rings["hkls"]), jnp.asarray(F2, jnp.float32),
-            jnp.asarray(rings["ring_j"]), geom, etacut, _coverage(rings, bins[2]))  # fmt: skip
+            jnp.asarray(rings["ring_j"]), geom, etacut, _coverage(rings))  # fmt: skip
     norm = jnp.maximum(_backward(jnp.ones_like(d), Up, *args, bins), 1e-30)
 
     def step(g: jax.Array) -> tuple:  # one MLEM update; the deviance it started from, and its decrease (one transfer)

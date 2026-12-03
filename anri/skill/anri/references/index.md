@@ -54,9 +54,9 @@ that land on lit bins.
 The search's log reports the grid step chosen, its worst case from the truth, and the chance completeness. Writes
 `U_grid` and `completeness`; `results` holds `chance_completeness` and `completeness_halfway`.
 
-## 3. filter: `--prune`, `--min-comp`, `--min-lr`, `--keep`, `--censor`, `--filter-iter`
+## 3. filter: `--min-comp`, `--min-lr`, `--keep`, `--censor`, `--filter-iter`
 
-Chooses the orientations for the fit. `--prune likelihood` fits one occupancy per orientation above `--min-comp` to
+Chooses the orientations for the fit. It fits one occupancy per orientation above `--min-comp` to
 the row-summed data and keeps those whose likelihood ratio is above `--min-lr` (25 is about 5σ).
 
 | Choice | Look at | Function |

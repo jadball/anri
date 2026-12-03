@@ -23,7 +23,7 @@ from anri.diffract.scatter import k_out_to_tth_eta
 from anri.fwd.peak import hkl_to_k_omega
 from anri.geom.gonio import wrap_omega
 
-from .data import B_E, B_O, coarsen_coverage, coverage_at, eta_bin, lit_table, omega_bin
+from .data import B_E, B_O, coverage_at, eta_bin, lit_table, omega_bin
 
 GRID_STEPS = (3.0, 2.5, 2.0, 1.5, 1.0)  # tried by choose_grid, coarsest first
 
@@ -177,7 +177,7 @@ def completeness_of(
         [3, 3] B matrix
     rings
         From :func:`anri.index.data.ring_table`, plus "hw" [Nr] measured half-widths (degrees) and, optionally,
-        "coverage" (the histogram stage's measured share of each (ring, eta bin))
+        "coverage_point" (the histogram stage's: whether each prediction lands on measured pixels)
     geom
         Geometry dict
     lit
@@ -194,11 +194,8 @@ def completeness_of(
     b_e, b_o, n_e, n_o = lit["bins"]
     hkls, ring_j = jnp.asarray(rings["hkls"]), jnp.asarray(rings["ring_j"])
     tth, hw = jnp.asarray(rings["tth"], jnp.float32), jnp.asarray(rings["hw"], jnp.float32)
-    if rings.get("coverage_point") is not None:  # where each prediction lands; else its bin's share (older files)
-        cov = jnp.asarray(rings["coverage_point"], jnp.float32)
-    else:
-        cov = rings.get("coverage")
-        cov = None if cov is None else jnp.asarray(coarsen_coverage(cov, n_e), jnp.float32)
+    cov = rings.get("coverage_point")  # where each prediction lands
+    cov = None if cov is None else jnp.asarray(cov, jnp.float32)
     U = np.asarray(U, np.float32)
     out = []
     for s0 in range(0, len(U), chunk):

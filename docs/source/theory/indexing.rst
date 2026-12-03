@@ -199,8 +199,7 @@ the beam, by tracing each point to the detector and, with a distortion, to the p
 (``tests/theory/test_indexing.py::test_point_coverage_code``). Every bin is then predicted with the light that lands
 on its measured pixels, up to the prediction's own width. Unmeasured cells need nothing more: they contribute nothing
 to the likelihood, as :doc:`recording` requires of cells with no data. They are not censored, which would say "below
-the cut". Histogram files from before carry only the bins' average, which the later stages use as before, now taken
-once at each prediction's own :math:`\eta`.
+the cut".
 
 **Code:** :func:`anri.index.data.point_coverage`, :func:`anri.index.data.coverage_at`.
 

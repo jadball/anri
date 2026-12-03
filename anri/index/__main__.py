@@ -121,12 +121,9 @@ def _censor_option(p: argparse.ArgumentParser) -> None:
 
 
 def _filter_options(p: argparse.ArgumentParser) -> None:
-    p.add_argument("--prune", choices=("likelihood", "completeness"), default="likelihood",
-                   help="keep orientations by the likelihood ratio of a global orientation fit (default; intensity-aware), "
-                   "or by completeness alone")  # fmt: skip
-    p.add_argument("--min-comp", type=float, help="completeness needed: with --prune completeness, default halfway "
-                   "between the grid's median (the chance level) and its maximum; with --prune likelihood, default the "
-                   "chance level (raising it drops decoys, and small grains, which have lower completeness)")  # fmt: skip
+    p.add_argument("--min-comp", type=float, help="completeness needed to enter the global orientation fit, which keeps "
+                   "orientations by their likelihood ratio (default the chance level; raising it drops decoys, and small "
+                   "grains, which have lower completeness)")  # fmt: skip
     p.add_argument("--min-lr", type=float, default=25.0, help="likelihood ratio needed to keep an orientation (default 25, "
                    "about 5 sigma)")  # fmt: skip
     p.add_argument("--filter-iter", type=int, default=300, help="at most this many SQUAREM iterations in the global "
@@ -331,7 +328,7 @@ def main() -> None:
         source = ix.stages.stage_search(source, out, grid=args.grid, max_chance=args.max_chance, lit=args.lit,
                                  etacut=args.etacut, command=command, log=log)  # fmt: skip
     if cmd in ("filter", "run"):
-        source = ix.stages.stage_filter(source, out, prune=args.prune, min_comp=args.min_comp, min_lr=args.min_lr,
+        source = ix.stages.stage_filter(source, out, min_comp=args.min_comp, min_lr=args.min_lr,
                                  keep=args.keep, censor=args.censor, filter_iter=args.filter_iter, command=command,
                                  log=log)  # fmt: skip
     if cmd in ("fit", "run"):

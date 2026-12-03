@@ -223,8 +223,10 @@ class TestChain(unittest.TestCase):
                 with h5py.File(path, "w") as h:
                     if stage == "histogram":
                         write_provenance(h, stage, source, first, {"parfile": parfile})
+                    elif stage == "filter":  # a filter records its fit's cap; a fit, its levels
+                        write_provenance(h, stage, source, {}, {"iterations": "until converged"})
                     else:
-                        write_provenance(h, stage, source, {}, {})
+                        write_provenance(h, stage, source, {"levels": 0} if stage == "fit" else {}, {})
                 source = path
             calib_file = os.path.join(tmp, "si_x_calib.h5")
             with h5py.File(calib_file, "w") as h:

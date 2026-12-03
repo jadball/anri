@@ -401,8 +401,8 @@ def back_projection(d: dict, y0: float, nr: int | None = None, ddty: ArrayLike |
     y0
         dty where the rotation axis is in the beam
     nr
-        Voxels per side (default: the grid the fit uses, the histogram stage's ``d["grid"]``, or for files from before
-        that record :func:`anri.index.mask.voxel_grid` for this y0); fix it to compare y0 values on one grid
+        Voxels per side (default: the grid the fit uses, the histogram stage's ``d["grid"]``); fix it to compare y0
+        values on one grid
     ddty
         [n_rows, n_o] each row's offset per omega bin of the fit's histogram (1 deg), in place of the scan's: e.g. a
         drift (:func:`anri.index.drift.offsets`, added to the scan's own); each projection is resampled onto the
@@ -413,7 +413,7 @@ def back_projection(d: dict, y0: float, nr: int | None = None, ddty: ArrayLike |
     np.ndarray
         [nr, nr] image in reconstruction order
     """
-    from .mask import reconstruct, shift_rows, voxel_grid
+    from .mask import reconstruct, shift_rows
 
     sc = d["scan"]
     scan = {**sc, "y0": y0}
@@ -421,14 +421,13 @@ def back_projection(d: dict, y0: float, nr: int | None = None, ddty: ArrayLike |
     if dd is not None:
         scan["ddty"] = dd
     if nr is None:  # as the fit stage: the histogram stage's grid (with --grid-pad)
-        nr = d["grid"]["n"] if d.get("grid") is not None else voxel_grid(sc, y0)
-    if d.get("H_sino") is not None:  # the frames' omega step: the fit's per-bin exposure does not apply
-        sino = np.asarray(d["H_sino"])
-        b_s = float(d["sino_omega_step"])
-        plain = {k: v for k, v in scan.items() if k not in ("exposure", "ddty")}
-        if dd is not None:  # the offsets of each frame's 1 deg bin
-            o = np.clip(((np.arange(sino.shape[0]) + 0.5) * b_s // (B_O * R_O)).astype(int), 0, sc["n_o"] // R_O - 1)
-            log_sino = shift_rows(np.log1p(sino), dd[:, o], sc["ystep"])  # reconstruct takes log1p
-            sino = np.expm1(np.maximum(log_sino, 0.0))
-        return reconstruct(sino.ravel(), 1, 1, sino.shape[0], plain, b_s, nr)
-    return reconstruct(d["H"], d["n_rings"], sc["n_e"] // R_E, sc["n_o"] // R_O, scan, B_O * R_O, nr)
+        nr = d["grid"]["n"]
+    # the frames' omega step: the fit's per-bin exposure does not apply
+    sino = np.asarray(d["H_sino"])
+    b_s = float(d["sino_omega_step"])
+    plain = {k: v for k, v in scan.items() if k not in ("exposure", "ddty")}
+    if dd is not None:  # the offsets of each frame's 1 deg bin
+        o = np.clip(((np.arange(sino.shape[0]) + 0.5) * b_s // (B_O * R_O)).astype(int), 0, sc["n_o"] // R_O - 1)
+        log_sino = shift_rows(np.log1p(sino), dd[:, o], sc["ystep"])  # reconstruct takes log1p
+        sino = np.expm1(np.maximum(log_sino, 0.0))
+    return reconstruct(sino.ravel(), 1, 1, sino.shape[0], plain, b_s, nr)

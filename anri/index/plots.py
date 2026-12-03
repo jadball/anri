@@ -224,7 +224,7 @@ def plot_drift(fig: Figure, pairs: dict) -> Callable:
 
     dty, m = pairs["dty"], pairs["measured"]
     ax = fig.subplots(1, 2, sharex=True)
-    s_row, c_row = pairs.get("s_row", pairs["s"]), pairs.get("c_row", pairs["c"])
+    s_row, c_row = pairs["s_row"], pairs["c_row"]
     for v, v_sm, name, col in (
         (s_row, pairs["s"], "s (sin ω)", "tab:blue"),
         (c_row, pairs["c"], "c (cos ω)", "tab:orange"),
@@ -445,8 +445,8 @@ def plot_grid_deviances(fig: Figure, deviances: dict, min_lr: float) -> None:
         a.invert_xaxis()
 
 
-def plot_completeness(fig: Figure, comp: np.ndarray, chance: float, halfway: float, keep: int) -> Callable:
-    """Draw the completeness of every grid orientation, and ``update(prune, min_comp)``'s cut (as the filter makes it).
+def plot_completeness(fig: Figure, comp: np.ndarray, chance: float) -> Callable:
+    """Draw the completeness of every grid orientation, and ``update(min_comp)``'s cut (as the filter makes it).
 
     Parameters
     ----------
@@ -454,17 +454,12 @@ def plot_completeness(fig: Figure, comp: np.ndarray, chance: float, halfway: flo
         A matplotlib figure
     comp
         A search stage file's completeness
-    chance, halfway
-        Its results: the default min_comp of prune="likelihood" and of prune="completeness"
-    keep
-        The filter's keep
+    chance
+        Its chance level: the filter's default min_comp
     """
-    from .search import select_by_completeness
-
     ax = fig.subplots(1, 2, sharex=True)
     ax[0].hist(comp, bins=100, log=True, color="tab:blue")
     ax[0].axvline(chance, color="k", ls=":", label="chance")
-    ax[0].axvline(halfway, color="0.5", ls="--", label="halfway")
     lines = [a.axvline(0.0, color="tab:red", label="min_comp") for a in ax]
     ax[0].set(xlabel="completeness", ylabel="orientations")
     ax[0].legend()
@@ -473,14 +468,11 @@ def plot_completeness(fig: Figure, comp: np.ndarray, chance: float, halfway: flo
     ax[1].semilogy(cs, np.maximum(comp.size - np.searchsorted(srt, cs), 0.5), color="tab:blue")
     ax[1].set(xlabel="min_comp", ylabel="orientations above")
 
-    def update(prune: str, min_comp: float) -> str:
+    def update(min_comp: float) -> str:
         for ln in lines:
             ln.set_xdata([min_comp, min_comp])
         fig.canvas.draw_idle()
-        if prune == "likelihood":
-            return f"{int(np.sum(comp > min_comp))} orientations above {min_comp:.2f} go to the orientation fit"
-        n = int(np.sum(comp >= min_comp))
-        return f"{n} orientations at or above {min_comp:.2f}; {len(select_by_completeness(comp, min_comp, keep))} kept"
+        return f"{int(np.sum(comp > min_comp))} orientations above {min_comp:.2f} go to the orientation fit"
 
     return update
 
