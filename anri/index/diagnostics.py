@@ -12,7 +12,7 @@ import jax.numpy as jnp
 import numpy as np
 from jax.typing import ArrayLike
 
-from .data import B_E, B_O, R_E, R_O, pixel_cake, ring_table, ring_widths, sample_groups
+from .data import pixel_cake, reachable_eta, ring_table, ring_widths, sample_groups, scan_bins
 from .search import GRID_STEPS, grid_chance, prune
 
 
@@ -110,13 +110,15 @@ def ring_windows(cake: dict, rings: int | list[int], tth_tol: float | None = Non
 
 def _h4(H: np.ndarray, n_rings: int, scan: dict) -> np.ndarray:
     """Return the fit histogram as [ring, eta, omega, row] on the host."""
-    return np.asarray(H).reshape(n_rings, scan["n_e"] // R_E, scan["n_o"] // R_O, scan["n_rows"])
+    _, _, n_e, n_o = scan_bins(scan)
+    return np.asarray(H).reshape(n_rings, n_e, n_o, scan["n_rows"])
 
 
 def _centres(scan: dict) -> tuple[np.ndarray, np.ndarray]:
     """Return the dty row centres and the omega bin centres of the fit histogram."""
     dty_c = scan["dty0"] + np.arange(scan["n_rows"]) * scan["ystep"]
-    om_c = scan["om0"] + (np.arange(scan["n_o"] // R_O) + 0.5) * B_O * R_O
+    _, b_o, _, n_o = scan_bins(scan)
+    om_c = scan["om0"] + (np.arange(n_o) + 0.5) * b_o
     return dty_c, om_c
 
 
@@ -215,7 +217,7 @@ def eta_profile(H_lit: np.ndarray, n_rings: int, scan: dict) -> dict:
         "eta" [n_e] bin centres, "profile" [n_e]
     """
     Hs = np.asarray(H_lit).reshape(n_rings, scan["n_e"], scan["n_o"])
-    return {"eta": -180.0 + (np.arange(scan["n_e"]) + 0.5) * B_E, "profile": Hs.sum((0, 2))}
+    return {"eta": -180.0 + (np.arange(scan["n_e"]) + 0.5) * scan["b_e"], "profile": Hs.sum((0, 2))}
 
 
 def grid_chances(d: dict, lit: dict, steps: tuple = GRID_STEPS, max_orientations: float = 4e6, seed: int = 0,
@@ -258,7 +260,9 @@ def grid_deviances(d: dict, lit: dict, steps: tuple, etacut: float, min_lr: floa
 
     The deviance falls as the grid gets finer while the grid limits the fit, and flattens where the data no longer
     tell finer grids apart. About one orientation fit (:func:`anri.index.orientations.fit`) per step. censor: as
-    :func:`anri.index.stages.stage_filter` (None: measured, :func:`anri.index.occupancy.censor_level`).
+    :func:`anri.index.stages.stage_filter` (None: measured, :func:`anri.index.occupancy.censor_level`). ``d`` holds the
+    data as recorded (:func:`anri.index.stages.load_histogram` without etacut); as in the filter, only the eta bins in
+    reach of this ``etacut`` are fitted (:eq:`idx-reachable`).
 
     Returns
     -------
@@ -273,8 +277,10 @@ def grid_deviances(d: dict, lit: dict, steps: tuple, etacut: float, min_lr: floa
     if censor is None:
         censor = censor_level(d["H"])[0]
     sc = d["scan"]
-    data = d["H"].reshape(-1, sc["n_rows"]).sum(1)
-    bins = (B_E * R_E, B_O * R_O, sc["n_e"] // R_E, sc["n_o"] // R_O, sc["om0"])
+    bins = (*scan_bins(sc), sc["om0"])
+    reach = jnp.asarray(reachable_eta(bins[0], bins[2], etacut))[None, :, None]
+    data = d["H"].reshape(-1, sc["n_rows"]).sum(1).reshape(d["n_rings"], bins[2], bins[3])
+    data = jnp.where(reach, data, 0.0).reshape(-1)
     out = {}
     for s in steps:
         U, delta = anri.crystal.orientation.orientation_grid(s, d["ops"])
@@ -376,8 +382,8 @@ def candidate_shares(f: np.ndarray, voxels: np.ndarray, max_voxels: int = 200000
 
 def ring_ratios(H: np.ndarray, model: np.ndarray, n_rings: int, scan: dict, etacut: float) -> np.ndarray:
     """Return the fitted / measured intensity of each ring, over the eta bins the fit models."""
-    n_e = scan["n_e"] // R_E
-    eta_c = -180.0 + (np.arange(n_e) + 0.5) * B_E * R_E
+    b_e, _, n_e, _ = scan_bins(scan)
+    eta_c = -180.0 + (np.arange(n_e) + 0.5) * b_e
     use = np.abs(np.sin(np.radians(eta_c))) > etacut
     return _h4(model, n_rings, scan)[:, use].sum((1, 2, 3)) / np.maximum(_h4(H, n_rings, scan)[:, use].sum((1, 2, 3)),
                                                                          1e-30)  # fmt: skip
@@ -397,8 +403,8 @@ def back_projection(d: dict, y0: float, nr: int | None = None, ddty: ArrayLike |
     y0
         dty where the rotation axis is in the beam
     nr
-        Voxels per side (default: the grid the fit uses, the histogram stage's ``d["grid"]``, or for files from before
-        that record :func:`anri.index.mask.voxel_grid` for this y0); fix it to compare y0 values on one grid
+        Voxels per side (default: the grid the fit uses, the histogram stage's ``d["grid"]``); fix it to compare y0
+        values on one grid
     ddty
         [n_rows, n_o] each row's offset per omega bin of the fit's histogram (1 deg), in place of the scan's: e.g. a
         drift (:func:`anri.index.drift.offsets`, added to the scan's own); each projection is resampled onto the
@@ -409,7 +415,7 @@ def back_projection(d: dict, y0: float, nr: int | None = None, ddty: ArrayLike |
     np.ndarray
         [nr, nr] image in reconstruction order
     """
-    from .mask import reconstruct, shift_rows, voxel_grid
+    from .mask import reconstruct, shift_rows
 
     sc = d["scan"]
     scan = {**sc, "y0": y0}
@@ -417,14 +423,14 @@ def back_projection(d: dict, y0: float, nr: int | None = None, ddty: ArrayLike |
     if dd is not None:
         scan["ddty"] = dd
     if nr is None:  # as the fit stage: the histogram stage's grid (with --grid-pad)
-        nr = d["grid"]["n"] if d.get("grid") is not None else voxel_grid(sc, y0)
-    if d.get("H_sino") is not None:  # the frames' omega step: the fit's per-bin exposure does not apply
-        sino = np.asarray(d["H_sino"])
-        b_s = float(d["sino_omega_step"])
-        plain = {k: v for k, v in scan.items() if k not in ("exposure", "ddty")}
-        if dd is not None:  # the offsets of each frame's 1 deg bin
-            o = np.clip(((np.arange(sino.shape[0]) + 0.5) * b_s // (B_O * R_O)).astype(int), 0, sc["n_o"] // R_O - 1)
-            log_sino = shift_rows(np.log1p(sino), dd[:, o], sc["ystep"])  # reconstruct takes log1p
-            sino = np.expm1(np.maximum(log_sino, 0.0))
-        return reconstruct(sino.ravel(), 1, 1, sino.shape[0], plain, b_s, nr)
-    return reconstruct(d["H"], d["n_rings"], sc["n_e"] // R_E, sc["n_o"] // R_O, scan, B_O * R_O, nr)
+        nr = d["grid"]["n"]
+    # the frames' omega step: the fit's per-bin exposure does not apply
+    sino = np.asarray(d["H_sino"])
+    b_s = float(d["sino_omega_step"])
+    plain = {k: v for k, v in scan.items() if k not in ("exposure", "ddty")}
+    if dd is not None:  # the offsets of each frame's 1 deg bin
+        _, b_o, _, n_o = scan_bins(sc)
+        o = np.clip(((np.arange(sino.shape[0]) + 0.5) * b_s // b_o).astype(int), 0, n_o - 1)
+        log_sino = shift_rows(np.log1p(sino), dd[:, o], sc["ystep"])  # reconstruct takes log1p
+        sino = np.expm1(np.maximum(log_sino, 0.0))
+    return reconstruct(sino.ravel(), 1, 1, sino.shape[0], plain, b_s, nr)

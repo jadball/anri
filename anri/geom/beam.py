@@ -4,6 +4,8 @@ Its profile across it, horizontally and vertically, is a flat top of some width 
 Gaussian with zero width), and integrates to 1.
 """
 
+from functools import partial
+
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -135,6 +137,88 @@ def chord_weight(
     s1 = _smoothed(1, jnp.stack([u + t, u - t]), width, sigma)
     box_mean = height * jnp.sum(0.5 * weights * (s1[0] - s1[1]), axis=0)
     return jnp.where(near, box_mean, trapezoid)
+
+
+@partial(jax.jit, static_argnames="shape")
+def chord_table(u_max: float, shape: tuple[int, int], voxel_size: float, sigma: float, width: float) -> jax.Array:
+    """:func:`chord_weight` on a grid for :func:`chord_lookup`: u from -u_max to 0, omega from 0 to 45 degrees.
+
+    Parameters
+    ----------
+    u_max
+        Largest offset across the beam to be read
+    shape
+        (n_u, n_omega) points, each at least 2
+    voxel_size, sigma, width
+        See :func:`chord_weight`
+
+    Returns
+    -------
+    jax.Array
+        [n_u, n_omega] the weights, float32
+    """
+    u = jnp.linspace(-u_max, 0.0, shape[0], dtype=jnp.float32)
+    om = jnp.linspace(0.0, 45.0, shape[1], dtype=jnp.float32)
+    return chord_weight(u[:, None], om[None, :], voxel_size, sigma, width)
+
+
+def chord_lookup(table: jax.Array, u_max: ArrayLike, u: ArrayLike, omega: ArrayLike) -> jax.Array:
+    """:func:`chord_weight` read bilinearly from :func:`chord_table` (:eq:`idx-chord-table`).
+
+    The weight is even in u (:eq:`int-even`) and depends on omega through |cos omega| and |sin omega|: period 90
+    degrees, symmetric about 45. So u is read at -|u| (clipped to -u_max) and omega folded into [0, 45].
+
+    Parameters
+    ----------
+    table
+        [n_u, n_omega] from :func:`chord_table`
+    u_max
+        Its u range
+    u, omega
+        Offset across the beam and the voxel's angle to it (degrees), broadcast together
+
+    Returns
+    -------
+    jax.Array
+        The interpolated weight
+    """
+    n_u, n_o = table.shape
+    x = (jnp.clip(-jnp.abs(u) / u_max, -1.0, 0.0) + 1.0) * (n_u - 1)
+    t = jnp.mod(omega, 90.0)
+    y = jnp.minimum(t, 90.0 - t) * ((n_o - 1) / 45.0)
+    i = jnp.clip(jnp.floor(x).astype(jnp.int32), 0, n_u - 2)
+    j = jnp.clip(jnp.floor(y).astype(jnp.int32), 0, n_o - 2)
+    fx, fy = x - i, y - j
+    top = (1 - fy) * table[i, j] + fy * table[i, j + 1]
+    bottom = (1 - fy) * table[i + 1, j] + fy * table[i + 1, j + 1]
+    return (1 - fx) * top + fx * bottom
+
+
+def chord_table_error(
+    u_max: float, shape: tuple[int, int], voxel_size: float, sigma: float, width: float
+) -> tuple[float, float]:
+    """Bound on |chord_lookup - chord_weight| (:eq:`idx-chord-table`, without its Delta y / v^2), from each direction.
+
+    Parameters
+    ----------
+    u_max, shape, voxel_size, sigma, width
+        See :func:`chord_table`
+
+    Returns
+    -------
+    (float, float)
+        The bound's terms in u and in omega
+    """
+    phi0, phi1 = 1.0 / np.sqrt(2.0 * np.pi), np.exp(-0.5) / np.sqrt(2.0 * np.pi)
+    p1 = 2.0 * phi0 / sigma
+    p2 = 4.0 * phi1 / sigma**2
+    if width > 0:
+        p1 = min(p1, 2.0 / width)
+        p2 = min(p2, 4.0 * phi0 / (sigma * width))
+    h_u = u_max / (shape[0] - 1)
+    h_o = np.radians(45.0) / (shape[1] - 1)
+    v = voxel_size
+    return h_u**2 / 8 * np.sqrt(2.0) * v * p2, h_o**2 / 8 * (v**3 / np.sqrt(2.0) * p2 + v**2 * p1)
 
 
 def beam_weight(pos_lab: jax.Array, omega: ArrayLike, geom: dict) -> jax.Array:

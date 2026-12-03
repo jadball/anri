@@ -75,9 +75,18 @@ and one more MLEM update from :math:`f'`.
 :math:`f' = f_2`); :math:`f'` is kept above :math:`10^{-3} f_2`, since MLEM multiplies and an occupancy at zero could
 never come back; and if :math:`f'` fits worse than :math:`f_1`, :math:`f_2` is kept instead of the update from
 :math:`f'`. Either way the next iterate's deviance is at most :math:`D(f_1) \le D(f)`, since an MLEM update never raises
-it. After a refused step, :math:`-a` is capped at a quarter of the refused step, the cap growing fourfold after a step
-taken at it: uncapped, near convergence :math:`-a` grew to 50-60 and every step was refused. One iteration costs three
-MLEM updates and goes about as far as ten or more.
+it. Uncapped, near convergence :math:`-a` grew to 50-60 and every step was refused, so after a step of length
+:math:`L` is refused, :math:`-a` is capped at :math:`c = L/4` and :math:`u = L` is remembered. A step taken at the cap
+raises it to :math:`\min(4c, \sqrt{c\,u})` and doubles :math:`u`, so an old refusal fades. Where the longest step the
+deviance accepts stays between :math:`L/4` and :math:`L`, the caps run :math:`L/4, L/2, L`: at most one refusal in three
+iterations. The rule before, the cap raised straight to :math:`4c`, went back to the length just refused, every second
+iteration. A refused iteration keeps its two plain updates, so a refusal costs one update of three, not the iteration.
+One iteration costs three MLEM updates and goes about as far as ten or more.
+
+**Measured:** on 32 voxels with 4 candidates each (Poisson counts, ``test_squarem``'s problem, 60 iterations), the
+rule before refused 16 steps, this rule 4. The deviance's excess over the best reached was 0.73 after 20 iterations
+against 2.01 before, and an excess of 0.06 took about 40 iterations against 50. Halving on a refusal and doubling at
+the cap refused 11; a memory fading by 1.25 instead of 2 refused 1, about as fast.
 
 **Proof** of what Anri adds: ``tests/theory/test_likelihood.py::test_squarem_unit_step_is_two_updates``,
 ``tests/theory/test_likelihood.py::test_squarem_code``.
@@ -195,11 +204,11 @@ The ratio and the deviance are exact for that observation; the level itself is t
 The global orientation fit and the likelihood ratio
 ---------------------------------------------------
 
-Before any voxel is fitted, the dty rows are summed and every orientation above chance completeness
-(:doc:`search`) gets one global occupancy :math:`g_q`, by the same MLEM with SQUAREM (300 iterations by default, below). Like the voxel fit it
-is intensity-aware and explains overlapping spots jointly. An orientation's occupancy grows with its grain's volume,
-so orientations are kept not by how much there is of them but by how much the fit needs them: the increase in
-deviance if that orientation alone were removed, the others fixed,
+Before any voxel is fitted, the dty rows are summed and every orientation above chance completeness (:doc:`search`)
+gets one global occupancy :math:`g_q`, by the same MLEM with SQUAREM (until converged, at most 1000 iterations by
+default: below). Like the voxel fit it is intensity-aware and explains overlapping spots jointly. An orientation's
+occupancy grows with its grain's volume, so orientations are kept not by how much there is of them but by how much the
+fit needs them: the increase in deviance if that orientation alone were removed, the others fixed,
 
 .. math::
     :label: lik-lr
@@ -237,7 +246,7 @@ changed from run to run.
 The voxel fit
 -------------
 
-The voxel fit has too many unknowns (voxels × kept orientations) to hold. Each voxel keeps :math:`K` candidates (64 by
+The voxel fit has too many unknowns (voxels × kept orientations) to hold. Each voxel keeps :math:`K` candidates (128 by
 default): those with the largest first MLEM update from unit occupancy,
 
 .. math::
@@ -298,11 +307,11 @@ for the censored deviance; :math:`\delta` is the directional derivative), ``test
 
 Each SQUAREM iteration makes two plain updates, :math:`f \to f_1 \to f_2`, so each gives :math:`\rho^2 =
 \delta_1/\delta_0` and the remaining deviance :math:`\hat{G} = \delta_1 / (2(1 - \rho))` at :math:`f_1`, which the
-iteration's result improves on. The fit stops once :math:`\hat{G} \le` ``tol`` and the deviance itself fell by at most
-``tol`` (or eight float32 ulps of it, where that is larger) over the iteration, on two iterations running, by
-default 1: a log-likelihood
-ratio of 1/2 to the optimum, which no test can tell from it (:eq:`lik-lr`'s threshold is 25). The cost is one more
-reduction per update, brought to the host with the deviance in one transfer.
+iteration's result improves on. The fit stops once :math:`\hat{G} \le r D` and the deviance itself fell by at most
+:math:`r D` (or eight float32 ulps of :math:`D`, where that is larger) over the iteration, on two iterations running,
+with :math:`D` the deviance after the iteration and :math:`r` the relative tolerance ``rtol``, by default
+:math:`10^{-6}` (below: what a tolerance means, and why relative). The cost is one more reduction per update, brought
+to the host with the deviance in one transfer.
 
 **Anri's choice:** :math:`\hat{G}` is an estimate, not a bound. With several modes the measured :math:`\rho^2` is
 the modes' mean weighted by their :math:`\delta`, below the slowest's, so the slowest mode's remainder is
@@ -332,7 +341,7 @@ column, to first order in :math:`f_j`,
     \hat{G} = \frac{1 + \sqrt{1 - \epsilon_j}}{2}\,(D - D^*).
 
 So :math:`\hat{G}` reads a boundary mode to within a factor between 1/2 and 1, exactly as :math:`\epsilon_j \to 0`,
-but it falls only by :math:`1 - \epsilon_j` per update: about :math:`\ln(\hat{G} / \texttt{tol}) / \epsilon_j`
+but it falls only by :math:`1 - \epsilon_j` per update: about :math:`\ln(\hat{G} / r D) / \epsilon_j`
 updates to converge. An orientation nearly as good as those it borrows its light from (:math:`\epsilon_j \ll 1`)
 keeps the fit going long after everything else has converged. Wherever the optimum is sparse (the global fit's
 hundreds of thousands of orientations, a voxel's candidates) such columns are to be expected.
@@ -353,18 +362,96 @@ column approaching its optimum from above also falls at a steady rate, :math:`1 
 per update, so where :math:`\rho \to 1` the two look the same. A rule that zeroed such columns, tried on a small
 phantom, zeroed columns holding real occupancy; it is not used.
 
-**Anri's choice:** every MLEM has an iteration cap by default: 300 SQUAREM iterations for the global orientation fit
-and the refinement's rounds (the filter's ``--filter-iter``), 10 for each level of the voxel fit and each refit after
-pricing (the fit's ``--iter``). ``n_iter`` None runs until converged, which a boundary tail can make thousands of
-iterations: on AP1_1 the global fit's choice of orientations changed by 4 % from 20 to 300 iterations and 0.4 % from
-100 to 300, while :math:`\hat{G}` reached about 150 by 300; each level of the voxel fit costs about as much per
-iteration as the global fit does in total.
+**What a tolerance means.** An absolute tolerance on :math:`\hat{G}` (``tol``, the rule before ``rtol``) is in the
+deviance's units, and those are the data's. Scale every datum
+and occupancy by :math:`\alpha > 0` (another monitor normalisation, another gain), :math:`A` fixed:
 
-**Filter:** a fit that reaches its iteration cap before :math:`\hat{G} \le` ``tol`` has stopped early. Early
-stopping keeps the well-determined part of the occupancies and leaves the rest near its start: an implicit spectral
-filter, as in emission tomography, where noise grows with iterations. Each fit logs whether it converged, in how
-many iterations and :math:`\hat{G}`; the log is in the stage's provenance. A cap is a guard on cost, not a choice
-of regularisation: raise it, never lower it, until every level converges.
+.. math::
+    :label: lik-scale
+
+    D_b(\alpha d_b;\, \alpha\mu_b) = \alpha\, D_b(d_b;\, \mu_b) \ \ \text{(recorded, and empty with } c = 0\text{)},
+    \qquad
+    f' \to \alpha f', \quad \delta \to \alpha\,\delta, \quad \rho \to \rho, \quad \hat{G} \to \alpha\,\hat{G}.
+
+MLEM's update is homogeneous of degree 1 in :math:`(d, f)` together, so every iterate, SQUAREM's point (a combination
+of updates with coefficients of degree 0) and :math:`\delta` scale with :math:`\alpha`. A fixed ``tol`` is therefore
+a different stopping point on every dataset, while :math:`\hat{G}/D` and :math:`F/D` (:math:`F` the deviance's fall
+over an iteration) do not depend on :math:`\alpha`. Censored and saturated bins break the scaling: their levels are
+counts, and :math:`-2\log P(n \le c)` is not homogeneous (:math:`c = 1, \mu = 1` against :math:`c = 2, \mu = 2`
+differ from a factor 2 by :math:`2\log\tfrac45`). A tolerance relative to :math:`D` is independent of the data's units
+only as far as their terms are a small part of :math:`D`; in general it depends on :math:`\alpha` through them.
+
+If the bins hold :math:`\kappa` times Poisson counts (:math:`\kappa` the unknown gain and normalisation), :math:`D =
+\kappa D_{\text{counts}}`, and for a model right up to the noise :math:`D^*_{\text{counts}}` is about the number
+:math:`N` of bins that carry information (each adds about 1 where it holds many counts, less where it holds few), so
+:math:`\hat\kappa = D^*/N` (the quasi-Poisson dispersion). Then
+:math:`\hat{G} \le r\,D` reads :math:`\hat{G}_{\text{counts}} \lesssim rN`: :math:`r` is the deviance still to fall
+per bin, in units of the data's own dispersion. Systematic misfit (background, a missing phase) inflates
+:math:`\hat\kappa`, and so loosens the rule where the model's own error is larger than what is left to fit. Data that
+are exactly the model (a noise-free phantom) have :math:`D^* = 0`: as :math:`D \to 0`, :math:`\hat{G}/D` stays of
+order 1 (all of :math:`D` is still to fall), so a relative rule is never met and such a fit runs to its cap. Test the
+rule on counts.
+
+**Proof:** ``tests/theory/test_likelihood.py::test_deviance_scales`` (the recorded and plain empty terms, the update,
+:math:`\delta` and :math:`\hat{G}` symbolically; the censored counterexample exactly).
+
+:math:`\hat{G}` is a ratio near :math:`0/0` where the modes are slow. With :math:`s = \sqrt{\delta_1/\delta_0}`,
+
+.. math::
+    :label: lik-ghat-cond
+
+    \frac{\partial \ln\hat{G}}{\partial\ln\delta_1} = 1 + \frac{s}{2(1 - s)}, \qquad
+    \frac{\partial \ln\hat{G}}{\partial\ln\delta_0} = -\frac{s}{2(1 - s)}, \qquad
+    \left|\frac{\Delta\hat{G}}{\hat{G}}\right| \le \frac{\varepsilon_\delta}{1 - s},
+
+to first order, with :math:`\varepsilon_\delta` the relative error of each :math:`\delta`. :math:`\delta` is a sum of
+non-negative terms, so :math:`\varepsilon_\delta` is a few float32 roundings (measured :math:`3 \times 10^{-7}` on
+AP1_1, above); at AP1_1's :math:`s^2 = 0.9992` the bound is :math:`8 \times 10^{-4}`, and it reaches 1 only where
+:math:`1 - s` is down to :math:`\varepsilon_\delta`, where the code already returns :math:`\infty` for
+:math:`\delta_1 \ge \delta_0`.
+
+**Proof:** ``tests/theory/test_likelihood.py::test_remaining_deviance_condition``.
+
+The deviance's fall over one SQUAREM iteration, :math:`F`, is at least the fall of its two plain updates (the
+iteration ends no worse than :math:`f_2`). For one mode with gap :math:`G` at :math:`f`,
+
+.. math::
+    :label: lik-fall
+
+    \hat{G} = \rho^2 G, \qquad F \ge G\,(1 - \rho^4) = (1 - \rho)(1 + \rho)(1 + \rho^2)\, G, \qquad
+    \hat{G} \le \tau \ \Rightarrow\ \sum_m (1 - \rho_m)\,\rho_m^2\, G_m \le \tau\,(1 - \bar\rho),
+
+where :math:`(1 + \rho)(1 + \rho^2)` rises from 1 to 4 on :math:`[0, 1]` and :math:`\bar\rho^2` is the
+:math:`\delta`-weighted mean of the modes' :math:`\rho_m^2`. Both conditions bound :math:`(1 - \rho_m)G_m`, the rate at
+which a mode's gap falls, and neither bounds :math:`G_m` itself as :math:`\rho_m \to 1`: no rule from two updates can.
+They are not redundant: :math:`\hat{G}` is measured from plain updates at the extrapolated point, while :math:`F`
+includes what the extrapolation gained, which is what goes on when SQUAREM is still moving along slow modes and
+:math:`\hat{G}` under-reads them (AP1_1, above). The fall is a difference of two float32 deviances, resolved to a few
+ulps of :math:`D`; 8 ulps are at most :math:`8 \cdot 2^{-23} D = 2^{-20} D \approx 9.5 \times 10^{-7} D`, so a floor
+of 8 ulps on the fall binds only for a relative tolerance below :math:`2^{-20}`.
+
+**Proof:** ``tests/theory/test_likelihood.py::test_fall_against_remaining`` (one mode's :math:`\hat{G}`, plain fall
+and :math:`\delta_1`; the factor's range).
+
+**Anri's choice:** the relative rule above, :math:`r = 10^{-6}` (``--rtol``, shared by the filter and the fit),
+for every MLEM: the global orientation fit, the refinement's rounds, each level of the voxel fit and each refit after
+pricing. :math:`10^{-6}` is just above the fall's float32 floor (:eq:`lik-fall`), so the rule is as tight as the fall
+can be read. Read through the quasi-Poisson dispersion it leaves a deviance of about :math:`10^{-6} N` in counts to
+fall, :math:`N` the informative bins: below :eq:`lik-lr`'s threshold of 25 for one orientation up to
+:math:`N = 2.5 \times 10^7`, though spread over the whole map rather than on one orientation. It is
+provisional: what the kept orientations and the populations still gain from :math:`10^{-4}` to :math:`10^{-6}` is to
+be measured on experimental data. Every MLEM also has an iteration cap, 1000 SQUAREM iterations by default
+(``--max-iter``, shared like ``--rtol``: the filter's fit, the refinement's rounds, each level and each refit), a
+guard on cost only. ``n_iter`` None runs until converged, which a boundary tail can make thousands of iterations: on AP1_1 the
+global fit's choice of orientations changed by 4 % from 20 to 300 iterations and 0.4 % from 100 to 300, while
+:math:`\hat{G}` reached about 150 by 300; each level of the voxel fit costs about as much per iteration as the global
+fit does in total.
+
+**Filter:** a fit that reaches its iteration cap before the rule holds has stopped early. Early stopping keeps the
+well-determined part of the occupancies and leaves the rest near its start: an implicit spectral filter, as in
+emission tomography, where noise grows with iterations. Each fit logs whether it converged, in how many iterations,
+:math:`\hat{G}` and :math:`\hat{G}/D`; the log is in the stage's provenance. A cap is a guard on cost, not a choice of
+regularisation: raise it, never lower it, until every level converges.
 
 What is left out
 ----------------

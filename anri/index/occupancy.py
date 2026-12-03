@@ -21,7 +21,7 @@ import numpy as np
 from jax.scipy.special import gammainc, gammaincc, gammaln, xlogy
 from jax.typing import ArrayLike
 
-from anri.geom.beam import beam_basis, chord_weight
+from anri.geom.beam import beam_basis, chord_lookup, chord_table, chord_table_error, chord_weight
 from anri.geom.gonio import find_dty_for_beam_xy, wrap_omega
 from anri.geom.paths import edge_distances, ray_directions, transmission
 from anri.geom.scan import recon_positions
@@ -136,6 +136,8 @@ def saturated_above(mu: jax.Array, d: jax.Array) -> tuple[jax.Array, jax.Array]:
 
 
 BIN_BLOCK = 1 << 22  # bins per block of the censored terms: their temporaries are ~16 arrays of a block, not of H
+RTOL = 1e-6  # squarem's default: the deviance still to fall, relative to the deviance (likelihood: lik-scale)
+MAX_ITER = 1000  # SQUAREM iterations at most, a guard on cost (stopping there first is a filter)
 
 
 def _by_blocks(fn: Callable, d: jax.Array, mu: jax.Array, block: int) -> jax.Array:
@@ -236,6 +238,10 @@ def censor_level(H: ArrayLike, pixels_in_spot: int = PIXELS_IN_SPOT) -> tuple[fl
     return pixels_in_spot * smallest, smallest
 
 
+def _chord_exact(voxel: float, sigma: float, width: float, u: jax.Array, omega: jax.Array) -> jax.Array:
+    return chord_weight(u, omega, voxel, sigma, width)
+
+
 def system(
     eta: jax.Array,
     om: jax.Array,
@@ -260,7 +266,8 @@ def system(
       integrated over the voxel's chord at that omega (as :func:`anri.geom.beam.beam_weight`, for a beam along lab x):
       a Gaussian of ``scan["sig_beam"]`` blurring a flat top of ``scan["width_beam"]``, over a square voxel of
       side ``scan["voxel"]``. The weights are scaled to sum to about 1 over the rows. Each weight is evaluated at
-      the prediction's omega, so a voxel off the rotation axis moves across the beam with omega.
+      the prediction's omega, so a voxel off the rotation axis moves across the beam with omega. With
+      ``scan["beam_table"]`` (:func:`beam_table`) the weight is read from that table (:eq:`idx-chord-table`).
 
     Parameters
     ----------
@@ -319,11 +326,14 @@ def system(
         k0 = jnp.round(fk).astype(jnp.int32) - n_beam // 2
         norm = scan["ystep"] / scan["voxel"] ** 2  # the chord weight integrates to voxel^2 over dty
         psi = jnp.degrees(jnp.arctan2(k_in[1], k_in[0]))  # the beam sees the voxel turned by omega - psi
-        rows = tuple(  # not below 0: in float32 the chord's four-term difference can cancel slightly below it
-            (dk, norm * jnp.maximum(chord_weight((k0 + dk - fk) * scan["ystep"], om - psi, scan["voxel"],
-                                                 scan["sig_beam"], scan["width_beam"]), 0.0))
-            for dk in range(n_beam)
-        )  # fmt: skip
+        if "beam_table" in scan:  # read from the level's table (idx-chord-table)
+            chord = partial(chord_lookup, scan["beam_table"], scan["beam_u_max"])
+        else:
+            chord = partial(_chord_exact, scan["voxel"], scan["sig_beam"], scan["width_beam"])
+        # not below 0: in float32 the chord's four-term difference can cancel slightly below it
+        rows = tuple(
+            (dk, norm * jnp.maximum(chord((k0 + dk - fk) * scan["ystep"], om - psi), 0.0)) for dk in range(n_beam)
+        )
     if "coverage" in scan:  # measured or not where the prediction lands (idx-coverage), once per prediction
         w = w * coverage_at(scan["coverage"], ring_j, eta)
     idx, wt = [], []
@@ -355,6 +365,47 @@ def beam_rows(scan: dict) -> int:
     """
     reach = 3.0 * scan["sig_beam"] + 0.5 * scan["width_beam"] + scan["voxel"] / np.sqrt(2.0)
     return 2 * int(np.ceil(reach / scan["ystep"])) + 1
+
+
+TABLE_TOL = 1e-5  # bound on a row weight's error from the table (idx-chord-table)
+TABLE_MAX = 2**24  # entries; beyond this the weight is evaluated exactly
+
+
+def beam_table(scan: dict, n_beam: int, tol: float = TABLE_TOL) -> dict:
+    """Return the scan with its beam profile tabulated for :func:`system` (:eq:`idx-chord-table`).
+
+    Each of the table's sizes is the smallest power of two in points that keeps its half of the bound on a row's
+    weight below ``tol / 2``. A table that would need more than ``TABLE_MAX`` entries is not built: the scan is
+    returned without one, and :func:`system` evaluates the weight exactly. Any table already in the scan (e.g. from
+    a finer level, :func:`anri.index.data.coarsen_scan`) is replaced.
+
+    Parameters
+    ----------
+    scan
+        "ystep", "sig_beam", "width_beam" and "voxel" (:func:`beam_rows`)
+    n_beam
+        Rows per prediction (:func:`beam_rows`)
+    tol
+        Bound on a row weight's error; the rows' weights sum to about 1
+
+    Returns
+    -------
+    dict
+        The scan with "beam_table" [n_u, n_omega] and "beam_u_max", or without them
+    """
+    out = {k: x for k, x in scan.items() if k not in ("beam_table", "beam_u_max")}
+    u_max = (n_beam // 2 + 0.5) * scan["ystep"]
+    args = (float(scan["voxel"]), float(scan["sig_beam"]), float(scan["width_beam"]))
+    norm = scan["ystep"] / args[0] ** 2
+    e_u, e_o = (norm * e for e in chord_table_error(u_max, (2, 2), *args))  # at one step over the range
+    # the error falls as the step squared: (n - 1)^2 >= e / (tol / 2)
+    shape = tuple(int(2 ** np.ceil(np.log2(1 + np.ceil(np.sqrt(e / (tol / 2)))))) for e in (e_u, e_o))
+    shape = tuple(max(n, 2) for n in shape)
+    if shape[0] * shape[1] > TABLE_MAX:
+        return out
+    out["beam_table"] = chord_table(u_max, shape, *args)
+    out["beam_u_max"] = u_max
+    return out
 
 
 def block_voxels(q: int, n_j: int, budget_bytes: float, n_corners: int = 8) -> int:
@@ -753,9 +804,24 @@ def _squarem_point(f: jax.Array, f1: jax.Array, f2: jax.Array, step_max: float) 
     return jnp.maximum(f - 2.0 * a * (f1 - f) + a * a * (f2 - 2.0 * f1 + f), 1e-3 * f2), a
 
 
+def _next_cap(cap: float, refused: float, length: float, taken: bool) -> tuple[float, float]:
+    """SQUAREM's cap on the step length -a after a step of ``length``, and the refused length it remembers.
+
+    A refused step caps the next at a quarter of it, and is remembered. A step taken at the cap raises the cap 4 x, but
+    at most to the geometric mean of the cap and the remembered length, which doubles at each such step so that an old
+    refusal fades. Below the cap nothing changes. Raising the cap straight back 4 x went back to the length just refused,
+    every second iteration (theory page, likelihood: SQUAREM's safeguards).
+    """
+    if not taken:
+        return max(1.0, length / 4), length
+    if length >= cap * (1 - 1e-6):
+        return min(4 * cap, (cap * refused) ** 0.5), 2 * refused
+    return cap, refused
+
+
 def squarem(
     step: Callable, f: jax.Array, n_iter: int | None = None, log: Callable = print, label: str = "MLEM",
-    callback: Callable | None = None, tol: float = 1.0,
+    callback: Callable | None = None, rtol: float = RTOL,
 ) -> tuple[jax.Array, dict]:  # fmt: skip
     """Iterate an MLEM update ``step``, accelerated by SQUAREM, until it converges (or ``n_iter`` iterations, if given).
 
@@ -763,21 +829,20 @@ def squarem(
     from f; the point ``f - 2 a r + a^2 v`` with ``r = f1 - f``, ``v = f2 - 2 f1 + f`` and ``a = -norm(r) / norm(v)``
     (at most -1: never shorter than plain MLEM), kept above 1e-3 f2 (MLEM multiplies: an occupancy at 0 could never
     come back); and one more MLEM update from there. If the point fits worse than f1, f2 is kept instead, so the
-    deviance never rises. After a step is refused, the step length -a is capped: at a quarter of the refused step, 4 x
-    larger after a step taken at the cap, and lower again after another refusal. Uncapped, near convergence -a grew to
+    deviance never rises. After a step is refused, the step length -a is capped (:func:`_next_cap`): at a quarter of
+    the refused step, raised after a step taken at the cap but not straight back to the refused length. Uncapped, near convergence -a grew to
     50-60 (the point f + 100 r + 2500 v, wrecked by the clamp): every step was refused, a third of each iteration
     wasted, and the next proposed as long a step again (Renk_a of ihma936: iterations 6-10 of 10 all refused). An
     iteration costs 3 MLEM updates and goes about as far as 10 or more. It holds at most four copies of f at once. Used
     by the voxel fit (:func:`mlem`) and the global orientation fit (:func:`anri.index.orientations.fit`).
 
     Convergence: the two plain MLEM updates of each iteration give the deviance still to fall,
-    :func:`remaining_deviance` of their :func:`step_decrease`. The fit stops once that is at most ``tol``, and the
-    deviance fell by at most ``tol`` (or 8 float32 ulps of it) over the iteration, on two iterations running (the
-    estimate alone can be fooled: the first iteration after a start sees only the fast modes, and SQUAREM's
-    alternating steps make it swing), a deviance
-    (twice a log-likelihood ratio) too small for the data to tell from the optimum. Stopping at ``n_iter`` first is a
-    filter (theory page, likelihood), reported as not converged. With no cap, a run's time limit is the guard: that
-    the estimate always reaches ``tol`` in float32 is not established (theory page, likelihood).
+    :func:`remaining_deviance` of their :func:`step_decrease`. The fit stops once that is at most ``rtol`` times the
+    deviance, and the deviance fell by at most as much (or 8 float32 ulps of it) over the iteration, on two
+    iterations running (the estimate alone can be fooled: the first iteration after a start sees only the fast modes,
+    and SQUAREM's alternating steps make it swing). Relative, so that it means the same in any units of the data
+    (theory page, likelihood: lik-scale, lik-fall). Stopping at ``n_iter`` first is a filter, reported as not
+    converged; ``n_iter`` is a guard on cost.
 
     Parameters
     ----------
@@ -795,9 +860,9 @@ def squarem(
     callback
         Called as ``callback(iteration, f, deviance)`` after each iteration (1, 2, ...), with the deviance before its
         last MLEM update, e.g. to record the fit's progress
-    tol
-        Stop once the estimated deviance still to fall is at most this; 0: run all ``n_iter`` (unless exactly
-        converged), and with ``n_iter`` None, until exactly converged
+    rtol
+        Stop once the estimated deviance still to fall is at most this times the deviance; 0: run all ``n_iter``
+        (unless exactly converged), and with ``n_iter`` None, until exactly converged
 
     Returns
     -------
@@ -805,7 +870,7 @@ def squarem(
         The occupancies
     info: dict
         "iterations" run, "remaining" (the estimated deviance still to fall after the last; inf if none ran or the
-        decrease did not fall), "converged" (remaining <= tol)
+        decrease did not fall), "deviance" (after the last), "converged" (remaining <= rtol x deviance, twice)
 
     References
     ----------
@@ -813,8 +878,8 @@ def squarem(
        any EM algorithm. Scandinavian Journal of Statistics 35, 335–353.
        https://doi.org/10.1111/j.1467-9469.2007.00585.x
     """
-    step_max = float("inf")  # no cap until a step is refused
-    remaining, it, below, dev_prev = float("inf"), 0, 0, float("inf")
+    step_max, refused = float("inf"), float("inf")  # no cap until a step is refused
+    remaining, it, below, dev, dev_prev = float("inf"), 0, 0, float("inf"), float("inf")
     while n_iter is None or it < n_iter:
         it += 1
         f1, _, delta0 = step(f)
@@ -834,34 +899,34 @@ def squarem(
         log(f"  {label} {it} (SQUAREM step {length:.1f}{'' if taken else ', not taken'}): deviance {dev:.6g}, "
             f"~{remaining:.3g} to go")  # fmt: skip
         # the estimate, twice running (the first iteration after a start sees the fast modes only), and the deviance's
-        # own fall over the iteration, to within tol or the float32 resolution of the deviance (8 ulps)
+        # own fall over the iteration, to within rtol of it or its float32 resolution (8 ulps: lik-fall)
+        target = rtol * abs(dev)
         fell = dev_prev - dev
-        settled = fell <= max(tol, 8.0 * float(np.spacing(np.float32(abs(dev)))))
+        settled = fell <= max(target, 8.0 * float(np.spacing(np.float32(abs(dev)))))
         dev_prev = dev
-        below = below + 1 if (remaining <= tol and settled) else 0
+        below = below + 1 if (remaining <= target and settled) else 0
         if below >= 2:
             break
-        if not taken:
-            step_max = max(1.0, length / 4)
-        elif length >= step_max * (1 - 1e-6):
-            step_max *= 4
-    return f, {"iterations": it, "remaining": remaining, "converged": below >= 2}
+        step_max, refused = _next_cap(step_max, refused, length, taken)
+    return f, {"iterations": it, "remaining": remaining, "deviance": dev, "converged": below >= 2}
 
 
-def convergence_message(label: str, info: dict, tol: float) -> str:
+def convergence_message(label: str, info: dict, rtol: float) -> str:
     """One line on how a :func:`squarem` fit ended, for the log (and so the stage's provenance)."""
+    rel = info["remaining"] / max(abs(info["deviance"]), 1e-30)
     if info["converged"]:
-        return f"{label}: converged in {info['iterations']} iterations (~{info['remaining']:.3g} of deviance to go <= {tol:g})"
+        return (f"{label}: converged in {info['iterations']} iterations (~{info['remaining']:.3g} of deviance "
+                f"{info['deviance']:.6g} to go, {rel:.2g} of it <= {rtol:g})")  # fmt: skip
     return (
-        f"{label}: NOT converged after {info['iterations']} iterations (~{info['remaining']:.3g} of deviance to go > "
-        f"{tol:g}): stopped early, a filter; raise the iterations"
+        f"{label}: NOT converged after {info['iterations']} iterations (~{info['remaining']:.3g} of deviance "
+        f"{info['deviance']:.6g} to go, {rel:.2g} of it; rtol {rtol:g}): stopped early, a filter; raise the iterations"
     )
 
 
 def mlem(
     d: jax.Array, cand: jax.Array, pred: tuple, ring_j: jax.Array, pos: jax.Array, scan: dict, dims: tuple,
     f0: jax.Array, n_iter: int | None, vb: int, log: Callable = print, censor: float = 0.0, callback: Callable | None = None,
-    saturated: jax.Array | None = None, tol: float = 1.0,
+    saturated: jax.Array | None = None, rtol: float = RTOL,
 ) -> tuple[jax.Array, dict]:  # fmt: skip
     """Fit occupancies by MLEM (``f <- f A^T(d / A f) / A^T 1``), accelerated by SQUAREM (:func:`squarem`).
 
@@ -889,8 +954,8 @@ def mlem(
         See :func:`squarem`
     saturated
         Indices of the bins holding a saturated pixel, censored from above (:func:`censored_ratio`)
-    tol
-        Convergence: the estimated deviance still to fall (:func:`squarem`)
+    rtol
+        Convergence: the estimated deviance still to fall, relative to the deviance (:func:`squarem`)
 
     Returns
     -------
@@ -915,7 +980,7 @@ def mlem(
         dev, dec = np.asarray(jnp.stack([deviance(d, Af, censor, saturated), step_decrease(f, f_new, norm)]))
         return f_new, float(dev), float(dec)
 
-    return squarem(step, f0, n_iter, log, callback=callback, tol=tol)
+    return squarem(step, f0, n_iter, log, callback=callback, rtol=rtol)
 
 
 @partial(jax.jit, static_argnames=("k2",))
@@ -1022,8 +1087,8 @@ def fit_occupancy(
     pos: ArrayLike,
     scan: dict,
     dims: tuple,
-    k: int = 64,
-    n_iter: int | None = 10,
+    k: int = 128,
+    n_iter: int | None = MAX_ITER,
     block_bytes: float = 1e9,
     qc: int = 16,
     log: Callable = print,
@@ -1033,7 +1098,7 @@ def fit_occupancy(
     absorb: tuple | None = None,
     saturated: ArrayLike | None = None,
     given: tuple | None = None,
-    tol: float = 1.0,
+    rtol: float = RTOL,
     price_rounds: int | None = None,
     price_eps: float = 1e-4,
 ) -> tuple:
@@ -1077,8 +1142,9 @@ def fit_occupancy(
     given
         ``(f0, cand)``, each [Nv, k]: each voxel's own candidates (-1 for an empty slot) and starting occupancies,
         instead of picking them (k is then not used), e.g. from :func:`inherit_candidates`
-    tol
-        Convergence: the estimated deviance still to fall (:func:`squarem`); how the fit ended is logged
+    rtol
+        Convergence: the estimated deviance still to fall, relative to the deviance (:func:`squarem`); how the fit
+        ended is logged
     price_rounds
         None: no pricing. Otherwise, after the fit, price every orientation (:func:`price`), add each voxel's
         violators and resume the fit, up to this many times, then price once more: the log says whether the
@@ -1138,8 +1204,8 @@ def fit_occupancy(
     log(f"candidates: {time.perf_counter() - t0:.1f} s")
     t0 = time.perf_counter()
     f, info = mlem(H, cand, pred, ring_j, pos_p, scan, dims, f0, n_iter, vb, log=log, censor=censor,
-                   callback=callback, saturated=sat, tol=tol)  # fmt: skip
-    log(convergence_message("MLEM", info, tol))
+                   callback=callback, saturated=sat, rtol=rtol)  # fmt: skip
+    log(convergence_message("MLEM", info, rtol))
     log(f"MLEM {info['iterations']} iterations: {time.perf_counter() - t0:.1f} s")
     k_fit = cand.shape[1]
     for rnd in range(-1 if price_rounds is None else price_rounds + 1):
@@ -1162,9 +1228,9 @@ def fit_occupancy(
         t0 = time.perf_counter()
         # no callback: it records the first fit's iterations, and these would restart at 1
         f, info = mlem(H, cand_n, pred, ring_j, pos_p, scan, dims, f_n, n_iter, vb, log=log, censor=censor,
-                       saturated=sat, tol=tol)  # fmt: skip
+                       saturated=sat, rtol=rtol)  # fmt: skip
         cand = cand_n
-        log(convergence_message(f"MLEM after pricing {rnd + 1}", info, tol) + f": {time.perf_counter() - t0:.1f} s")
+        log(convergence_message(f"MLEM after pricing {rnd + 1}", info, rtol) + f": {time.perf_counter() - t0:.1f} s")
     if cand.shape[1] > k_fit:  # each voxel's occupied slots first; keep as many columns as the fullest voxel needs
         order = jnp.argsort(-f, 1)
         f, cand = jnp.take_along_axis(f, order, 1), jnp.take_along_axis(cand, order, 1)

@@ -503,3 +503,71 @@ def test_remaining_deviance_code():
     norm = r.uniform(1, 5, 20)
     want = 2 * np.sum(np.where(f > 0, norm * (fn - f) ** 2 / np.where(f > 0, f, 1.0), 0.0))
     agree(np.array(want), lambda *a: step_decrease(*(jnp.asarray(x) for x in a)), f, fn, norm, **tol(want, 64))
+
+
+def test_deviance_scales():
+    """lik-scale: with every datum and occupancy scaled by alpha > 0 (A fixed), a recorded bin's term and a plain empty
+    bin's (2 mu) scale by alpha; MLEM's update, so the whole iteration (SQUAREM's point is a combination of updates
+    with coefficients of degree 0), maps alpha f to alpha f'; step_decrease's delta scales by alpha, its ratio rho^2 not
+    at all, and G-hat by alpha. A censored empty bin does not: c = 1, mu = 1 against c = 2, mu = 2 (alpha = 2)."""
+    al = sp.Symbol("alpha", positive=True)
+    db, mb = sp.symbols("d mu", positive=True)
+    assert is_zero(_dev(al * db, al * mb) - al * _dev(db, mb))
+    assert is_zero(2 * (al * mb) - al * (2 * mb))
+    scaled = {d[b]: al * d[b] for b in range(3)}
+    f_new = _mlem(f)
+    f_new_scaled = _mlem(al * f).subs(scaled, simultaneous=True)
+    assert is_zero(f_new_scaled - al * f_new)
+    norm = A.T * sp.ones(3, 1)
+    delta = 2 * sum(norm[j] * (f_new[j] - f[j]) ** 2 / f[j] for j in range(2))
+    delta_scaled = 2 * sum(norm[j] * (al * f_new[j] - al * f[j]) ** 2 / (al * f[j]) for j in range(2))
+    assert is_zero(delta_scaled - al * delta)
+    d0, d1 = sp.symbols("delta_0 delta_1", positive=True)
+    ghat = d1 / (2 * (1 - sp.sqrt(d1 / d0)))
+    assert is_zero(ghat.subs({d0: al * d0, d1: al * d1}, simultaneous=True) - al * ghat)
+
+    # censored: -2 log P(n <= c) with P(n <= c) = sum_{j <= c} mu^j e^-mu / j!, exactly, at integer c
+    def censored(c: int, m: sp.Expr) -> sp.Expr:
+        return -2 * sp.log(sum(m**j * sp.exp(-m) / sp.factorial(j) for j in range(c + 1)))
+
+    one, two = censored(1, sp.Integer(1)), censored(2, sp.Integer(2))  # 2 (1 - log 2), 2 (2 - log 5)
+    assert is_zero(one - 2 * (1 - sp.log(2)))
+    assert is_zero(two - 2 * (2 - sp.log(5)))
+    assert is_zero((two - 2 * one) - 2 * sp.log(sp.Rational(4, 5)))  # not 0: the censored term is not homogeneous
+    assert sp.log(sp.Rational(4, 5)) < 0
+
+
+def test_remaining_deviance_condition():
+    """lik-ghat-cond: G-hat = delta_1 / (2 (1 - s)), s = sqrt(delta_1 / delta_0). Its relative sensitivities are
+    d ln G / d ln delta_1 = 1 + s / (2 (1 - s)) and d ln G / d ln delta_0 = -s / (2 (1 - s)), whose magnitudes sum to
+    1 / (1 - s): relative errors of at most eps in each delta give at most eps / (1 - s) in G-hat, to first order."""
+    d0, d1 = sp.symbols("delta_0 delta_1", positive=True)
+    s = sp.sqrt(d1 / d0)
+    G = d1 / (2 * (1 - s))
+    k1 = sp.simplify(d1 * sp.diff(G, d1) / G)
+    k0 = sp.simplify(d0 * sp.diff(G, d0) / G)
+    assert is_zero(k1 - (1 + s / (2 * (1 - s))))
+    assert is_zero(k0 + s / (2 * (1 - s)))
+    # 0 < s < 1: |k1| + |k0| = k1 - k0
+    assert is_zero((k1 - k0) - 1 / (1 - s))
+
+
+def test_fall_against_remaining():
+    """lik-fall: one mode with gap G at f, contracted by rho per update (the gap by rho^2): G-hat at f_1 is rho^2 G
+    (lik-converged), the two plain updates' fall is G (1 - rho^4), and a SQUAREM iteration, never worse than f_2,
+    falls at least that. delta_1 = 2 (1 - rho) rho^2 G. For several modes, G-hat <= tau gives
+    sum (1 - rho_m) rho_m^2 G_m <= tau (1 - rho-bar), and the plain fall is sum (1 - rho_m) (1 + rho_m) (1 + rho_m^2)
+    G_m, with (1 + rho)(1 + rho^2) between 1 and 4 on [0, 1]: both conditions bound (1 - rho_m) G_m, the rate a mode's
+    gap falls at, and neither bounds G_m itself as rho_m -> 1."""
+    rho, G = sp.symbols("rho G", positive=True)
+    gap1, gap2 = rho**2 * G, rho**4 * G
+    delta0 = 2 * (1 - rho) * G  # lik-converged: gap = delta / (2 (1 - rho))
+    delta1 = rho**2 * delta0
+    ghat = delta1 / (2 * (1 - rho))
+    assert is_zero(ghat - gap1)
+    assert is_zero((G - gap2) - G * (1 - rho**4))
+    assert is_zero(delta1 - 2 * (1 - rho) * rho**2 * G)
+    assert is_zero((1 - rho**4) - (1 - rho) * (1 + rho) * (1 + rho**2))
+    w = (1 + rho) * (1 + rho**2)
+    assert sp.solveset(sp.diff(w, rho) <= 0, rho, sp.Interval(0, 1)) == sp.S.EmptySet  # increasing: w(0)=1, w(1)=4
+    assert w.subs(rho, 0) == 1 and w.subs(rho, 1) == 4

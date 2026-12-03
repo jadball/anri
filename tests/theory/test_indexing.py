@@ -14,6 +14,7 @@ from tests.theory.common import (
     float64,
     is_zero,
     rng,
+    tol,
 )
 
 
@@ -49,6 +50,57 @@ def test_bilinear_code():
         return np.array([[np.asarray(c[2]), np.asarray(c[3])] for c in eta_omega_corners(*z)])
 
     agree(np.array(want, float), weights, eta, om, om0, b_e, b_o, n_e, n_o, rtol=0, atol=tol)
+
+
+def test_reachable_eta():
+    """idx-reachable. (1) With x = (eta - a_0) / b - 1/2 = i_0 + t, t in [0, 1), idx-bilinear's bins i_0 (weight
+    1 - t > 0) and i_0 + 1 (weight t) have centres -t b and (1 - t) b from eta, and bins i_0 - 1, i_0 + 2 are -(1 + t) b
+    and (2 - t) b from it (further ones further still): a bin has a positive weight iff its centre is within less than b.
+    (2) |sin eta| = sin(theta(eta)), theta the distance from the nearer of 0 and 180 deg: sin(-y) = -sin(y) and
+    sin(pi - y) = sin(y). (3) Moving from c away from the nearer axis point theta grows as theta_c + u (on both sides of
+    90 deg), and sin is strictly increasing on [0, pi/2] (cos > 0 there): so the open window (c_e - b, c_e + b) holds an
+    eta with |sin eta| > sin(alpha) iff theta_e + b > alpha (alpha < 90 deg)."""
+    a0, b, i0, t, y, c, u = sp.symbols("a_0 b i_0 t y c u", real=True)
+    x = i0 + t
+    eta_x = a0 + b * (x + sp.Rational(1, 2))  # the eta that gives this x
+
+    def centre(k: int) -> sp.Expr:
+        return a0 + (i0 + k + sp.Rational(1, 2)) * b
+
+    assert is_zero(centre(0) - eta_x + t * b)
+    assert is_zero(centre(1) - eta_x - (1 - t) * b)
+    assert is_zero(centre(-1) - eta_x + (1 + t) * b)
+    assert is_zero(centre(2) - eta_x - (2 - t) * b)
+    # t in [0, 1): |-t b| < b, (1 - t) b in (0, b], (1 + t) b >= b, (2 - t) b > b; weight t = 0 exactly where (1 - t) b = b
+    assert is_zero(sp.sin(-y) + sp.sin(y))
+    assert is_zero(sp.sin(sp.pi - y) - sp.sin(y))
+    # c in [0, 90]: theta(c + u) = c + u; c in [90, 180]: theta(c - u) = 180 - (c - u) = theta_c + u
+    assert is_zero((180 - (c - u)) - ((180 - c) + u))
+    assert sp.solveset(sp.cos(y) <= 0, y, sp.Interval.Ropen(0, sp.pi / 2)) == sp.S.EmptySet
+
+
+def test_reachable_eta_code():
+    """anri's reachable_eta is idx-reachable with the code's margin m: theta_e + b > alpha - m (etacut < 1), evaluated
+    exactly (30 digits) on every bin. No bin is within 1e-9 deg of the boundary (checked), far beyond the float64
+    rounding of theta_e and alpha (a few ulps of 180 deg), so the code must agree bin for bin."""
+    from anri.index.data import REACH_MARGIN, reachable_eta
+
+    m = sp.Rational(REACH_MARGIN).limit_denominator(10**6)
+    assert float(m) == REACH_MARGIN
+    for etacut in (sp.Rational(1, 5), sp.Rational(3, 10), sp.Rational(1, 20), sp.Rational(1, 2), sp.Rational(9, 10)):
+        cut = sp.N(sp.asin(etacut) * 180 / sp.pi - m, 30)  # alpha - m, in degrees
+        for b in (sp.Integer(1), sp.Rational(1, 2), sp.Integer(2)):
+            n_e = int(360 / b)
+            want = []
+            for e in range(n_e):
+                ce = -180 + (e + sp.Rational(1, 2)) * b
+                gap = min(abs(ce), 180 - abs(ce)) + b - cut  # theta_e + b exact, alpha - m to 30 digits
+                assert abs(gap) > 1e-9
+                want.append(bool(gap > 0))
+            np.testing.assert_array_equal(reachable_eta(float(b), n_e, float(etacut)), np.array(want))
+    # etacut >= 1: nothing is predicted, no bin in reach; etacut < 0: every bin
+    assert not reachable_eta(1.0, 360, 1.0).any()
+    assert reachable_eta(1.0, 360, -0.1).all()
 
 
 def test_grid_covers_the_scan():
@@ -399,3 +451,123 @@ def test_point_coverage_code():
             si, fi = int(sp.floor(sc + sp.Rational(1, 2))), int(sp.floor(fc + sp.Rational(1, 2)))
             expected = 1.0 if (0 <= si < 21 and 0 <= fi < 21 and good[si, fi]) else 0.0
             assert got[i] == expected, (dx, i, got[i], expected)
+
+
+def test_chord_table_bound():
+    """idx-chord-table: the bound on a bilinear table of the chord weight W (int-chord).
+
+    1. Linear interpolation: f - I f = -int_0^h G(x, t) f''(t) dt with G = t (h - x) / h (t <= x), x (h - t) / h
+       (t >= x) >= 0, from the antiderivatives t f' - f and (h - t) f' + f; int G dt = x (h - x) / 2 <= h^2 / 8.
+    2. Bilinear: I_u I_t f is the bilinear form, and f - I_u I_t f = (f - I_u f) + I_u (f - I_t f).
+    3. W = int p(u + n(theta) . r) d^2r over the voxel: d_u^2 gives p'', d_theta^2 gives p'' (n' . r)^2 - p' (n . r),
+       with |n . r|, |n' . r| <= |r| <= v / sqrt 2 on the voxel.
+    4. The chord h = v^2 / (A + B) = v / max(|cos|, |sin|) <= sqrt(2) v.
+    5. The profile: int |phi'| = 2 phi(0), int |phi''| = 4 phi(1), scaled by sigma^-k; with a flat top
+       p' = [phi_s(u + w/2) - phi_s(u - w/2)] / w, each term of unit integral (k = 1) or of 2 phi(0) / sigma (k = 2).
+    """
+    from tests.theory.test_intensity import Phi, phi
+
+    x, t, h = sp.symbols("x t h", positive=True)
+    f = sp.Function("f")
+    # 1. the antiderivatives, then the Green's function form of the interpolation error
+    assert is_zero(sp.diff(t * f(t).diff(t) - f(t), t) - t * f(t).diff(t, 2))
+    assert is_zero(sp.diff((h - t) * f(t).diff(t) + f(t), t) - (h - t) * f(t).diff(t, 2))
+
+    def at(e: sp.Expr, v: sp.Expr) -> sp.Expr:
+        return e.subs(t, v).doit()
+
+    left = (h - x) / h * (at(t * f(t).diff(t) - f(t), x) - at(t * f(t).diff(t) - f(t), 0))  # int_0^x t (h-x)/h f''
+    right = x / h * (at((h - t) * f(t).diff(t) + f(t), h) - at((h - t) * f(t).diff(t) + f(t), x))
+    interp = (1 - x / h) * f(0) + x / h * f(h)
+    assert is_zero((f(x) - interp) + left + right)
+    green = sp.integrate(t * (h - x) / h, (t, 0, x)) + sp.integrate(x * (h - t) / h, (t, x, h))
+    assert is_zero(green - x * (h - x) / 2)
+    assert is_zero(green.subs(x, h / 2) - h**2 / 8)
+    assert sp.solve(sp.diff(green, x), x) == [h / 2]  # its only stationary point, a maximum (concave)
+    # 2. bilinear
+    r, s = sp.symbols("r s", real=True)
+    g = sp.Function("g")
+    i_t = lambda uu: (1 - s) * g(uu, 0) + s * g(uu, 1)
+    i_u_i_t = (1 - r) * i_t(0) + r * i_t(1)
+    bil = (1 - r) * (1 - s) * g(0, 0) + (1 - r) * s * g(0, 1) + r * (1 - s) * g(1, 0) + r * s * g(1, 1)
+    assert is_zero(i_u_i_t - bil)
+    i_u = lambda e: (1 - r) * e.subs(r, 0) + r * e.subs(r, 1)
+    assert is_zero(g(r, s) - bil - ((g(r, s) - i_u(g(r, s))) + i_u(g(r, s) - ((1 - s) * g(r, 0) + s * g(r, 1)))))
+    # 3. derivatives of p(u + n . r)
+    th, u, rx_, ry_ = sp.symbols("theta u r_x r_y", real=True)
+    p = sp.Function("p")
+    n = sp.Matrix([-sp.sin(th), sp.cos(th)])
+    rr = sp.Matrix([rx_, ry_])
+    q = (n.T * rr)[0]
+    q1 = (n.diff(th).T * rr)[0]
+    assert is_zero(n.diff(th, 2) + n)
+    assert is_zero(sp.diff(p(u + q), u, 2) - p(u + q).diff(u, 2))
+    d2 = sp.diff(p(u + q), th, 2)
+    pp = sp.Subs(sp.Derivative(p(x), x, 2), x, u + q).doit()
+    p1 = sp.Subs(sp.Derivative(p(x), x), x, u + q).doit()
+    assert is_zero(d2 - (pp * q1**2 - p1 * q))
+    assert is_zero(q**2 + q1**2 - (rx_**2 + ry_**2))  # so each is at most |r|
+    # 4. the chord: with |cos| = s + d >= |sin| = s (the other order by symmetry), A + B = v max(|cos|, |sin|),
+    # so h = v^2 / (A + B) = v / max; and max^2 >= (cos^2 + sin^2) / 2 = 1/2
+    sn, dd, a = sp.symbols("s_n d a", nonnegative=True)
+    big = sn + dd
+    A = a / 2 * (big + sn)
+    B = a / 2 * sp.Abs(big - sn)
+    assert is_zero(a**2 / (A + B) - a / big)
+    assert sp.expand(big**2 - (big**2 + sn**2) / 2).is_nonnegative
+    # 5. the profile's integrals
+    z = sp.symbols("z", real=True)
+    sig, w = sp.symbols("sigma w", positive=True)
+    assert is_zero(2 * sp.integrate(sp.diff(phi(z), z), (z, -sp.oo, 0)) - 2 * phi(0))  # phi' > 0 below 0, odd
+    d2p = sp.diff(phi(z), z, 2)
+    assert is_zero(2 * (sp.integrate(-d2p, (z, 0, 1)) + sp.integrate(d2p, (z, 1, sp.oo))) - 4 * phi(sp.Integer(1)))
+    for k in (1, 2):  # int |d^k phi(u / sigma) / sigma| du = sigma^-k int |phi^(k)|
+        assert is_zero(sp.diff(phi(u / sig) / sig, u, k) - sp.diff(phi(z), z, k).subs(z, u / sig) / sig ** (k + 1))
+    prof = (Phi((u + w / 2) / sig) - Phi((u - w / 2) / sig)) / w
+    phis = lambda y: phi(y / sig) / sig
+    assert is_zero(sp.diff(prof, u) - (phis(u + w / 2) - phis(u - w / 2)) / w)
+    assert is_zero(sp.integrate(phis(u), (u, -sp.oo, sp.oo)) - 1)
+
+
+def _table_bound(u_max: sp.Expr, shape: tuple, v: sp.Expr, sig: sp.Expr, w: sp.Expr) -> tuple:
+    """idx-chord-table's two terms (without Delta y / v^2), from the page, exactly."""
+    from tests.theory.test_intensity import phi
+
+    p1 = 2 * phi(sp.Integer(0)) / sig
+    p2 = 4 * phi(sp.Integer(1)) / sig**2
+    if w > 0:
+        p1 = sp.Min(p1, 2 / w)
+        p2 = sp.Min(p2, 4 * phi(sp.Integer(0)) / (sig * w))
+    h_u = u_max / (shape[0] - 1)
+    h_t = sp.pi / 4 / (shape[1] - 1)
+    return h_u**2 / 8 * sp.sqrt(2) * v * p2, h_t**2 / 8 * (v**3 / sp.sqrt(2) * p2 + v**2 * p1)
+
+
+def test_chord_table_bound_code():
+    """anri.geom.beam.chord_table_error against idx-chord-table's terms, Gaussian and flat-top profiles."""
+    from anri.geom.beam import chord_table_error
+
+    for u_max, shape, v, sig, w in ((2.5, (1024, 256), 1.0, 0.425, 0.0), (7.5, (512, 64), 3.0, 0.425, 2.0),
+                                    (1.5, (64, 4096), 1.0, 0.05, 0.3)):  # fmt: skip
+        exact = _table_bound(*(sp.nsimplify(x) for x in (u_max,)), shape, *(sp.nsimplify(x) for x in (v, sig, w)))
+        expected = np.array([float(sp.N(e, 30)) for e in exact])
+        agree(expected, lambda *a: np.array(chord_table_error(*a)), u_max, shape, v, sig, w,
+              **tol(float(expected.max()), 32))  # fmt: skip
+
+
+def test_chord_lookup_code():
+    """anri.geom.beam.chord_lookup against the bilinear reading of a table at (-|u|, omega folded into [0, 45])."""
+    from anri.geom.beam import chord_lookup
+
+    table = rng(3).uniform(0.5, 2.0, (9, 7))
+    u_max = 2.0
+    for u, om in ((-1.3, 10.0), (1.3, 10.0), (0.4, 100.0), (-0.9, -30.0), (1.95, 50.0), (0.0, 45.0), (-2.0, 270.0)):
+        t = om % 90.0
+        t = min(t, 90.0 - t)
+        x = (-abs(u) / u_max + 1.0) * 8
+        y = t / 45.0 * 6
+        i, j = min(int(np.floor(x)), 7), min(int(np.floor(y)), 5)
+        fx, fy = x - i, y - j
+        expected = ((1 - fx) * ((1 - fy) * table[i, j] + fy * table[i, j + 1])
+                    + fx * ((1 - fy) * table[i + 1, j] + fy * table[i + 1, j + 1]))  # fmt: skip
+        agree(np.array(expected), lambda *a: chord_lookup(jnp.asarray(table), *a), u_max, u, om, **tol(2.0 * 8, 16))

@@ -22,9 +22,10 @@ from anri.geom.gonio import wrap_omega
 from anri.geom.scan import dty_to_row
 from anri.maths.utils import float64
 
-B_E, B_O = 0.5, 0.25  # lit histogram bins (deg): eta, omega
-N_POINT = 16  # point_coverage's points per eta bin of B_E: 0.031 deg, half a pixel at 900 pixels from the beam
-R_E, R_O = 2, 4  # fit histogram bins = lit bins x these (1 x 1 deg)
+B_E, B_O = 0.5, 0.25  # the histogram stage's default lit bins (deg): eta, omega; its file records those used
+N_POINT = 16  # point_coverage's points per lit eta bin: 0.031 deg at 0.5 deg, half a pixel at 900 pixels from the beam
+R_E, R_O = 2, 4  # the default fit bins = lit bins x these (1 x 1 deg); recorded with the lit bins
+REACH_MARGIN = 1e-3  # deg: reachable_eta's allowance for float32 predictions on the etacut's edge (idx-reachable)
 
 
 def ring_table(
@@ -540,6 +541,33 @@ def omega_bin(om: jax.Array, om0: ArrayLike, b_o: float) -> jax.Array:
     return jnp.floor((om - om0) / b_o).astype(jnp.int32)
 
 
+def reachable_eta(b_e: float, n_e: int, etacut: float) -> np.ndarray:
+    """[n_e] bool: which eta bins (width ``b_e`` from -180) a prediction with ``|sin eta|`` > ``etacut`` can reach.
+
+    Bin e is in reach iff theta_e + b_e > asin(etacut) - REACH_MARGIN and etacut < 1, with theta_e the angular
+    distance of its centre from the rotation axis (eta = 0 or 180) (:eq:`idx-reachable`). The margin keeps the bins
+    that float32 predictions on the cut's edge reach with a weight of order their rounding.
+
+    Parameters
+    ----------
+    b_e
+        Eta bin width (degrees), from -180
+    n_e
+        Number of eta bins
+    etacut
+        Reflections with ``|sin eta|`` at or below this are not predicted
+
+    Returns
+    -------
+    np.ndarray
+        [n_e] bool, True where a prediction can reach the bin
+    """
+    c = -180.0 + (np.arange(n_e, dtype=np.float64) + 0.5) * b_e
+    theta = np.minimum(np.abs(c), 180.0 - np.abs(c))
+    alpha = float(np.degrees(np.arcsin(min(max(float(etacut), 0.0), 1.0))))
+    return (theta + b_e > alpha - REACH_MARGIN) & (float(etacut) < 1.0)
+
+
 def eta_omega_corners(
     eta: jax.Array, om: jax.Array, om0: ArrayLike, b_e: float, b_o: float, n_e: int, n_o: int
 ) -> list:
@@ -763,6 +791,16 @@ def scan_beam(scan: dict) -> tuple[jax.Array, ArrayLike, ArrayLike]:
     """
     k_in = jnp.asarray(scan.get("k_in_lab", (1.0, 0.0, 0.0)))
     return k_in, scan.get("wedge", 0.0), scan.get("chi", 0.0)
+
+
+def scan_bins(scan: dict, fit: bool = True) -> tuple:
+    """Return a histogram's bins from its scan: (eta width, omega width (deg), eta bins, omega bins).
+
+    The fit's bins (``fit``) or the lit histogram's. The histogram stage records the lit bins ("b_e", "b_o", deg)
+    and the fit's as multiples of them ("r_e", "r_o"); "n_e" and "n_o" count lit bins.
+    """
+    r_e, r_o = (int(scan["r_e"]), int(scan["r_o"])) if fit else (1, 1)
+    return float(scan["b_e"]) * r_e, float(scan["b_o"]) * r_o, int(scan["n_e"]) // r_e, int(scan["n_o"]) // r_o
 
 
 def coarsen_scan(scan: dict, g: int) -> dict:

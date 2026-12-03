@@ -208,6 +208,29 @@ class TestOccupancy(unittest.TestCase):
             # every row 0.3 further along dty: the voxel is seen by rows whose nominal dty is 0.3 lower
             self.assertAlmostEqual(rows[1] - rows[0], -0.3, delta=0.02)
 
+    def test_beam_table(self):
+        """system reads the beam's weights from beam_table's table within idx-chord-table's bound of the exact ones
+        (plus float32 rounding of the exact form); the table is rebuilt for a coarse level and left out when too big.
+        """
+        scan = {"y0": 0.0, "dty0": -10.0, "ystep": 1.0, "n_rows": 21, "om0": -180.0, "sig_beam": 0.45,
+                "width_beam": 0.0, "voxel": 1.0}  # fmt: skip
+        n = ix.occupancy.beam_rows(scan)
+        tab = ix.occupancy.beam_table(scan, n)
+        bound = sum(anri.geom.beam.chord_table_error(tab["beam_u_max"], tab["beam_table"].shape, 1.0, 0.45, 0.0))
+        self.assertLess(bound, ix.occupancy.TABLE_TOL)
+        r = np.random.default_rng(0)
+        eta = jnp.asarray(r.uniform(-180, 180, (1, 50, 40)), jnp.float32)
+        om = jnp.asarray(r.uniform(-180, 180, (1, 50, 40)), jnp.float32)
+        one, pos = jnp.ones((1, 50, 40)), jnp.asarray(r.uniform(-5, 5, (30, 3)) * [1, 1, 0], jnp.float32)
+        got = [ix.occupancy.system(eta, om, one > 0, one, jnp.zeros(40, jnp.int32), pos, sc, 1.0, 1.0, 360, 360, n)
+               for sc in (scan, tab)]  # fmt: skip
+        np.testing.assert_array_equal(got[0][0], got[1][0])
+        np.testing.assert_allclose(got[1][1], got[0][1], rtol=0, atol=bound + 2e-6)  # 7e-7 rounding (int-chord-mean)
+        coarse = ix.occupancy.beam_table(ix.data.coarsen_scan(tab, 3), n)
+        self.assertGreater(coarse["beam_u_max"], tab["beam_u_max"])  # rows of the coarse step
+        narrow = ix.occupancy.beam_table({**scan, "sig_beam": 1e-4}, 3)  # a beam far narrower than a voxel
+        self.assertNotIn("beam_table", narrow)
+
     def test_exposure(self):
         """Frames binned by their own dty: bins without frames or with two rotations' worth, and system scaling by it."""
         n_rows, n_fr, ystep = 6, 360, 1.0
@@ -251,9 +274,9 @@ class TestOccupancy(unittest.TestCase):
         d = ix.occupancy.forward(jnp.asarray(f_true), jnp.asarray(cand_true), pred, ring_j, jnp.asarray(pos), scan,
                                  dims, n_cells, 8)  # fmt: skip
 
-        def fit(rounds: "int | None") -> tuple:
+        def fit(rounds: "int | None") -> tuple:  # noise-free data never meet a relative rule: each fit runs to 30
             lines = []
-            f, cand, mu = ix.occupancy.fit_occupancy(d, pred, ring_j, pos, scan, dims, k=2, n_iter=200, tol=1e-2,
+            f, cand, mu = ix.occupancy.fit_occupancy(d, pred, ring_j, pos, scan, dims, k=2, n_iter=30, rtol=1e-6,
                                                      qc=8, block_bytes=1e5, price_rounds=rounds, return_model=True,
                                                      log=lines.append)  # fmt: skip
             return np.asarray(f), np.asarray(cand), float(ix.occupancy.deviance(d, jnp.asarray(mu), 0.0)), lines
@@ -266,6 +289,46 @@ class TestOccupancy(unittest.TestCase):
         self.assertLess(dev_p, 1e-3 * dev_raw)
         weak = np.array([f_v[(c_v == 1) | (c_v == 5)].sum() for f_v, c_v in zip(f_p, cand_p)])
         np.testing.assert_allclose(weak / f_p.sum(1), 0.15 / 1.15, atol=0.01)  # the weak one, or its duplicate
+
+    def test_intensity_model(self):
+        """predict's factor besides |F|^2: Lorentz x polarisation by default, and as the histogram's intensity sets it."""
+        from anri.crystal.lattice import U_B_to_UBI
+        from anri.diffract.factors import lorentz, polarisation
+        from anri.fwd.peak import hkl_to_k_omega
+        from anri.geom.gonio import sample_to_lab
+
+        c, B, _ = iron()
+        rings = ix.data.ring_table(*c, PARS["wavelength"], 2)
+        U = jnp.asarray(rotations(2, 1))
+        geom = {**geometry(), "pol_factor": jnp.float32(0.8)}
+        hkls = jnp.asarray(rings["hkls"])
+        _, _, ok, lp = ix.search.predict(U, jnp.asarray(B, jnp.float32), hkls, geom)
+        ubi = U_B_to_UBI(U[:1], jnp.asarray(B, jnp.float32))[0]  # as predict builds it
+        k_in, k_out, _, _ = hkl_to_k_omega(ubi, hkls[0], 1.0, geom["wavelength"],
+                                           geom["k_in_lab"], 0.0, 0.0, geom["wedge"], geom["chi"])  # fmt: skip
+        axis = sample_to_lab(jnp.array([0.0, 0.0, 1.0]), 0.0, geom["wedge"], geom["chi"], 0.0, 0.0)
+        L, P = float(lorentz(k_in, k_out, axis)), float(polarisation(k_in, k_out, geom["pol_factor"]))
+        self.assertTrue(bool(ok[0, 0]))
+        for flags, want in (({}, L * P), ({"lorentz": 0.0}, P), ({"lorentz": 0.0, "polarisation": 0.0}, 1.0)):
+            lp_k = ix.search.predict(U, jnp.asarray(B, jnp.float32), hkls, {**geom, **flags})[3]
+            np.testing.assert_allclose(float(lp_k[0, 0]), want, rtol=16 * E32)  # the same float32 operations
+        np.testing.assert_allclose(np.asarray(lp), np.asarray(ix.search.predict(
+            U, jnp.asarray(B, jnp.float32), hkls, {**geom, "lorentz": 1.0, "polarisation": 1.0})[3]))  # fmt: skip
+
+    def test_step_cap(self):
+        """SQUAREM's step cap does not go back to a length just refused: with the longest accepted step fixed, at most
+        one refusal in three iterations (the rule before refused every second), and the cap settles near it."""
+        for longest in (5.0, 7.0, 37.0):
+            cap, refused, taken_all, caps = float("inf"), float("inf"), [], []
+            for _ in range(36):
+                length = min(1000.0, cap)  # SQUAREM proposes a long step; the cap clips it
+                taken = length <= longest
+                taken_all.append(taken)
+                cap, refused = ix.occupancy._next_cap(cap, refused, length, taken)
+                caps.append(cap)
+            # after the cap's descent from the first step (a quarter per refusal), one refusal in three
+            self.assertEqual(sum(not t for t in taken_all[-27:]), 9)
+            self.assertGreater(min(caps[-6:]), longest / 4)  # never back down to plain MLEM's length
 
     def test_squarem(self):
         """mlem (SQUAREM): the deviance never rises, and it fits at least as well as plain MLEM with the same updates."""
@@ -284,20 +347,22 @@ class TestOccupancy(unittest.TestCase):
         f0 = jnp.ones((32, 4), jnp.float32)
         devs, msgs = [], []
         f, info = ix.occupancy.mlem(d, cand, pred, ring_j, pos, scan, dims, f0, 10, 8, log=msgs.append,
-                    callback=lambda it, f_, dev: devs.append(dev), tol=0.0)  # fmt: skip
+                    callback=lambda it, f_, dev: devs.append(dev), rtol=0.0)  # fmt: skip
         self.assertEqual(info["iterations"], 10)
-        self.assertEqual(info["converged"], info["remaining"] <= 0.0)
+        self.assertEqual(info["converged"], info["remaining"] <= 0.0)  # rtol 0: never, unless nothing is left
         # a tolerance every iteration meets stops after two (twice running), and says so
         _, info1 = ix.occupancy.mlem(d, cand, pred, ring_j, pos, scan, dims, f0, 10, 8, log=lambda m: None,
-                                      tol=float("inf"))  # fmt: skip
+                                      rtol=float("inf"))  # fmt: skip
         self.assertEqual(info1["iterations"], 2)  # twice running
         self.assertTrue(info1["converged"])
-        # no cap (n_iter None): until converged, past where a cap of 10 stops (11 iterations here)
-        _, info2 = ix.occupancy.mlem(d, cand, pred, ring_j, pos, scan, dims, f0, None, 8, log=lambda m: None,
-                                      tol=0.1)  # fmt: skip
+        # no cap (n_iter None): until converged, past where a cap of 10 stops (11 here). On Poisson counts: data that are
+        # exactly the model have D* = 0, which a relative tolerance never reaches (likelihood: lik-scale)
+        counts = jnp.asarray(rng.poisson(20.0 * np.asarray(d)), jnp.float32)
+        _, info2 = ix.occupancy.mlem(counts, cand, pred, ring_j, pos, scan, dims, 20.0 * f0, None, 8,
+                                     log=lambda m: None, rtol=1e-3)  # fmt: skip
         self.assertTrue(info2["converged"])
         self.assertGreater(info2["iterations"], 10)
-        self.assertLessEqual(info2["remaining"], 0.1)
+        self.assertLessEqual(info2["remaining"], 1e-3 * info2["deviance"])  # relative to the deviance (lik-scale)
         # the estimate of the deviance still to fall decreases as the fit converges, and is never negative
         rem = [float(m.split("~")[1].split(" ")[0]) for m in msgs]
         self.assertTrue(all(x >= 0 for x in rem))
@@ -321,6 +386,32 @@ class TestOccupancy(unittest.TestCase):
             ix.occupancy.deviance(d, ix.occupancy.forward(fp, cand, pred, ring_j, pos, scan, dims, n_cells, 8), 0.0)
         )
         self.assertLessEqual(dev_sq, dev_plain * 1.0001)
+
+    def test_model_zero_out_of_reach(self):
+        """idx-reachable: both models (occupancy.forward, the voxels'; orientations.fit's, row-summed) are exactly 0 in
+        every eta bin reachable_eta leaves out, so zeroing the data there leaves only the constant out."""
+        etacut, b_e, n_e, n_o = 0.2, 4.0, 90, 45  # coarse eta bins: several lie inside the etacut's caps
+        c, B, _ = iron()
+        rings = ix.data.ring_table(*c, PARS["wavelength"], 2)
+        U = rotations(16, 2)
+        pred = ix.search.predictions(U, B, rings, geometry(), etacut)
+        rng = np.random.default_rng(5)
+        nv = 16
+        pos = np.column_stack([rng.uniform(-3, 3, (nv, 2)), np.zeros(nv)]).astype(np.float32)
+        scan = {"y0": 0.0, "dty0": -4.0, "ystep": 1.0, "n_rows": 9, "om0": 0.0}
+        cand = jnp.asarray(np.argsort(rng.uniform(size=(nv, 16)), 1)[:, :4], jnp.int32)
+        f = jnp.asarray(rng.uniform(size=(nv, 4)), jnp.float32)
+        mu = ix.occupancy.forward(f, cand, pred, jnp.asarray(rings["ring_j"]), pos, scan, (b_e, 4.0, n_e, n_o),
+                                  2 * n_e * n_o * 9, 8)  # fmt: skip
+        out = ~ix.data.reachable_eta(b_e, n_e, etacut)
+        self.assertTrue(out.any())
+        mu = np.asarray(mu).reshape(2, n_e, n_o, 9)
+        self.assertTrue((mu[:, out] == 0).all())
+        self.assertTrue((mu[:, ~out] > 0).any())
+        _, _, mu_o = ix.orientations.fit(np.ones(2 * n_e * n_o, np.float32), U, B, rings, geometry(),
+                                         (b_e, 4.0, n_e, n_o, 0.0), etacut, n_iter=1, log=lambda m: None,
+                                         return_model=True)  # fmt: skip
+        self.assertTrue((mu_o.reshape(2, n_e, n_o)[:, out] == 0).all())
 
     def test_censor_level(self):
         # pixels of 2 counts and up (cut 1), monitor-normalised by 0.95: the smallest bin is one pixel
@@ -600,9 +691,38 @@ class TestFitStage(unittest.TestCase):
             parfile = anri.io.imaged11.write_pars(os.path.join(tmp, "pars"), PARS, {"Fe": cell})
             anri.io.imaged11.write_dataset(sparse, tmp, "fe", "half", y0=0.0, parfile=parfile)
             hist = ix.stages.stage_histogram(tmp, "fe", "half", os.path.join(tmp, "h.h5"), rings=3, log=quiet)
+            # load_histogram: the data as recorded, or the fit's data with the bins out of reach zeroed (idx-reachable)
+            raw, fit_data = ix.stages.load_histogram(hist), ix.stages.load_histogram(hist, etacut=0.3)
+            with h5py.File(hist, "r") as h:
+                np.testing.assert_array_equal(np.asarray(raw["H"]), h["H"][()])
+            sc = raw["scan"]
+            b_e, _, n_e, _ = ix.data.scan_bins(sc)
+            reach = ix.data.reachable_eta(b_e, n_e, 0.3)
+            want = np.asarray(raw["H"]).reshape(raw["n_rings"], len(reach), -1) * reach[None, :, None]
+            self.assertTrue((~reach).any())
+            np.testing.assert_array_equal(np.asarray(fit_data["H"]), want.reshape(-1))
+            self.assertEqual(ix.data.scan_bins(sc), (1.0, 1.0, 360, sc["n_o"] // 4))  # the defaults, recorded
+            # other bins and intensity model: recorded, and the histograms sized by them
+            other = ix.stages.stage_histogram(tmp, "fe", "half", os.path.join(tmp, "h2.h5"), rings=3, bins=(1.0, 0.5),
+                                              fit_factor=(3, 2), intensity="none", log=quiet)  # fmt: skip
+            d2 = ix.stages.load_histogram(other)
+            b2 = ix.data.scan_bins(d2["scan"])
+            self.assertEqual(b2[:3], (3.0, 1.0, 120))
+            self.assertEqual(d2["H"].size, d2["n_rings"] * b2[2] * b2[3] * d2["scan"]["n_rows"])
+            self.assertEqual(d2["H_lit"].size, d2["n_rings"] * 360 * d2["scan"]["n_o"])
+            self.assertEqual((float(d2["geom"]["lorentz"]), float(d2["geom"]["polarisation"])), (0.0, 0.0))
+            with self.assertRaises(ValueError):  # 360 deg must be whole fit bins
+                ix.stages.stage_histogram(tmp, "fe", "half", os.path.join(tmp, "h3.h5"), rings=3, bins=(1.0, 0.5),
+                                          fit_factor=(7, 1), log=quiet)  # fmt: skip
+            with h5py.File(other, "r+") as h:  # a file from before the bins were recorded is refused
+                del h["scan"].attrs["b_e"]
+            with self.assertRaisesRegex(ValueError, "run the histogram stage again"):
+                ix.stages.load_histogram(other)
             search = ix.stages.stage_search(hist, grid=3.0, log=quiet)
-            filt = ix.stages.stage_filter(search, min_comp=0.3, log=quiet)  # fewer to fit than all above chance
-            fit = ix.stages.stage_fit(filt, cand=32, n_iter=3, log=quiet)  # level 1 and plain: one shape, one compile
+            # fewer to fit than all above chance; rtol 1e-3, which the refinement inherits: at the default 1e-6 its
+            # orientation MLEM took 17 and 33 iterations, 290 s of this test's 550
+            filt = ix.stages.stage_filter(search, min_comp=0.3, rtol=1e-3, log=quiet)
+            fit = ix.stages.stage_fit(filt, cand=32, max_iter=3, log=quiet)  # level 1 and plain: one shape, one compile
             res = anri.io.provenance.read_provenance(fit)["resolved"]
             self.assertAlmostEqual(res["worst_case_deg"], 2.6 / 27, delta=0.01)  # refined 2.6 -> 0.29, then a level
             pop = ix.stages.stage_populations(fit, log=quiet)
@@ -611,9 +731,16 @@ class TestFitStage(unittest.TestCase):
             with h5py.File(pop, "r") as h:
                 U_pop, frac = h["U_pop"][:, 0], h["frac"][:, 0]
             # the grid's own orientations, as a calibration needs: not refined, one level
-            plain = ix.stages.stage_fit(filt, os.path.join(tmp, "plain.h5"), cand=32, n_iter=3, refine_to=0, levels=0,
+            plain = ix.stages.stage_fit(filt, os.path.join(tmp, "plain.h5"), cand=32, max_iter=3, refine_to=0, levels=0,
                                         log=quiet)  # fmt: skip
             self.assertEqual(anri.io.provenance.read_provenance(plain)["resolved"]["orientation_step"], 3.0)
+            # a beam profile, read from a table rebuilt for each level (idx-chord-table)
+            lines = []
+            beam = ix.stages.stage_fit(filt, os.path.join(tmp, "beam.h5"), cand=32, max_iter=3, refine_to=0, beam=1.0,
+                                       log=lines.append)  # fmt: skip
+            self.assertTrue(any("weights read a " in s and " table" in s for s in lines), msg="\n".join(lines))
+            with h5py.File(beam, "r") as h:
+                self.assertTrue(np.isfinite(h["f"][()]).all() and h["f"][()].sum() > 0)
         tot = f.sum(1)
         inside = sel & (np.abs(vox[:, 0]) <= 3.0) & (np.abs(vox[:, 1]) <= 3.0)
         near_axis = inside & (np.hypot(vox[:, 0], vox[:, 1]) < 1.5)
@@ -705,25 +832,26 @@ class TestProvenance(unittest.TestCase):
                     write_provenance(h, stage, source, opts, {"iterations": "until converged"} if stage == "filter" else {})
                 source = path
             args = parse_args(shlex.split(ix.stages.run_command(source))[3:])
-            # a plain fit from before the levels: the same fit, of the grid's orientations on one level
-            path = os.path.join(tmp, "old_fit.h5")
-            with h5py.File(path, "w") as h:
-                write_provenance(h, "fit", os.path.join(tmp, "x_filter.h5"), {"cand": 64, "coarse": 1}, {})
-            old = parse_args(shlex.split(ix.stages.run_command(path))[3:])
-            self.assertEqual((old.refine_to, old.levels, old.cand), (0.0, 0, 64))
-            # a filter from before its fit ran to convergence ran 20 iterations; one with a cap, that cap
-            for name, resolved, opts, want in (("old_filter", {}, {}, 20),
-                                               ("cap_filter", {"iterations": 50}, {"filter_iter": 50}, 50)):  # fmt: skip
+            # a filter with a cap gives that cap; one that recorded prune="likelihood" (now the only filter) the same
+            for name, opts in (("cap_filter", {"max_iter": 50, "rtol": 1e-6}),
+                               ("lr_filter", {"max_iter": 50, "rtol": 1e-6, "prune": "likelihood"})):
                 path = os.path.join(tmp, f"{name}.h5")
                 with h5py.File(path, "w") as h:
-                    write_provenance(h, "filter", os.path.join(tmp, "x_search.h5"), opts, resolved)
-                self.assertEqual(parse_args(shlex.split(ix.stages.run_command(path))[3:]).filter_iter, want)
-            # a local search or a coarse fit: no longer in the fit stage, so run cannot remake them
-            for name, stage, opts in (("ls", "localsearch", {"cover": 0.95}), ("coarse", "fit", {"coarse": 4})):
+                    write_provenance(h, "filter", os.path.join(tmp, "x_search.h5"), opts, {"iterations": 50})
+                self.assertEqual(parse_args(shlex.split(ix.stages.run_command(path))[3:]).max_iter, 50)
+            # stages from an older anri are refused, naming the stage to run again: a local search or a coarse fit,
+            # a fit from before the levels, a filter from before it recorded its cap, one with an absolute tolerance
+            # (no rtol), one with its cap as filter_iter, one by completeness
+            old = (("ls", "localsearch", {"cover": 0.95}, {}), ("coarse", "fit", {"coarse": 4}, {}),
+                   ("plain", "fit", {"cand": 64, "coarse": 1}, {}), ("uncapped", "filter", {}, {}),
+                   ("absolute", "filter", {"max_iter": 50}, {"iterations": 50}),
+                   ("filter_iter", "filter", {"filter_iter": 50, "rtol": 1e-6}, {"iterations": 50}),
+                   ("by_completeness", "filter", {"prune": "completeness"}, {"iterations": 50}))  # fmt: skip
+            for name, stage, opts, resolved in old:
                 path = os.path.join(tmp, f"{name}.h5")
                 with h5py.File(path, "w") as h:
-                    write_provenance(h, stage, os.path.join(tmp, "x_filter.h5"), opts, {})
-                with self.assertRaises(ValueError):
+                    write_provenance(h, stage, os.path.join(tmp, "x_filter.h5"), opts, resolved)
+                with self.assertRaisesRegex(ValueError, f"run the {stage} stage again"):
                     ix.stages.run_command(path)
             # one ring is a list of one, not the number of first rings
             path = os.path.join(tmp, "one_histogram.h5")
@@ -738,7 +866,7 @@ class TestProvenance(unittest.TestCase):
             if k in ("frame_dty", "absorption"):  # on by default, turned off on the command line
                 self.assertEqual(getattr(args, "no_" + k), not v, msg=k)
                 continue
-            self.assertEqual(getattr(args, k), v, msg=k)
+            self.assertEqual(getattr(args, k), list(v) if isinstance(v, tuple) else v, msg=k)  # nargs: a list
 
 
 class TestHalfScanReconstruction(unittest.TestCase):
@@ -787,7 +915,8 @@ class TestDrift(unittest.TestCase):
                     at = y0 - (np.sin(om[o]) * x + np.cos(om[o]) * y)  # the point's dty
                     w = np.exp(-0.5 * ((dty + ddty[:, o] - at) / 0.16) ** 2)  # each row where it really was
                     H[0, e, o] += inten * w / w.sum()
-        scan = {"n_e": 2 * n_e, "n_o": 4 * n_o, "n_rows": n_k, "om0": -180.0, "dty0": dty[0], "ystep": dty[1] - dty[0]}
+        scan = {"n_e": 2 * n_e, "n_o": 4 * n_o, "n_rows": n_k, "om0": -180.0, "dty0": dty[0], "ystep": dty[1] - dty[0],
+                "b_e": 0.5, "b_o": 0.25, "r_e": 2, "r_o": 4}
         return rng.poisson(H).astype(np.float32).ravel(), scan
 
     def test_friedel_pairs(self):
@@ -841,13 +970,13 @@ class TestDatasetGroups(unittest.TestCase):
 
 class TestDiscMask(unittest.TestCase):
     def test_back_projection_grid(self):
-        """The back-projection is on the histogram's grid (with --grid-pad), as the disc and the fit; else voxel_grid."""
-        scan = {"dty0": -5.0, "ystep": 1.0, "n_rows": 11, "om0": -90.0}
-        scan.update(n_e=2 * ix.data.R_E, n_o=8 * ix.data.R_O)  # 2 x 8 fit bins
+        """The back-projection is on the histogram's grid (with --grid-pad), as the disc and the fit, or the one given."""
+        scan = {"dty0": -5.0, "ystep": 1.0, "n_rows": 11, "om0": -90.0, "b_e": 0.5, "b_o": 0.25, "r_e": 2, "r_o": 4}
+        scan.update(n_e=2 * 2, n_o=8 * 4)  # 2 x 8 fit bins
         nr = ix.mask.voxel_grid(scan, 0.0)
-        d = {"H": np.ones(2 * 8 * 11), "n_rings": 1, "scan": scan, "grid": {"n": nr + 6, "step": 1.0}}
+        d = {"H_sino": np.ones((8, 11)), "sino_omega_step": 1.0, "n_rings": 1, "scan": scan,
+             "grid": {"n": nr + 6, "step": 1.0}}  # fmt: skip
         self.assertEqual(ix.diagnostics.back_projection(d, 0.0).shape, (nr + 6, nr + 6))
-        self.assertEqual(ix.diagnostics.back_projection({**d, "grid": None}, 0.0).shape, (nr, nr))
         self.assertEqual(ix.diagnostics.back_projection(d, 0.0, nr).shape, (nr, nr))
 
     def test_support(self):

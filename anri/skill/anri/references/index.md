@@ -10,14 +10,15 @@ The diagnostics (`anri.index.diagnostics`) take arrays from a histogram file:
 import anri.index as ix
 
 d = ix.stages.load_histogram("<sample>_<dataset>_histogram.h5")
-# d["H"] the fit's data [ring, eta, omega, row] (flat), d["H_lit"] the lit histogram (rows summed),
+# d["H"] the data as recorded [ring, eta, omega, row] (flat), d["H_lit"] the lit histogram (rows summed),
 # d["n_rings"], d["scan"], d["rings"], d["geom"], d["prov"] (its provenance)
+# load_histogram(path, etacut) gives the fit's data instead: the eta bins no prediction can reach zeroed
 ```
 
 The plots (`anri.index.plots`) draw them: `update = plot_x(fig, diag)` draws once, and `update(**values)` redraws
 for other option values. Save the figure with `fig.savefig` and look at it.
 
-## 1. histogram: `--rings`, `--tth-tol`, `--cif`, `--monitor`, `--gridstep`, `--saturation`, `--detector-mask`, `--pol-factor`
+## 1. histogram: `--rings`, `--tth-tol`, `--cif`, `--monitor`, `--gridstep`, `--saturation`, `--detector-mask`, `--pol-factor`, `--intensity`, `--bins`, `--fit-factor`
 
 The one pass over the whole dataset: every pixel binned into the lit histogram and the fit's histogram. Re-run it
 after changing the rings.
@@ -32,6 +33,8 @@ after changing the rings.
 | `--saturation` | the detector's saturation count; saturated bins become lower bounds in the fit | ask the human |
 | `--cif` | structure factors for intensities, and the attenuation the fit's absorption uses | ask the human for the phase |
 | `--pol-factor` | the beam's degree of horizontal polarisation, in the predicted intensities (default 1, a synchrotron) | ask the human for a lab source |
+| `--intensity` | the predicted intensities' factors besides \|F\|²: `lorentz_polarisation` for real data; `polarisation` or `none` only for data simulated without them (a flat profile in \|sin η\| where the Lorentz factor would make it rise towards the rotation axis) | ask the human how simulated data were made |
+| `--bins`, `--fit-factor` | the lit bins (default 0.5 0.25 deg) and the fit's bins as multiples of them (default 2 4: 1 x 1 deg). Keep the defaults unless the orientation grid or the data's sampling calls for others (e.g. simulated data binned 2 x 1 deg); every later stage reads them from the file | ask the human |
 
 Six to eight rings are usually enough; more help small grains and lower symmetry, and each ring costs time in every
 later stage. `--grid-pad` widens the voxel grid for a sample reaching past the scanned range. The grid is fixed here
@@ -53,9 +56,9 @@ that land on lit bins.
 The search's log reports the grid step chosen, its worst case from the truth, and the chance completeness. Writes
 `U_grid` and `completeness`; `results` holds `chance_completeness` and `completeness_halfway`.
 
-## 3. filter: `--prune`, `--min-comp`, `--min-lr`, `--keep`, `--censor`, `--filter-iter`
+## 3. filter: `--min-comp`, `--min-lr`, `--keep`, `--censor`, `--rtol`, `--max-iter`
 
-Chooses the orientations for the fit. `--prune likelihood` fits one occupancy per orientation above `--min-comp` to
+Chooses the orientations for the fit. It fits one occupancy per orientation above `--min-comp` to
 the row-summed data and keeps those whose likelihood ratio is above `--min-lr` (25 is about 5σ).
 
 | Choice | Look at | Function |
@@ -64,15 +67,17 @@ the row-summed data and keeps those whose likelihood ratio is above `--min-lr` (
 | `--min-lr`, `--keep` | likelihood ratio against the misorientation to the nearest stronger orientation: a grain is one strong point far from anything stronger, with a halo of weak grid neighbours | `nearest_stronger`; `plot_likelihood` |
 | `--censor` | default measured: 3 pixels per spot x the smallest recorded pixel (logged). Ask the human for the segmentation's `pixels_in_spot` if not ImageD11's default 3, and give that x the logged pixel. Never raise it to where model and data disagree (e.g. a fit's lit curve): orientations whose spots fall in empty bins below it cost nothing | `anri.index.occupancy.censor_level` |
 
-The global orientation fit runs at most `--filter-iter` SQUAREM iterations (default 300; also the fit stage's
-refinement rounds, the same fit). Its last log line says "converged in N iterations" or "NOT converged", a filter:
+The global orientation fit runs until the deviance still to fall is at most `--rtol` of the deviance (default 1e-6,
+relative so it means the same on every dataset), at most `--max-iter` SQUAREM iterations (default 1000; also the
+fit stage's refinement rounds, the same fit). The fit stage takes its own `--rtol` and `--max-iter`. Its last log line says "converged in
+N iterations" or "NOT converged", a filter:
 orientations nearly as good as the grains they borrow light from fade only slowly (theory page, likelihood:
 boundary modes). Raise it, never lower it.
 
 `anri.index.orientations.select_by_likelihood` redoes the choice for other cuts without fitting again: the file keeps every
 ratio. Writes `kept`, `U`, `completeness`, and for likelihood pruning `fitted` and `likelihood_ratio`.
 
-## 4. fit: `--y0`, `--mask`, `--pad`, `--cand`, `--iter`, `--tol`, `--price-rounds`, `--price-eps`, `--refine-to`, `--levels`, `--min-share`, `--per-voxel`, `--beam`, `--mu`, `--censor`, `--block-gb`
+## 4. fit: `--y0`, `--mask`, `--pad`, `--cand`, `--rtol`, `--max-iter`, `--price-rounds`, `--price-eps`, `--refine-to`, `--levels`, `--min-share`, `--per-voxel`, `--beam`, `--mu`, `--censor`, `--block-gb`
 
 Fits each voxel's occupancy of orientations by MLEM, every voxel jointly, coarse to fine in orientation and space:
 
@@ -91,11 +96,11 @@ Fits each voxel's occupancy of orientations by MLEM, every voxel jointly, coarse
 | `--y0` | over a full turn, `pairs`: from the Friedel pairs (each reflection at dty, ω, η is seen again at 2 y0 − dty, ω + 180°, 180° − η), with the drift (`--drift`); the fit logs it. Otherwise the sinogram's middle between the sample's edges at every ω (needs the whole sample in the scan). Check either on a back-projection at that y0 (a wrong y0 blurs the edge and doubles grain boundaries; it uses the histogram's sinogram at the frames' ω step, and joins a full turn's two halves, so a half-sample scan reconstructs whole; give it the drift's offsets) | `anri.index.drift.measure`, `y0_from_edges`, `back_projection`; `plot_drift`, `plot_y0` |
 | `--drift` | over a full turn, `pairs` follows the sample's drift against the rotation axis, measured per dty row from the same Friedel pairs (the part odd about the time row y0 was measured) and smoothed over 31 rows for the fit (per-row noise would make the rows' sensitivities wrong). The fit's log gives its range, its row-to-row change against its noise (~1 is smooth) and the rows where it jumps (a slip shows at its time and at the mirrored row's); the fit file keeps it (`drift_s`, `drift_c`, `drift_err`). Use it when the second populations make wide bands along every boundary at fine voxels | `anri.index.drift.measure`, `anri.index.drift.roughness`; `plot_drift` |
 | `--mask`, `--pad` | `disc` fits the voxels the scan sees from every direction (over a full turn, out to the scan's farther end: a half-sample scan's whole sample); `auto` the sample's support in the projections; or a mask file (`anri.index.mask.save_mask`, `draw_mask`, or Otsu on `back_projection` with `threshold_mask`). A sample a little larger than the disc piles onto its edge without `--pad`; a sample larger than the scan must stay in the mask, corner and all (histogram `--grid-pad` to make room), or its light goes to the voxels inside. The fit logs how many fitted voxels are seen from only some directions (`seen`) | `back_projection`; `plot_mask` |
-| `--iter`, `--tol` | each level's log line "converged in N iterations" or "NOT converged". `--iter` (default 10) caps each level and each refit after pricing; a level that stops at the cap first is a filter (raise `--iter`, never lower it to regularise). Each iteration of a level costs about as much as the whole global orientation fit. `--tol` is the estimated deviance still to fall (default 1); also the deviance per iteration of the last level, and how much occupancy still moves between orientations | `convergence_recorder` (a callback for `stage_fit`); `plot_convergence` |
+| `--rtol`, `--max-iter` | each level's log line "converged in N iterations" or "NOT converged", with the deviance still to fall and its share of the deviance. `--max-iter` (default 1000) caps each level and each refit after pricing, a guard on cost: a level that stops at the cap first is a filter (raise `--max-iter`, never lower it to regularise). Each iteration of a level costs about as much as the whole global orientation fit. `--rtol` (default 1e-6, provisional) is the estimated deviance still to fall, relative to the deviance (theory page, likelihood: what a tolerance means); also the deviance's fall per iteration of the last level. A filter from before `--rtol` (an absolute tolerance) is refused: run the filter again | `convergence_recorder` (a callback for `stage_fit`); `plot_convergence` |
 | `--price-rounds`, `--price-eps` | the log's last "pricing:" line: "certificate holds" means the map is the maximum likelihood over every orientation of the last level, whatever the levels did (to `--price-eps`: no orientation outside the candidates could lower the deviance by more than 2 x it per photon); otherwise how many voxels still have an orientation outside their candidates that would raise it, and how many ran out of slots (raise `--cand`) or rounds (raise `--price-rounds`) | the log; `anri.index.occupancy.price` |
 | `--cand` | each voxel's sorted occupancy shares: the last candidates should hold little; and at each later level the log's share of the coarse voxel's occupancy left out (each kept orientation takes 27 slots): raise `--cand` if many voxels lose over 5%; likewise the share not subdivided: raise `--per-voxel` (broad, deformed grains) | `candidate_shares` |
 | `--refine-to`, `--levels` | the log: each refinement round's orientations kept, each level's voxel size and worst case, and a warning when the last level's orientations still move a voxel at the radius by more than a dty step (add a level). Defaults: 1° grid, refined to 0.29°, one level to 0.096°. Finer orientations come from `--levels`, not a smaller `--refine-to`: refined globally, a grain's near-duplicate orientations crowd each voxel's `--cand` best (on Renk_a of ihma936, 0.1 deg made the deviance 62% worse, 256 candidates covering 67 distinct parents) | the log |
-| `--beam` | the beam's FWHM across dty, when wider than the dty step (e.g. overfocused) | ask the human |
+| `--beam` | the beam's FWHM across dty, when wider than the dty step (e.g. overfocused); the log says whether the rows' weights are read from a table (within 1e-5) or exactly | ask the human |
 
 `--refine-to 0 --levels 0` fits the filter's grid orientations as they are, on the dty step: the map
 `python -m anri.calib fit` needs (it refuses refined orientations). Time grows with voxels × candidates × reflections

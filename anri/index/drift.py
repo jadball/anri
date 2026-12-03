@@ -83,10 +83,10 @@ def friedel_shifts(H: ArrayLike, n_rings: int, scan: dict, y0: float, etacut: fl
         "dty" [n_rows], "coef" [n_rows, 3] (a, b, c, in the units of dty; NaN where the row has no pair or too few
         counts), "err" [n_rows, 3] (from the scatter over omega), "mirror" [n_rows] (the paired row, fractional)
     """
-    from .data import B_E, B_O, R_E, R_O
+    from .data import scan_bins
 
-    n_e, n_o, n_k = scan["n_e"] // R_E, scan["n_o"] // R_O, scan["n_rows"]
-    b_o = B_O * R_O
+    b_e, b_o, n_e, n_o = scan_bins(scan)
+    n_k = scan["n_rows"]
     half = round(180.0 / b_o)
     if n_o <= half:
         msg = f"the scan covers {n_o * b_o:.1f} deg: Friedel pairs need more than half a turn"
@@ -95,7 +95,7 @@ def friedel_shifts(H: ArrayLike, n_rings: int, scan: dict, y0: float, etacut: fl
         msg = f"{n_e} eta bins: Friedel pairs need an even number"
         raise ValueError(msg)
     H4 = jnp.asarray(H).reshape(n_rings, n_e, n_o, n_k)
-    eta = -180.0 + (np.arange(n_e) + 0.5) * B_E * R_E
+    eta = -180.0 + (np.arange(n_e) + 0.5) * b_e
     use_e = jnp.asarray(np.abs(np.sin(np.radians(eta))) > etacut)
     je = jnp.asarray((n_e // 2 - 1 - np.arange(n_e)) % n_e)  # 180 - eta
     o1 = np.arange(n_o - half)
@@ -272,8 +272,8 @@ def measure(H: ArrayLike, n_rings: int, scan: dict, y0: float, etacut: float, wi
 
 def offsets(s: np.ndarray, c: np.ndarray, scan: dict) -> np.ndarray:
     """Each (row, omega bin)'s dty offset from a drift: ``s sin(omega) + c cos(omega)``, [n_rows, n_o] (as ``ddty``)."""
-    from .data import B_O, R_O
+    from .data import scan_bins
 
-    n_o = scan["n_o"] // R_O
-    om = np.radians(scan["om0"] + (np.arange(n_o) + 0.5) * B_O * R_O)
+    _, b_o, _, n_o = scan_bins(scan)
+    om = np.radians(scan["om0"] + (np.arange(n_o) + 0.5) * b_o)
     return s[:, None] * np.sin(om)[None] + c[:, None] * np.cos(om)[None]

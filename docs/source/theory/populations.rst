@@ -13,7 +13,7 @@ Grouping
 
 All of a voxel's candidates (or its :math:`m` most occupied), above a fraction :math:`\epsilon` (0.02) of its most
 occupied one, are grouped greedily: the most occupied candidate not yet assigned seeds a population, and every
-unassigned candidate within a radius of it joins (the larger of one bin of the fit's histogram, 1°, and 1.8 times
+unassigned candidate within a radius of it joins (the larger of one bin of the fit's histogram, 1° by default, and 1.8 times
 the spacing of the fit's last orientations: 4.5° for a plain fit of a 2.5° grid, 1° after the levels), the distance being the misorientation over the
 Laue group (:eq:`cry-laue`). Up to :math:`p` (4) populations per voxel, ordered by fraction, largest first: a population
 of several candidates can outweigh the one the most occupied candidate seeded. The cut is relative to the most occupied
@@ -69,7 +69,8 @@ Each population gets
 
 **Anri's choice:** populations closer than the radius come out as one, with a larger spread. What the data cannot
 separate is reported as a mean and a spread rather than as invented structure. The radius is the larger of what the
-data resolve and what the orientations' spacing smears: populations closer than a 1° bin share bins in every
+data resolve and what the orientations' spacing smears: populations closer than a bin (the wider of its
+:math:`\eta` and omega widths) share bins in every
 reflection, and one orientation between the fitted ones is shared among neighbours up to a cell diagonal,
 :math:`\sqrt{3}` steps, apart (``tests/theory/test_populations.py::test_radius_quoted``). The spread includes the spacing of the orientations fitted (one orientation between them shares
 itself among its neighbours), so it is an upper bound on the sample's: the spacing of the fit's last level.

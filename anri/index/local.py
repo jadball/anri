@@ -32,6 +32,8 @@ from jax.typing import ArrayLike
 from anri.maths.rotation import rod_to_mat
 from anri.maths.utils import float64
 
+from .occupancy import MAX_ITER, RTOL
+
 N_CHILD = 27
 
 
@@ -62,7 +64,7 @@ def children(U: ArrayLike, step: float) -> np.ndarray:
 
 def refine(data: ArrayLike, U: np.ndarray, comp: np.ndarray, step: float, worst: float, refine_to: float, B: ArrayLike,
            rings: dict, geom: dict, bins: tuple, etacut: float, min_lr: float, keep: int, censor: float = 0.0,
-           n_iter: int | None = 300, log: Callable = print) -> tuple:  # fmt: skip
+           n_iter: int | None = MAX_ITER, log: Callable = print, rtol: float = RTOL) -> tuple:  # fmt: skip
     """Refine orientations on the row-summed data until their worst-case error is at most refine_to.
 
     Each round replaces every orientation by its 27 children, fits them all to the row-summed histogram
@@ -87,6 +89,8 @@ def refine(data: ArrayLike, U: np.ndarray, comp: np.ndarray, step: float, worst:
         At most this many SQUAREM iterations per round's fit; None: until converged
     log
         Progress messages: one line per round, with how its fit ended
+    rtol
+        Convergence of each round's fit (:func:`anri.index.occupancy.squarem`)
 
     Returns
     -------
@@ -103,7 +107,7 @@ def refine(data: ArrayLike, U: np.ndarray, comp: np.ndarray, step: float, worst:
         U, comp = children(U, step), np.repeat(comp, N_CHILD)
         step, worst = step / 3, worst / 3
         msgs: list = []  # the fit's last message says how it ended (its per-iteration lines are not logged)
-        _, lr = fit(data, U, B, rings, geom, bins, etacut, n_iter=n_iter, log=msgs.append, censor=censor)
+        _, lr = fit(data, U, B, rings, geom, bins, etacut, n_iter=n_iter, log=msgs.append, censor=censor, rtol=rtol)
         kept_ = select_by_likelihood(np.arange(len(U)), lr, min_lr, keep)
         U, comp = U[kept_], comp[kept_]
         log(f"refine: {n_par} orientations -> {n_par * N_CHILD} children {step:.3g} deg apart (worst case "

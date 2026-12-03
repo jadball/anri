@@ -54,8 +54,10 @@ histogram over rings, :math:`\eta`, omega and dty rows:
 
     H[r, e, o, k] = \sum_{\text{pixels in bin}} I_{\text{pixel}},
 
-at the scale of the orientation grid: bins of 1° in :math:`\eta` and 1° in omega for the fit, and a finer, row-summed
-"lit" histogram (0.5° × 0.25°) for the search. Each pixel's :math:`(2\theta, \eta)` is computed from the lab origin (no
+at the scale of the orientation grid: a row-summed "lit" histogram for the search, by default of 0.5° in :math:`\eta`
+and 0.25° in omega, and for the fit bins a whole number of lit bins wide, by default 2 × 4 (1° × 1°). The
+histogram stage's options set both (``--bins``, ``--fit-factor``; 360° must be a whole number of fit bins in
+:math:`\eta`), and its file records them in its scan, which every later stage reads. Each pixel's :math:`(2\theta, \eta)` is computed from the lab origin (no
 parallax), and the pixel goes to the nearest ring if within that ring's tolerance.
 
 **Definition:** the histogram the indexer fits, in place of the pixels. Its bins: :math:`\eta` bin
@@ -92,7 +94,10 @@ For voxel :math:`v` at sample position :math:`\vec{v}_s` and orientation :math:`
 the Lorentz and polarisation factors (:eq:`int-lorentz`, :eq:`int-pol`), the structure factor scaled to a mean of 1,
 the measured share :math:`c` of that ring's detector area in that :math:`\eta` bin (0 on module gaps, masked pixels and off the
 detector; :func:`anri.index.data.detector_coverage`), and with absorption the transmission along the incoming and
-diffracted paths (:eq:`int-absorption`). The prediction's weight is shared:
+diffracted paths (:eq:`int-absorption`). :math:`L_j` and :math:`P_j` are the physics; data simulated without one or
+both (e.g. without a Lorentz factor) are fitted with them set to 1, by the histogram stage's ``--intensity``
+(``polarisation``: :math:`L_j = 1`; ``none``: both), recorded in its file for the later stages. The prediction's
+weight is shared:
 
 - over the 2 × 2 nearest (:math:`\eta`, omega) bins, bilinearly (:eq:`idx-bilinear`);
 - over dty rows by where the voxel is at that omega (:eq:`dif-dty`): either linearly between the two nearest rows,
@@ -109,6 +114,50 @@ rows it can reach (``tests/theory/test_indexing.py::test_system_code``,
 
 **Definition:** the weight of a point-like prediction; its factors are derived in :doc:`intensity` and :doc:`crystal`.
 
+Evaluating :eq:`int-chord` for every (voxel, candidate, prediction, row) on every pass costs tens of operations
+each. For one level of a fit it is a function of two variables only, the offset :math:`u` and the angle
+:math:`\theta = \omega - \psi`, the voxel :math:`v`, the beam's :math:`\sigma` and :math:`w` being fixed. It is even in
+:math:`u` (:eq:`int-even`) and depends on :math:`\theta` through :math:`|\cos\theta|` and :math:`|\sin\theta|`, so it
+has period 90° and is symmetric about 45°: a table over :math:`u \in [-U, 0]` and :math:`\theta \in [0°, 45°]` holds
+it, with :math:`U = (\lfloor n/2 \rfloor + \tfrac{1}{2})\Delta y` the furthest of the :math:`n` rows. Read bilinearly
+at :math:`(-|u|, \theta')`, with :math:`\theta'` the angle folded into :math:`[0°, 45°]`, on a grid of steps
+:math:`h_u` and :math:`h_\theta` (radians), the row weight is wrong by at most
+
+.. math::
+    :label: idx-chord-table
+
+    \frac{\Delta y}{v^2}\left[\frac{h_u^2}{8}\,\sqrt{2}\,v\,P_2 + \frac{h_\theta^2}{8}\left(\frac{v^3}{\sqrt{2}}\,P_2
+    + v^2 P_1\right)\right], \qquad
+    P_1 = \int|p'| \le \min\!\left(\frac{2\varphi(0)}{\sigma}, \frac{2}{w}\right), \quad
+    P_2 = \int|p''| \le \min\!\left(\frac{4\varphi(1)}{\sigma^2}, \frac{4\varphi(0)}{\sigma w}\right).
+
+Linear interpolation over a step :math:`h` is wrong by :math:`\int_0^h G(x, t)\, f''(t)\, dt`, with :math:`G \ge 0` the
+Green's function of :math:`-d^2/dx^2` on :math:`[0, h]`, whose integral :math:`x(h - x)/2` is at most :math:`h^2/8`.
+The bilinear reading is linear in :math:`u` of linear in :math:`\theta`, and :math:`f - I_u I_\theta f = (f - I_u f) +
+I_u (f - I_\theta f)`, with :math:`I_u` a convex combination, so the two directions' errors add. The weight is
+:math:`W = \int p(u + \hat{n}(\theta)\cdot\vec{r})\, d^2r` over the voxel, :math:`\hat n` the across-beam direction
+in the voxel's frame. So :math:`\partial_u^2 W` integrates :math:`p''` over the voxel, and :math:`\partial_\theta^2 W`
+integrates :math:`p''\,(\hat n'\cdot\vec r)^2 - p'\,(\hat n\cdot\vec r)` (:math:`\hat n'' = -\hat n`), with
+:math:`|\vec r| \le v/\sqrt 2`; and an integral over the voxel of a function of :math:`\hat n\cdot\vec r` is one along
+the chord, at most :math:`h = v/\max(|\cos\theta|, |\sin\theta|) \le \sqrt 2\, v` times its integral over the line. The
+flat top is a mean of Gaussians, so :math:`P_k` is at most the Gaussian's (:math:`\int|\varphi'| = 2\varphi(0)`,
+:math:`\int|\varphi''| = 4\varphi(1)`, scaled by :math:`\sigma^{-k}`); and :math:`p' = [\varphi_\sigma(u + w/2) -
+\varphi_\sigma(u - w/2)]/w`, which gives the bounds in :math:`w`.
+
+**Proof:** ``tests/theory/test_indexing.py::test_chord_table_bound`` (the Green's function and its integral; the
+bilinear split; the two second derivatives; the chord's maximum; the profile's integrals),
+``tests/theory/test_indexing.py::test_chord_table_bound_code``, ``tests/theory/test_indexing.py::test_chord_lookup_code``.
+
+**Code:** :func:`anri.geom.beam.chord_table`, :func:`anri.geom.beam.chord_lookup`,
+:func:`anri.geom.beam.chord_table_error`, :func:`anri.index.occupancy.beam_table`.
+
+**Anri's choice:** each of the table's two sizes is the smallest power of two in points that keeps its half of
+:eq:`idx-chord-table` below :math:`5 \times 10^{-6}`, so the whole below :math:`10^{-5}`; the rows' weights sum to about 1, so this is :math:`10^{-5}` of a
+prediction's weight, beside float32's rounding of the exact form (:math:`7 \times 10^{-7}` relative, :eq:`int-chord-mean`).
+A table that would need more than :math:`2^{24}` entries (a beam much narrower than a voxel) is not built, and the
+weight is evaluated exactly. The table is built once per level, the coarse levels' voxels and flat tops being
+larger (:func:`anri.index.data.coarsen_scan`). The 2-row model (no beam profile) is unchanged.
+
 Along each of :math:`\eta` and omega, a prediction at angle :math:`a`, in bins of width :math:`b` from :math:`a_0` (bin
 :math:`i` centred on :math:`a_0 + (i + \tfrac{1}{2})b`), goes to bins :math:`\lfloor x \rfloor` and
 :math:`\lfloor x \rfloor + 1` with weights
@@ -124,6 +173,50 @@ which sum to 1 and whose weighted bin centre is :math:`a`: the prediction keeps 
 ``tests/theory/test_indexing.py::test_bilinear_code``.
 
 **Code:** :func:`anri.index.data.eta_omega_corners`.
+
+**Which bins the fit can explain.** With :math:`x = (\eta - a_0)/b_\eta - \tfrac12` and :math:`t = x - \lfloor x
+\rfloor \in [0, 1)`, :eq:`idx-bilinear` gives bin :math:`\lfloor x \rfloor` the weight :math:`1 - t > 0` and bin
+:math:`\lfloor x \rfloor + 1` the weight :math:`t`. Their centres :math:`c_e = a_0 + (e + \tfrac12)b_\eta` lie at
+:math:`-t\,b_\eta` and :math:`(1 - t)\,b_\eta` from :math:`\eta`, and every other bin's at least :math:`b_\eta` away. So
+a prediction at :math:`\eta` puts a positive weight into bin :math:`e` iff :math:`|c_e - \eta| < b_\eta`. Predictions
+with :math:`|\sin\eta| \le \texttt{etacut}` are dropped (the search), so bin :math:`e` holds model intensity only if
+the open window :math:`(c_e - b_\eta, c_e + b_\eta)` contains an :math:`\eta` with :math:`|\sin\eta| > \texttt{etacut}`.
+Data in the other bins is intensity no occupancy can explain, and the likelihood and the pricing gap, which count every
+bin, would charge it as a constant: the fit's data are the bins in reach, the others set to zero.
+
+Let :math:`\theta(\eta)` be the angular distance from the nearer of :math:`\eta = 0` and :math:`180°` (from the
+rotation axis), in :math:`[0, 90°]`, so that :math:`|\sin\eta| = \sin\theta(\eta)`, and :math:`\theta_e =
+\theta(c_e)`. A distance to a set changes no faster than the point moves, so :math:`\theta \le \min(\theta_e +
+b_\eta, 90°)` over the window; moving from :math:`c_e` away from the nearer axis point, :math:`\theta` grows as
+:math:`\theta_e + u` until :math:`90°`. The window's :math:`\theta` therefore fill :math:`[\theta_e, \min(\theta_e +
+b_\eta, 90°))` and possibly reach :math:`90°`, and :math:`\sin` is strictly increasing on :math:`[0, 90°]`. With
+:math:`\alpha = \arcsin\,\texttt{etacut}` for :math:`0 \le \texttt{etacut} < 1`, bin :math:`e` is in reach iff
+
+.. math::
+    :label: idx-reachable
+
+    \theta_e + b_\eta > \alpha, \qquad
+    \theta_e = \min(|c_e|, 180° - |c_e|), \qquad
+    \alpha = \arcsin\,\texttt{etacut},
+
+and no bin is in reach for :math:`\texttt{etacut} \ge 1` (every bin, for :math:`\texttt{etacut} < 0`). The predictions
+are float32: one whose :math:`\theta` is within rounding (:math:`\lesssim 10^{-5}°` for :math:`\texttt{etacut} \le
+0.99`) below :math:`\alpha` can be kept, and reaches a bin with :math:`\theta_e + b_\eta` just under :math:`\alpha`
+with a weight of the same order over :math:`b_\eta`. The code keeps such bins: it tests :math:`\theta_e + b_\eta >
+\alpha - 10^{-3}°`. Zeroing them would drop data where the model is not exactly 0; keeping them charges the constant
+on a sliver of at most :math:`10^{-3}°` in a bin. The filter and fit stages load the histogram with the search's
+:math:`\texttt{etacut}`; the diagnostics read the data as recorded.
+
+The per-row and per-ring intensity ratios (:func:`anri.index.stages.row_intensities`,
+:func:`anri.index.diagnostics.ring_ratios`) use a stricter set: bins whose centre has :math:`|\sin c_e| >
+\texttt{etacut}`. A bin in reach whose centre is inside the cut can also hold light from reflections just inside it,
+which the model does not predict, and would bias the ratios up.
+
+**Proof:** ``tests/theory/test_indexing.py::test_reachable_eta`` (the two reached bins' offsets and weights; the
+reflection identities that make :math:`|\sin\eta| = \sin\theta(\eta)` with :math:`\theta` growing away from the axis);
+``tests/theory/test_indexing.py::test_reachable_eta_code`` (the code against :eq:`idx-reachable` evaluated exactly).
+
+**Code:** :func:`anri.index.data.reachable_eta`.
 
 **Coverage at the prediction.** A point-like prediction's light lands where it is predicted, at :math:`(2\theta_j,
 \eta_j)`, and is recorded only if that point is measured. Its expected measured share is :math:`m(2\theta_j, \eta_j)`,
@@ -155,8 +248,7 @@ the beam, by tracing each point to the detector and, with a distortion, to the p
 (``tests/theory/test_indexing.py::test_point_coverage_code``). Every bin is then predicted with the light that lands
 on its measured pixels, up to the prediction's own width. Unmeasured cells need nothing more: they contribute nothing
 to the likelihood, as :doc:`recording` requires of cells with no data. They are not censored, which would say "below
-the cut". Histogram files from before carry only the bins' average, which the later stages use as before, now taken
-once at each prediction's own :math:`\eta`.
+the cut".
 
 **Code:** :func:`anri.index.data.point_coverage`, :func:`anri.index.data.coverage_at`.
 
@@ -197,6 +289,26 @@ groups of :math:`G` and the voxels are :math:`G` dty steps wide. With :math:`n` 
 (the grid reaches past both ends of the scan), ``tests/theory/test_indexing.py::test_grid_code``.
 
 **Code:** :func:`anri.geom.scan.recon_positions`, :func:`anri.index.mask.voxel_grid`.
+
+The sample's drift
+------------------
+
+With ``drift="pairs"`` (off by default) the fit places row :math:`k` at its nominal dty plus :math:`s_k\sin\omega +
+c_k\cos\omega`: the sample creeping against the rotation axis while the rows are measured in turn. Over a full turn
+every ray is measured twice, at (dty, :math:`\omega`) and at (:math:`2y_0 -` dty, :math:`\omega + 180°`) through the
+reflections' Friedel mates, and the mismatch between a row and its mirrored row gives :math:`y_0` and the part of the
+drift odd about the time row :math:`y_0` was measured (:mod:`anri.index.drift`). The even part, and a constant shift
+of the whole map, are not seen by the pairs.
+
+**Filter: the drift is smoothed over rows.** Each row's :math:`(s_k, c_k)` from the pairs is noisy (0.05 µm per row
+at 0.2 µm steps on Renk_a of ihma936), and the fit reads each voxel's offset from its nearest row, which is exact only
+for offsets that change little from row to row. The fit therefore gets a running mean over ``window`` rows (31),
+each measured row weighted by the inverse of its variance, and rows without a measurement take the nearest smoothed
+value (:func:`anri.index.drift.smooth`). It couples the rows' drift, not any voxel's orientation or strain. It removes
+drift varying faster than about ``window`` rows: a real slip is spread over ``window`` rows, and near the scan's ends
+the window holds fewer rows, so the mean leans towards the interior. The unfiltered per-row values are kept beside it
+(``drift_s_row``, ``drift_c_row`` in the fit file), and :func:`anri.index.drift.roughness` checks the per-row values,
+not the smoothed ones, for jumps.
 
 What is left out
 ----------------

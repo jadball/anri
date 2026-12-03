@@ -93,6 +93,13 @@ def _histogram_options(p: argparse.ArgumentParser) -> None:
     )
     p.add_argument("--pol-factor", type=float, default=1.0, help="degree of horizontal polarisation of the beam, for "
                    "the predicted intensities (default 1)")  # fmt: skip
+    p.add_argument("--intensity", choices=["lorentz_polarisation", "polarisation", "none"],
+                   default="lorentz_polarisation", help="the predicted intensities' factors besides |F|^2 (default "
+                   "lorentz_polarisation; e.g. none for simulated data without them)")  # fmt: skip
+    p.add_argument("--bins", type=float, nargs=2, default=[0.5, 0.25], metavar=("ETA", "OMEGA"), help="the lit "
+                   "histogram's bins, deg (default 0.5 0.25); 360 must be a whole number of eta bins")  # fmt: skip
+    p.add_argument("--fit-factor", type=int, nargs=2, default=[2, 4], metavar=("ETA", "OMEGA"), help="the fit's "
+                   "bins as multiples of the lit bins (default 2 4: 1 x 1 deg)")  # fmt: skip
     p.add_argument("--gridstep", type=int, default=1, help="voxel = gridstep x dty step; data rows are summed in groups "
                    "of gridstep to match (default 1)")  # fmt: skip
     p.add_argument("--check", action="store_true", help="print the resolved paths and parameters, then stop")
@@ -120,18 +127,22 @@ def _censor_option(p: argparse.ArgumentParser) -> None:
                    "3 pixels per spot x the smallest recorded pixel; 0: empty bins are zeros)")  # fmt: skip
 
 
+def _stop_options(p: argparse.ArgumentParser) -> None:
+    p.add_argument("--rtol", type=float, default=1e-6, help="stop each MLEM (the filter's global fit, its refinement "
+                   "rounds and each level of the voxel fit) once the estimated deviance still to fall, and the "
+                   "deviance's fall over an iteration, are at most this times the deviance, twice running (default "
+                   "1e-6; relative, so the same in any units of the data)")  # fmt: skip
+    p.add_argument("--max-iter", type=int, default=1000, help="at most this many SQUAREM iterations (3 MLEM updates "
+                   "each) in each of those fits (default 1000, a guard on cost). A fit that reaches it before --rtol is "
+                   "logged as not converged: stopping early is a filter")  # fmt: skip
+
+
 def _filter_options(p: argparse.ArgumentParser) -> None:
-    p.add_argument("--prune", choices=("likelihood", "completeness"), default="likelihood",
-                   help="keep orientations by the likelihood ratio of a global orientation fit (default; intensity-aware), "
-                   "or by completeness alone")  # fmt: skip
-    p.add_argument("--min-comp", type=float, help="completeness needed: with --prune completeness, default halfway "
-                   "between the grid's median (the chance level) and its maximum; with --prune likelihood, default the "
-                   "chance level (raising it drops decoys, and small grains, which have lower completeness)")  # fmt: skip
+    p.add_argument("--min-comp", type=float, help="completeness needed to enter the global orientation fit, which keeps "
+                   "orientations by their likelihood ratio (default the chance level; raising it drops decoys, and small "
+                   "grains, which have lower completeness)")  # fmt: skip
     p.add_argument("--min-lr", type=float, default=25.0, help="likelihood ratio needed to keep an orientation (default 25, "
                    "about 5 sigma)")  # fmt: skip
-    p.add_argument("--filter-iter", type=int, default=300, help="at most this many SQUAREM iterations in the global "
-                   "orientation fit, and in the fit stage's refinement rounds (default 300). A fit that reaches it first "
-                   "is logged as not converged: stopping early is a filter")  # fmt: skip
 
 
 def _y0(v: str) -> float | str:
@@ -143,24 +154,13 @@ def _fit_options(p: argparse.ArgumentParser) -> None:
                    "the Friedel pairs of a full turn (default: the DataSet's y0)")  # fmt: skip
     p.add_argument("--drift", choices=["pairs"], help="follow the sample's drift against the rotation axis, measured per "
                    "dty row from the Friedel pairs and smoothed over 31 rows (default: none)")  # fmt: skip
-    p.add_argument(
-        "--iter",
-        dest="n_iter",
-        type=int,
-        default=10,
-        help="at most this many MLEM iterations at each level and after each pricing round, SQUAREM-accelerated (3 MLEM "
-        "updates each; default 10). A level that reaches it before --tol is logged as not converged: "
-        "stopping early is a filter",
-    )
     p.add_argument("--price-rounds", type=int, default=1, help="at the last level, price every orientation in every "
                    "voxel after the fit, add those that would raise the likelihood and refit, up to this many times, then "
                    "check once more: the log says whether the map is the maximum likelihood over every orientation "
                    "(default 1; 0: the check only; -1: none)")  # fmt: skip
     p.add_argument("--price-eps", type=float, default=1e-4, help="the pricing check's precision: no orientation "
                    "outside the candidates could lower the deviance by more than 2 x this per photon (default 1e-4)")  # fmt: skip
-    p.add_argument("--tol", type=float, default=1.0, help="stop each level's MLEM once the estimated deviance still to "
-                   "fall is at most this (default 1: a likelihood ratio the data cannot tell from the optimum)")  # fmt: skip
-    p.add_argument("--cand", type=int, default=256, help="candidate orientations per voxel (default 256)")
+    p.add_argument("--cand", type=int, default=128, help="candidate orientations per voxel (default 128)")
     p.add_argument("--refine-to", type=float, default=0.3, help="refine the filter's orientations on the row-summed "
                    "data until their worst-case error is at most this (deg), before any voxel is fitted (default 0.3, "
                    "a third of the 1 deg bins; 0: the grid's orientations as they are)")  # fmt: skip
@@ -241,12 +241,14 @@ def parser() -> argparse.ArgumentParser:
     _filter_options(f)
     _keep_option(f)
     _censor_option(f)
+    _stop_options(f)
     f.add_argument("--out", help="output file (default: the source's name with _filter)")
 
     m = sub.add_parser("fit", parents=[common], help="occupancies of orientations per voxel, coarse to fine")
     m.add_argument("source", help="a filter stage file")
     _fit_options(m)
     _censor_option(m)
+    _stop_options(m)
     m.add_argument("--out", help="output file (default: the source's name with _fit)")
 
     q = sub.add_parser("populations", parents=[common], help="orientation populations, TensorMap and entries")
@@ -262,6 +264,7 @@ def parser() -> argparse.ArgumentParser:
     _fit_options(r)
     _populations_options(r)
     _censor_option(r)
+    _stop_options(r)
     r.add_argument("--outdir", default=".")
 
     o = sub.add_parser("powder", parents=[dataset, common], help="export the scan as a powder pattern (.h5 and .xye)")
@@ -320,7 +323,7 @@ def main() -> None:
         source = ix.stages.stage_histogram(
             args.analysisroot, args.sample, args.dataset, out, phase=args.phase, parfile=args.parfile,
             rings=args.rings, ring_merge=args.ring_merge, cif=args.cif, tth_tol=args.tth_tol, monitor=args.monitor, dty_source=args.dty_source,
-            frame_dty=not args.no_frame_dty, gridstep=args.gridstep, grid_pad=args.grid_pad, saturation=args.saturation, detector_mask=args.detector_mask, pol_factor=args.pol_factor, check=args.check, command=command, log=log,
+            frame_dty=not args.no_frame_dty, gridstep=args.gridstep, grid_pad=args.grid_pad, saturation=args.saturation, detector_mask=args.detector_mask, pol_factor=args.pol_factor, intensity=args.intensity, bins=tuple(args.bins), fit_factor=tuple(args.fit_factor), check=args.check, command=command, log=log,
         )  # fmt: skip
         if args.check or cmd == "histogram":
             return
@@ -331,11 +334,11 @@ def main() -> None:
         source = ix.stages.stage_search(source, out, grid=args.grid, max_chance=args.max_chance, lit=args.lit,
                                  etacut=args.etacut, command=command, log=log)  # fmt: skip
     if cmd in ("filter", "run"):
-        source = ix.stages.stage_filter(source, out, prune=args.prune, min_comp=args.min_comp, min_lr=args.min_lr,
-                                 keep=args.keep, censor=args.censor, filter_iter=args.filter_iter, command=command,
+        source = ix.stages.stage_filter(source, out, min_comp=args.min_comp, min_lr=args.min_lr,
+                                 keep=args.keep, censor=args.censor, max_iter=args.max_iter, rtol=args.rtol, command=command,
                                  log=log)  # fmt: skip
     if cmd in ("fit", "run"):
-        source = ix.stages.stage_fit(source, out, y0=args.y0, drift=args.drift, cand=args.cand, n_iter=args.n_iter, tol=args.tol,
+        source = ix.stages.stage_fit(source, out, y0=args.y0, drift=args.drift, cand=args.cand, max_iter=args.max_iter, rtol=args.rtol,
                               price_rounds=None if args.price_rounds < 0 else args.price_rounds,
                               price_eps=args.price_eps,
                               refine_to=args.refine_to, levels=args.levels, min_share=args.min_share,

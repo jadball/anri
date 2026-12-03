@@ -143,9 +143,7 @@ From completeness to the fit
 
 Completeness ignores intensity, so a decoy whose spots all fall on other grains' peaks can be complete. The search
 therefore only removes the hopeless: every grid orientation above chance completeness goes on to a global orientation
-fit, which keeps those that measurably improve the likelihood of the row-summed data (:ref:`theory_global_fit`). The
-older route, keeping orientations above halfway from chance to the grid's best completeness, remains as
-``prune="completeness"``.
+fit, which keeps those that measurably improve the likelihood of the row-summed data (:ref:`theory_global_fit`).
 
 **Code:** :func:`anri.index.search.prune`, :func:`anri.index.stages.stage_filter`.
 
