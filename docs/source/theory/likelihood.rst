@@ -237,7 +237,7 @@ changed from run to run.
 The voxel fit
 -------------
 
-The voxel fit has too many unknowns (voxels × kept orientations) to hold. Each voxel keeps :math:`K` candidates (64 by
+The voxel fit has too many unknowns (voxels × kept orientations) to hold. Each voxel keeps :math:`K` candidates (128 by
 default): those with the largest first MLEM update from unit occupancy,
 
 .. math::

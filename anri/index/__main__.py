@@ -160,7 +160,7 @@ def _fit_options(p: argparse.ArgumentParser) -> None:
                    "outside the candidates could lower the deviance by more than 2 x this per photon (default 1e-4)")  # fmt: skip
     p.add_argument("--tol", type=float, default=1.0, help="stop each level's MLEM once the estimated deviance still to "
                    "fall is at most this (default 1: a likelihood ratio the data cannot tell from the optimum)")  # fmt: skip
-    p.add_argument("--cand", type=int, default=256, help="candidate orientations per voxel (default 256)")
+    p.add_argument("--cand", type=int, default=128, help="candidate orientations per voxel (default 128)")
     p.add_argument("--refine-to", type=float, default=0.3, help="refine the filter's orientations on the row-summed "
                    "data until their worst-case error is at most this (deg), before any voxel is fitted (default 0.3, "
                    "a third of the 1 deg bins; 0: the grid's orientations as they are)")  # fmt: skip

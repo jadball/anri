@@ -1022,7 +1022,7 @@ def fit_occupancy(
     pos: ArrayLike,
     scan: dict,
     dims: tuple,
-    k: int = 64,
+    k: int = 128,
     n_iter: int | None = 10,
     block_bytes: float = 1e9,
     qc: int = 16,

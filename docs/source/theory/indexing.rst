@@ -242,6 +242,26 @@ groups of :math:`G` and the voxels are :math:`G` dty steps wide. With :math:`n` 
 
 **Code:** :func:`anri.geom.scan.recon_positions`, :func:`anri.index.mask.voxel_grid`.
 
+The sample's drift
+------------------
+
+With ``drift="pairs"`` (off by default) the fit places row :math:`k` at its nominal dty plus :math:`s_k\sin\omega +
+c_k\cos\omega`: the sample creeping against the rotation axis while the rows are measured in turn. Over a full turn
+every ray is measured twice, at (dty, :math:`\omega`) and at (:math:`2y_0 -` dty, :math:`\omega + 180°`) through the
+reflections' Friedel mates, and the mismatch between a row and its mirrored row gives :math:`y_0` and the part of the
+drift odd about the time row :math:`y_0` was measured (:mod:`anri.index.drift`). The even part, and a constant shift
+of the whole map, are not seen by the pairs.
+
+**Filter: the drift is smoothed over rows.** Each row's :math:`(s_k, c_k)` from the pairs is noisy (0.05 µm per row
+at 0.2 µm steps on Renk_a of ihma936), and the fit reads each voxel's offset from its nearest row, which is exact only
+for offsets that change little from row to row. The fit therefore gets a running mean over ``window`` rows (31),
+each measured row weighted by the inverse of its variance, and rows without a measurement take the nearest smoothed
+value (:func:`anri.index.drift.smooth`). It couples the rows' drift, not any voxel's orientation or strain. It removes
+drift varying faster than about ``window`` rows: a real slip is spread over ``window`` rows, and near the scan's ends
+the window holds fewer rows, so the mean leans towards the interior. The unfiltered per-row values are kept beside it
+(``drift_s_row``, ``drift_c_row`` in the fit file), and :func:`anri.index.drift.roughness` checks the per-row values,
+not the smoothed ones, for jumps.
+
 What is left out
 ----------------
 
