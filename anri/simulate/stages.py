@@ -15,6 +15,7 @@ the ImageD11 files stay as ImageD11 writes them, and the assemble file records h
 
 from __future__ import annotations
 
+import functools
 import glob
 import os
 import re
@@ -794,12 +795,16 @@ def simulate_sparse(
 
 def record(
     frame: np.ndarray, pixel: np.ndarray, lam: np.ndarray, det_shape: tuple[int, int], cut: float = 1,
-    pixels_in_spot: int = PIXELS_IN_SPOT, noise: str = "poisson", seed: int | tuple = 0,
+    pixels_in_spot: int = PIXELS_IN_SPOT, noise: str = "poisson", seed: int | tuple = 0, frame0: int = 0,
 ) -> tuple[np.ndarray, np.ndarray]:  # fmt: skip
     """Record a row's expected light as the detector and ImageD11's segmentation record it.
 
-    A photon count per cell, then the cut and the group rule (:func:`anri.io.imaged11.segment`), as the theory page
-    "What the detector records" models them.
+    A photon count per cell, then the cut and the group rule (:func:`anri.io.imaged11.segment`, as ImageD11's
+    ``lima_segmenter`` does), as the theory page "What the detector records" models them. On the device, a block of
+    frames at a time (:func:`_record_block`): each count is drawn from a key of (seed, frame0 + frame, pixel) alone, so
+    the same seed gives the same counts however the frames are split between calls. The group rule for groups of up
+    to 3 pixels is decided from each pixel's kept neighbours (:func:`_record_block`); larger ones go through
+    :func:`anri.io.imaged11.segment` on the host.
 
     Parameters
     ----------
@@ -817,7 +822,9 @@ def record(
         realisation nor the expected recorded value (which is not an integer, and cannot be written as sparse
         counts): never compare a method's model with rounded data
     seed
-        Seed of the draws (numpy's default generator; anything ``np.random.default_rng`` takes, e.g. (seed, row))
+        Seed of the draws: a non-negative int, or a tuple of them (e.g. (seed, row)), folded into one JAX key
+    frame0
+        Frame number of frame 0 in the whole row (the frames' numbers in the draws' keys)
 
     Returns
     -------
@@ -826,16 +833,92 @@ def record(
     keep: np.ndarray
         [n] bool, the cells recorded
     """
-    if noise == "poisson":
-        counts = np.random.default_rng(seed).poisson(np.asarray(lam, np.float64))
-    elif noise == "round":
-        counts = np.round(np.asarray(lam, np.float64))
-    else:
+    import jax
+
+    if noise not in NOISE:
         msg = f"noise {noise!r}: one of {NOISE}"
         raise ValueError(msg)
-    from anri.io.imaged11 import segment
+    frame, pixel, lam = np.asarray(frame), np.asarray(pixel), np.asarray(lam)
+    n = frame.size
+    counts, keep = np.zeros(n, np.int64), np.zeros(n, bool)
+    if n == 0:
+        return counts, keep
+    key = jax.random.key(0)
+    for k, s in enumerate(np.atleast_1d(np.asarray(seed, np.int64))):
+        key = jax.random.key(int(s)) if k == 0 else jax.random.fold_in(key, int(s))
+    ns, nf = det_shape
+    per_block = max(1, (2**31 - 1) // (ns * nf) - 1)  # frames whose (frame, pixel) keys fit int32
+    group = int(pixels_in_spot) if pixels_in_spot <= 3 else 1  # larger groups: the host's segment below
+    edges = np.flatnonzero(np.diff((frame - frame[0]) // per_block)) + 1
+    for a, b in zip(np.r_[0, edges], np.r_[edges, n]):
+        size = 1 << max(10, int(b - a - 1).bit_length())  # a power of 2: few compiles
+        pad = size - (b - a)
+        f0 = int(frame[a])
+        fr = np.concatenate([frame[a:b] - f0, np.full(pad, per_block + 1)]).astype(np.int32)  # padding sorts last
+        px = np.concatenate([pixel[a:b], np.zeros(pad)]).astype(np.int32)
+        lm = np.concatenate([lam[a:b], np.zeros(pad)]).astype(np.float32)
+        c, kp = _record_block(fr, px, lm, b - a, key, frame0 + f0, float(cut), ns, nf, group, noise == "poisson")
+        counts[a:b], keep[a:b] = np.asarray(c)[: b - a], np.asarray(kp)[: b - a]
+    if pixels_in_spot > 3:
+        from anri.io.imaged11 import segment
 
-    return counts, segment(frame, pixel, counts, det_shape, cut, pixels_in_spot)
+        keep = segment(frame, pixel, counts, det_shape, cut, pixels_in_spot)
+    return counts, keep
+
+
+def _record_block(
+    frame: np.ndarray, pixel: np.ndarray, lam: np.ndarray, n: int, key: Any, frame0: int, cut: float, ns: int,  # noqa: ANN401
+    nf: int, group: int, poisson: bool,
+) -> tuple:  # fmt: skip
+    """Return the counts and the recorded mask of one block of frames, on the device (see :func:`record`).
+
+    ``frame`` is relative to the block's first frame (whose number in the row is ``frame0``), so that frame x
+    pixels-per-frame + pixel fits int32; the first n cells are real, the rest padding (sorted last). The group rule
+    for ``group`` <= 3 is local: a kept pixel's 8-connected group of kept pixels has at least 2 pixels if it has a
+    kept neighbour, and at least 3 if it has two, or one neighbour that has two (its group then reaches a third pixel
+    through that neighbour, its only way out); so ``segment`` is not needed for ImageD11's default of 3.
+    """
+    return _record_jit()(frame, pixel, lam, n, key, frame0, cut, ns, nf, group, poisson)
+
+
+@functools.cache
+def _record_jit() -> Callable:
+    """Build the jitted body of :func:`_record_block`, once, on first use (no JAX at import time)."""
+    import jax
+    import jax.numpy as jnp
+
+    @functools.partial(jax.jit, static_argnames=("ns", "nf", "group", "poisson"))
+    def body(frame: jax.Array, pixel: jax.Array, lam: jax.Array, n: jax.Array, key: jax.Array, frame0: jax.Array,
+             cut: jax.Array, ns: int, nf: int, group: int, poisson: bool) -> tuple:  # fmt: skip
+        real = jnp.arange(frame.shape[0]) < n
+        if poisson:  # one key per (frame number in the row, pixel): the same draw however the frames are split
+            keys = jax.vmap(lambda f, p: jax.random.fold_in(jax.random.fold_in(key, frame0 + f), p))(frame, pixel)
+            counts = jax.vmap(jax.random.poisson)(keys, lam)
+        else:
+            counts = jnp.round(lam).astype(jnp.int32)
+        counts = jnp.where(real, counts, 0)
+        kept = real & (counts > cut)
+        if group <= 1:
+            return counts, kept
+        cell = frame * (ns * nf) + pixel  # sorted
+        r, c = pixel // nf, pixel % nf
+        deg = jnp.zeros(frame.shape[0], jnp.int32)
+        other = jnp.zeros(frame.shape[0], jnp.int32)  # a kept neighbour (the only one where deg == 1)
+        for dr in (-1, 0, 1):
+            for dc in (-1, 0, 1):
+                if dr == dc == 0:
+                    continue
+                inside = (r + dr >= 0) & (r + dr < ns) & (c + dc >= 0) & (c + dc < nf)
+                q = cell + dr * nf + dc
+                at = jnp.minimum(jnp.searchsorted(cell, q), cell.shape[0] - 1)
+                hit = kept & inside & (cell[at] == q) & kept[at]
+                deg = deg + hit
+                other = jnp.where(hit, at, other)
+        if group == 2:
+            return counts, kept & (deg >= 1)
+        return counts, kept & ((deg >= 2) | ((deg == 1) & (deg[other] >= 2)))
+
+    return body
 
 
 def _pad_frames(
@@ -925,18 +1008,18 @@ def write_rendered_rows(
             row = make_row(om, dt, tr)
             frame, pixel, value, rstats = render_phases(phases, geom, row, det_shape, **render_kwargs)
             real = frame < b - a  # padding frames are dropped (frames are sorted)
-            parts.append((frame[real] + a, pixel[real], value[real]))
+            frame, pixel, value = frame[real], pixel[real], value[real]
+            counts, keep = record(frame, pixel, value, det_shape, cut, pixels_in_spot, noise, (seed, i), a)
+            parts.append((frame[keep] + a, pixel[keep], counts[keep]))  # each call's frames recorded as they come
             stats["n_peaks"][i] += rstats["n_peaks"]
             inside = np.asarray(rstats["in_range"]) >= 0.5
             stats["n_outside"][i] += int(np.sum(~inside))
             if inside.any():
                 share = (np.asarray(rstats["captured"])[inside] / rstats["in_range"][inside]).min()
                 stats["captured_min"][i] = min(stats["captured_min"][i], share)
-        frame, pixel, value = (np.concatenate(x) for x in zip(*parts))  # frames in order: still sorted
-        counts, keep = record(frame, pixel, value, det_shape, cut, pixels_in_spot, noise, (seed, i))
+        frame, pixel, counts = (np.concatenate(x) for x in zip(*parts))  # frames in order: still sorted
         stats["n_pixels"][i] = write_scan(
-            hout, f"{i + 1}.1", frame[keep], pixel[keep], counts[keep], omega[i], dty[i], det_shape, omega_motor,
-            dty_motor,
+            hout, f"{i + 1}.1", frame, pixel, counts, omega[i], dty[i], det_shape, omega_motor, dty_motor
         )
         if log is not None:
             log(f"row {i} (dty {float(np.mean(dty[i])):.4g}): {stats['n_peaks'][i]} peaks ({stats['n_outside'][i]} "

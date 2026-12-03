@@ -40,6 +40,61 @@ def two_phase_map(folder):
     return path
 
 
+def clustered_pixels(rng, n_frames=6, det_shape=(40, 50), n_blobs=60):
+    """Sparse pixels sorted by (frame, pixel): blobs of 1 to 9 pixels, some touching, and their light."""
+    ns, nf = det_shape
+    cells = set()
+    for _ in range(n_blobs):
+        f, r, c = rng.integers(0, n_frames), rng.integers(0, ns), rng.integers(0, nf)
+        h, w = rng.integers(1, 4, 2)
+        cells.update((f, (r + i) * nf + (c + j)) for i in range(h) for j in range(w) if r + i < ns and c + j < nf)
+    frame, pixel = np.array(sorted(cells)).T
+    return frame, pixel, rng.uniform(0.0, 4.0, frame.size)  # many counts at or below the cuts
+
+
+class TestRecord(unittest.TestCase):
+    """record on the device: ImageD11's segmentation (as segment), and counts reproducible from the seed."""
+
+    def test_same_as_segment(self):
+        from anri.io.imaged11 import segment
+
+        rng = np.random.default_rng(4)
+        shape = (40, 50)
+        frame, pixel, lam = clustered_pixels(rng, det_shape=shape)
+        for cut in (0, 1, 2):
+            for m in (1, 2, 3, 4):
+                counts, keep = sim.stages.record(frame, pixel, lam, shape, cut, m, noise="round")
+                np.testing.assert_array_equal(counts, np.round(lam))
+                np.testing.assert_array_equal(keep, segment(frame, pixel, counts, shape, cut, m), (cut, m))
+        self.assertGreater(segment(frame, pixel, np.round(lam), shape, 1, 3).sum(), 30)
+
+    def test_reproducible_however_split(self):
+        rng = np.random.default_rng(5)
+        shape = (40, 50)
+        frame, pixel, lam = clustered_pixels(rng, det_shape=shape)
+        lam = lam * 20
+        whole = sim.stages.record(frame, pixel, lam, shape, seed=(7, 2))
+        again = sim.stages.record(frame, pixel, lam, shape, seed=(7, 2))
+        np.testing.assert_array_equal(whole[0], again[0])
+        split = 3  # frames 0-2, then 3-5 numbered from 0 in their own call
+        a, b = frame < split, frame >= split
+        first = sim.stages.record(frame[a], pixel[a], lam[a], shape, seed=(7, 2))
+        second = sim.stages.record(frame[b] - split, pixel[b], lam[b], shape, seed=(7, 2), frame0=split)
+        np.testing.assert_array_equal(np.concatenate([first[0], second[0]]), whole[0])
+        np.testing.assert_array_equal(np.concatenate([first[1], second[1]]), whole[1])
+        other = sim.stages.record(frame, pixel, lam, shape, seed=(8, 2))
+        self.assertFalse(np.array_equal(other[0], whole[0]))
+
+    def test_poisson(self):
+        n, lam = 200_000, 30.0
+        frame = np.zeros(n, int)
+        pixel = np.arange(n)
+        counts, _ = sim.stages.record(frame, pixel, np.full(n, lam), (1000, 1000), seed=3)
+        sd_mean = np.sqrt(lam / n)  # the sample mean's standard deviation
+        self.assertLess(abs(counts.mean() - lam), 5 * sd_mean)
+        self.assertLess(abs(counts.var() / lam - 1.0), 5 * np.sqrt(2 / n))  # the variance's, relative
+
+
 class TestCommandLine(unittest.TestCase):
     def test_run_dataset_names(self):
         # run's positional output dataset and --dataset (an input DataSet to simulate) are separate (issue #25)
