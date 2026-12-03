@@ -847,7 +847,8 @@ def record(
     for k, s in enumerate(np.atleast_1d(np.asarray(seed, np.int64))):
         key = jax.random.key(int(s)) if k == 0 else jax.random.fold_in(key, int(s))
     ns, nf = det_shape
-    per_block = max(1, (2**31 - 1) // (ns * nf) - 1)  # frames whose (frame, pixel) keys fit int32
+    # frames whose (frame, pixel) keys fit int32, and whose dense neighbour arrays (one byte a cell) take <= 512 MB
+    per_block = max(1, min((2**31 - 1) // (ns * nf) - 1, 2**29 // (ns * nf)))
     group = int(pixels_in_spot) if pixels_in_spot <= 3 else 1  # larger groups: the host's segment below
     edges = np.flatnonzero(np.diff((frame - frame[0]) // per_block)) + 1
     for a, b in zip(np.r_[0, edges], np.r_[edges, n]):
@@ -857,7 +858,9 @@ def record(
         fr = np.concatenate([frame[a:b] - f0, np.full(pad, per_block + 1)]).astype(np.int32)  # padding sorts last
         px = np.concatenate([pixel[a:b], np.zeros(pad)]).astype(np.int32)
         lm = np.concatenate([lam[a:b], np.zeros(pad)]).astype(np.float32)
-        c, kp = _record_block(fr, px, lm, b - a, key, frame0 + f0, float(cut), ns, nf, group, noise == "poisson")
+        nfr = 1 << int(frame[b - 1] - f0).bit_length()  # frames spanned, up to a power of 2: few compiles
+        c, kp = _record_block(fr, px, lm, b - a, key, frame0 + f0, float(cut), ns, nf, nfr, group,
+                              noise == "poisson")  # fmt: skip
         counts[a:b], keep[a:b] = np.asarray(c)[: b - a], np.asarray(kp)[: b - a]
     if pixels_in_spot > 3:
         from anri.io.imaged11 import segment
@@ -868,7 +871,7 @@ def record(
 
 def _record_block(
     frame: np.ndarray, pixel: np.ndarray, lam: np.ndarray, n: int, key: Any, frame0: int, cut: float, ns: int,  # noqa: ANN401
-    nf: int, group: int, poisson: bool,
+    nf: int, nfr: int, group: int, poisson: bool,
 ) -> tuple:  # fmt: skip
     """Return the counts and the recorded mask of one block of frames, on the device (see :func:`record`).
 
@@ -876,9 +879,10 @@ def _record_block(
     pixels-per-frame + pixel fits int32; the first n cells are real, the rest padding (sorted last). The group rule
     for ``group`` <= 3 is local: a kept pixel's 8-connected group of kept pixels has at least 2 pixels if it has a
     kept neighbour, and at least 3 if it has two, or one neighbour that has two (its group then reaches a third pixel
-    through that neighbour, its only way out); so ``segment`` is not needed for ImageD11's default of 3.
+    through that neighbour, its only way out); so ``segment`` is not needed for ImageD11's default of 3. Neighbours
+    are read from a dense array of the block's ``nfr`` frames (static: a power of 2 at least the frames spanned).
     """
-    return _record_jit()(frame, pixel, lam, n, key, frame0, cut, ns, nf, group, poisson)
+    return _record_jit()(frame, pixel, lam, n, key, frame0, cut, ns, nf, nfr, group, poisson)
 
 
 @functools.cache
@@ -887,9 +891,9 @@ def _record_jit() -> Callable:
     import jax
     import jax.numpy as jnp
 
-    @functools.partial(jax.jit, static_argnames=("ns", "nf", "group", "poisson"))
+    @functools.partial(jax.jit, static_argnames=("ns", "nf", "nfr", "group", "poisson"))
     def body(frame: jax.Array, pixel: jax.Array, lam: jax.Array, n: jax.Array, key: jax.Array, frame0: jax.Array,
-             cut: jax.Array, ns: int, nf: int, group: int, poisson: bool) -> tuple:  # fmt: skip
+             cut: jax.Array, ns: int, nf: int, nfr: int, group: int, poisson: bool) -> tuple:  # fmt: skip
         real = jnp.arange(frame.shape[0]) < n
         if poisson:  # one key per (frame number in the row, pixel): the same draw however the frames are split
             keys = jax.vmap(lambda f, p: jax.random.fold_in(jax.random.fold_in(key, frame0 + f), p))(frame, pixel)
@@ -900,23 +904,25 @@ def _record_jit() -> Callable:
         kept = real & (counts > cut)
         if group <= 1:
             return counts, kept
-        cell = frame * (ns * nf) + pixel  # sorted
+        # neighbours looked up in a dense per-cell array of the block's frames (one read each, not a search): first
+        # whether each is kept, giving deg; then deg + 1 of the kept ones, to see a deg == 1 pixel's neighbour's deg
+        cell = frame * (ns * nf) + pixel
+        size = nfr * ns * nf
         r, c = pixel // nf, pixel % nf
-        deg = jnp.zeros(frame.shape[0], jnp.int32)
-        other = jnp.zeros(frame.shape[0], jnp.int32)  # a kept neighbour (the only one where deg == 1)
-        for dr in (-1, 0, 1):
-            for dc in (-1, 0, 1):
-                if dr == dc == 0:
-                    continue
-                inside = (r + dr >= 0) & (r + dr < ns) & (c + dc >= 0) & (c + dc < nf)
-                q = cell + dr * nf + dc
-                at = jnp.minimum(jnp.searchsorted(cell, q), cell.shape[0] - 1)
-                hit = kept & inside & (cell[at] == q) & kept[at]
-                deg = deg + hit
-                other = jnp.where(hit, at, other)
+        steps = [(dr, dc) for dr in (-1, 0, 1) for dc in (-1, 0, 1) if (dr, dc) != (0, 0)]
+
+        def look(dense: jax.Array) -> list:
+            return [jnp.where((r + dr >= 0) & (r + dr < ns) & (c + dc >= 0) & (c + dc < nf),
+                              dense.at[cell + dr * nf + dc].get(mode="fill", fill_value=0), 0)
+                    for dr, dc in steps]  # fmt: skip
+
+        dense = jnp.zeros(size, jnp.uint8).at[cell].max(kept.astype(jnp.uint8), mode="drop")
+        deg = jnp.where(kept, sum(x.astype(jnp.int32) for x in look(dense)), 0)
         if group == 2:
             return counts, kept & (deg >= 1)
-        return counts, kept & ((deg >= 2) | ((deg == 1) & (deg[other] >= 2)))
+        dense = jnp.zeros(size, jnp.uint8).at[cell].max(jnp.where(kept, deg + 1, 0).astype(jnp.uint8), mode="drop")
+        two = jnp.any(jnp.stack([x >= 3 for x in look(dense)]), 0)  # a kept neighbour with two kept neighbours
+        return counts, kept & ((deg >= 2) | ((deg == 1) & two))
 
     return body
 

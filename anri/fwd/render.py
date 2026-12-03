@@ -771,22 +771,30 @@ def _compact(frame: jax.Array, pixel: jax.Array, value: jax.Array) -> tuple[jax.
     return frame, pixel, value, jnp.sum(keep)
 
 
-@jax.jit
-def _merge(frame: jax.Array, pixel: jax.Array, value: jax.Array) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:
+@partial(jax.jit, static_argnames=("npix",))
+def _merge(
+    frame: jax.Array, pixel: jax.Array, value: jax.Array, npix: int = 0
+) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:  # fmt: skip
     """Drop unused cells and zeros, then sum duplicate (frame, pixel)s: sorted, unique ones first.
 
     The merge on the device (GPUs), per batch; :func:`_merge_host` is the same merge on the host, across batches and
     devices (and the only one on CPUs, where XLA's sort is ~3x slower than NumPy's). The two must agree (tested).
     Neighbouring voxels light up the same pixels, so a batch has many duplicates (~100x for a grain). Merging them
     here means only the unique pixels go to the host. Returns fixed-size arrays plus the number of leading entries
-    that are used.
+    that are used. With ``npix`` (pixels per frame, static), the caller promises frame x npix + pixel < 2^31 - 1:
+    the sort is then on that one int32 key, which XLA:GPU sorts by radix (~3x faster than two keys); same result.
     """
     frame, pixel, value = frame.ravel(), pixel.ravel(), value.ravel()
     keep = (frame >= 0) & (value > 0)
     last = jnp.iinfo(jnp.int32).max  # dropped entries sort to the end
-    frame, pixel, value = jax.lax.sort(
-        (jnp.where(keep, frame, last), jnp.where(keep, pixel, last), jnp.where(keep, value, 0.0)), num_keys=2
-    )
+    if npix:
+        key, value = jax.lax.sort((jnp.where(keep, frame * npix + pixel, last), jnp.where(keep, value, 0.0)),
+                                  num_keys=1)  # fmt: skip
+        frame, pixel = jnp.where(key != last, key // npix, last), jnp.where(key != last, key % npix, last)
+    else:
+        frame, pixel, value = jax.lax.sort(
+            (jnp.where(keep, frame, last), jnp.where(keep, pixel, last), jnp.where(keep, value, 0.0)), num_keys=2
+        )
     n = frame.shape[0]
     new = jnp.ones(n, bool).at[1:].set((frame[1:] != frame[:-1]) | (pixel[1:] != pixel[:-1])) & (frame != last)
     unique = jnp.cumsum(new) - 1  # index of each entry's unique (frame, pixel)
@@ -805,20 +813,20 @@ def _append(buf_f: jax.Array, buf_p: jax.Array, buf_v: jax.Array, off: jax.Array
                  for b, x in ((buf_f, frame), (buf_p, pixel), (buf_v, value)))  # fmt: skip
 
 
-@jax.jit
-def _merge_first(frame: jax.Array, pixel: jax.Array, value: jax.Array, n: jax.Array) -> tuple:
+@partial(jax.jit, static_argnames=("npix",))
+def _merge_first(frame: jax.Array, pixel: jax.Array, value: jax.Array, n: jax.Array, npix: int = 0) -> tuple:
     """:func:`_merge` of the first n entries; the rest are dropped."""
     keep = jnp.arange(frame.shape[0]) < n
-    return _merge(jnp.where(keep, frame, -1), pixel, jnp.where(keep, value, 0.0))
+    return _merge(jnp.where(keep, frame, -1), pixel, jnp.where(keep, value, 0.0), npix)
 
 
-def _merge_device(items: list) -> tuple:
+def _merge_device(items: list, npix: int = 0) -> tuple:
     """Merge batches of sparse pixels on one device into one: unique (frame, pixel)s, sorted, values summed.
 
     ``items`` are (frame, pixel, value, count) device arrays, each batch's first count entries used (as
     :func:`_merge` and :func:`_render_sharded` leave them). One transfer of the counts to the host, then the batches
     copied into one buffer (a power of 2 in size, so few compiles) and :func:`_merge` on it. Returns the same,
-    one item.
+    one item. ``npix`` as :func:`_merge`.
     """
     counts = [int(np.asarray(c).sum()) for c in jax.device_get([it[3] for it in items])]
     total = sum(counts)
@@ -831,7 +839,7 @@ def _merge_device(items: list) -> tuple:
         if c:
             buf = _append(*buf, jnp.int32(off), f, p, v)
             off += c
-    return _merge_first(*buf, off)
+    return _merge_first(*buf, off, npix)
 
 
 def _merge_host(
@@ -1682,8 +1690,14 @@ def _splat_add(
             return w, u0.astype(jnp.int32), u - u0
 
         def items(i: jax.Array) -> tuple:
-            """Voxel peaks i * _SPLAT_CHUNK, ...: their spots, entries, and which are real."""
-            idx = i * _SPLAT_CHUNK + jnp.arange(_SPLAT_CHUNK, dtype=cum.dtype)
+            """Voxel peaks i * _SPLAT_CHUNK, ...: their spots, entries, and which are real.
+
+            Interleaved: the chunk's lane j takes its voxel peak (j % 32) * (_SPLAT_CHUNK / 32) + j // 32, so that the
+            32 lanes of a GPU warp take voxels far apart in a grain, whose adds land on different pixels (neighbouring
+            voxels' adds on the same pixel queue up). The same voxel peaks, in another order.
+            """
+            j = jnp.arange(_SPLAT_CHUNK, dtype=cum.dtype)
+            idx = i * _SPLAT_CHUNK + (j % 32) * (_SPLAT_CHUNK // 32) + j // 32
             ok = idx < total
             k = jnp.minimum(jnp.searchsorted(cum, idx, side="right"), cum.shape[0] - 1)  # each voxel peak's spot
             e = jnp.where(ok, st[k] + idx - (cum[k] - n[k]), 0)  # its entry
@@ -2075,6 +2089,8 @@ def render_row(
     parts = []
     on_device = splat and mesh.size == 1 and mesh.devices.flat[0].platform != "cpu"
     held: list = []
+    cells = row_j["omega_sorted"].shape[0] * det_shape[0] * det_shape[1]
+    npix = det_shape[0] * det_shape[1] if cells < 2**31 - 1 else 0  # the merge's one-key sort, when the keys fit
 
     def sink(frame: jax.Array, pixel: jax.Array, value: jax.Array, count: jax.Array, per_shard: int) -> None:
         if not on_device:
@@ -2082,7 +2098,7 @@ def render_row(
             return
         held.append((frame, pixel, value, count))
         if sum(it[0].size for it in held) * 12 > _DEVICE_MERGE_BYTES:
-            held[:] = [_merge_device(held)]
+            held[:] = [_merge_device(held, npix)]
 
     for frac, sd in psf_mix or [(1.0, None)]:
         ent_k, geom_k, stats_k = entries, geom, stats
@@ -2110,7 +2126,7 @@ def render_row(
     if on_device and not held:
         frame, pixel, value = np.zeros(0, np.int32), np.zeros(0, np.int32), np.zeros(0, np.float32)
     elif on_device:
-        f, p, v, n = _merge_device(held)
+        f, p, v, n = _merge_device(held, npix)
         n = np.asarray([int(n)])
         frame, pixel, value = (_valid_from_shards(x, n, x.size) for x in (f, p, v))
     else:

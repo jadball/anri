@@ -835,12 +835,13 @@ class TestMerge(unittest.TestCase):
         pixel = rng.integers(0, npix, n).astype(np.int32)  # few pixels, so many duplicates
         value = rng.exponential(1.0, n)
         value[::7] = 0.0  # zeros are dropped
-        fr, px, val, count = (np.asarray(x) for x in _merge(frame, pixel, value))
         c_fr, c_px, c_val, c_count = (np.asarray(x) for x in _compact(frame, pixel, value))
         h_fr, h_px, h_val = _merge_host(c_fr[:c_count], c_px[:c_count], c_val[:c_count], npix)
-        np.testing.assert_array_equal(fr[:count], h_fr)
-        np.testing.assert_array_equal(px[:count], h_px)
-        np.testing.assert_allclose(val[:count], h_val, rtol=16 * EPS)  # sums of the same values, in another order
+        for key in (0, npix):  # sorted on (frame, pixel), or on one key frame x npix + pixel
+            fr, px, val, count = (np.asarray(x) for x in _merge(frame, pixel, value, key))
+            np.testing.assert_array_equal(fr[:count], h_fr)
+            np.testing.assert_array_equal(px[:count], h_px)
+            np.testing.assert_allclose(val[:count], h_val, rtol=16 * EPS)  # sums of the same values, in another order
         self.assertTrue(np.all(h_fr >= 0) and np.all(np.diff(h_fr.astype(np.int64) * npix + h_px) > 0))
         # merging the device's output again on the host changes nothing (render_row does both on GPUs)
         again = _merge_host(fr[:count], px[:count], val[:count], npix)
@@ -859,11 +860,12 @@ class TestMerge(unittest.TestCase):
             items.append(_merge(frame, pixel, value))
             keep = (frame >= 0) & (value > 0)
             everything.append((frame[keep], pixel[keep], value[keep]))
-        f, p, v, n = (np.asarray(x) for x in _merge_device(items))
         h_fr, h_px, h_val = _merge_host(*(np.concatenate(x) for x in zip(*everything)), npix)
-        np.testing.assert_array_equal(f[:n], h_fr)
-        np.testing.assert_array_equal(p[:n], h_px)
-        np.testing.assert_allclose(v[:n], h_val, rtol=64 * np.finfo(np.float32).eps)  # float32 sums, another order
+        for key in (0, npix):  # two keys, or one
+            f, p, v, n = (np.asarray(x) for x in _merge_device(items, key))
+            np.testing.assert_array_equal(f[:n], h_fr)
+            np.testing.assert_array_equal(p[:n], h_px)
+            np.testing.assert_allclose(v[:n], h_val, rtol=64 * np.finfo(np.float32).eps)  # float32 sums, another order
 
     def test_valid_from_shards_compiles_few_shapes(self):
         """The valid elements of each shard, sliced in a few bucketed lengths, not one per count (issue #35)."""
