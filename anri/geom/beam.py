@@ -83,9 +83,9 @@ def _smoothed(order: int, x: ArrayLike, width: ArrayLike, sigma: ArrayLike) -> j
     Both ends of the flat top are evaluated as one array (callers stack their points too): each call of the ramp
     integrals inlines a copy of ndtr, and the beam weight is differentiated twice in the renderer.
 
-    The ramp integrals are evaluated at -|x| only, where they are small (:eq:`int-even`: P1(x) = 1 - P1(-x),
+    The ramp integrals are evaluated at ``-|x|`` only, where they are small (:eq:`int-even`: P1(x) = 1 - P1(-x),
     P2(x) = x + P2(-x)); at large x they grow like x and differences of them would cancel. Selected by a where,
-    whose branches are both exact, so derivatives of every order are right at x = 0 (-|x| would lose the second).
+    whose branches are both exact, so derivatives of every order are right at x = 0 (``-|x|`` would lose the second).
     """
     x, width, sigma = jnp.asarray(x), jnp.asarray(width), jnp.asarray(sigma)
     gauss = width < 0.01 * sigma
