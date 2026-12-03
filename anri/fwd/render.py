@@ -1631,7 +1631,8 @@ def _splat_kernels(
         fast pixel of the kernel at cell (0, 0) (i0, j0), [nd S, wo] each; which window frames are in the scan
         [nd S, wo]; captured and in_range [nd S], as render_peaks gives them; the light beyond each face of the
         kernel's window and its decay [nd S, 6] (:func:`_faces`); whether the spot can be added factored [nd S]
-        (:func:`_flat_spot`)
+        (:func:`_flat_spot`); the Jacobian [nd S, 2, 3] of the spot's detector centroid (slow, fast) in the voxel's
+        position and its value at the origin [nd S, 2], for :func:`_splat_add`
     """
     wo = window[0]
     nfr = row["omega_sorted"].shape[0]
@@ -1651,12 +1652,21 @@ def _splat_kernels(
             captured = jnp.sum(jnp.where(real[:, None, None], frac, 0.0))
             kernel = jnp.where(real[:, None, None] & valid, frac * f2[h] * _peak_factors(ubi, hkl, etasign, g), 0.0)
             face = jnp.concatenate([f_o, jnp.sum(f_fr, 0)])
-            return kernel, fclip, om_fr, i0, j0, real, captured, in_range, face, decay, _flat_spot(ent, e, om_fr, fclip, g, r)
+
+            # the spot's centroid is affine in the voxel's position (see _spot_bounds): its value at the origin and its
+            # (exact) Jacobian, for _splat_add, rather than the Ewald solution and the ray for every voxel
+            def cen2(p: jax.Array) -> jax.Array:
+                return _centroid(ubi, p, hkl, etasign, g["wavelength"], 0.0, 0.0, r["dty_mid"], g)[0][:2]
+
+            zero = jnp.zeros(3, ent["pos"].dtype)
+            jac, c0 = jax.jacfwd(cen2)(zero), cen2(zero)
+            flat = _flat_spot(ent, e, om_fr, fclip, g, r)
+            return kernel, fclip, om_fr, i0, j0, real, captured, in_range, face, decay, flat, jac, c0
 
         return jax.vmap(one)(se, sh, sb, so)
 
     specs = (P("d"),) * 4 + (P(),) * 5
-    return shard_map(local, mesh=mesh, in_specs=specs, out_specs=(P("d"),) * 11)(
+    return shard_map(local, mesh=mesh, in_specs=specs, out_specs=(P("d"),) * 13)(
         spot_entry, spot_hkl, spot_branch, spot_origin, entries, hkls, F2, geom, row
     )
 
@@ -1670,8 +1680,8 @@ def _splat_tiles(shape: tuple, dtype: Any, mesh: Mesh) -> jax.Array:  # noqa: AN
 @partial(jax.jit, static_argnames=("use_perm", "flat", "mesh"), donate_argnums=(0,))
 def _splat_add(
     tiles: jax.Array, spot_hkl: jax.Array, spot_branch: jax.Array, spot_origin: jax.Array, fclip: jax.Array,
-    om_fr: jax.Array, start: jax.Array, count: jax.Array, live: jax.Array, perm: jax.Array, entries: dict,
-    hkls: jax.Array, geom: dict, row: dict, use_perm: bool, flat: bool, mesh: Mesh,
+    om_fr: jax.Array, jac: jax.Array, c0: jax.Array, start: jax.Array, count: jax.Array, live: jax.Array,
+    perm: jax.Array, entries: dict, hkls: jax.Array, geom: dict, row: dict, use_perm: bool, flat: bool, mesh: Mesh,
 ) -> jax.Array:  # fmt: skip
     """Add every voxel peak of the live spots onto their tiles: each voxel's weight per frame, on the 4 pixels around it.
 
@@ -1682,28 +1692,17 @@ def _splat_add(
     on GPUs _SPLAT_CHUNK_GPU, or _SPLAT_CHUNK_GPU_FLAT on the factored path), so no voxel peak is ever listed on the
     host. With ``flat`` (static; the caller's promise that :func:`_splat_kernels` found every live spot flat), the
     factored path, else every voxel's weight per frame: each compiled program holds one of the two loops. The other
-    per-spot inputs are as from :func:`_splat_kernels`.
+    per-spot inputs, among them each spot's affine centroid (``jac``, ``c0``: a voxel at p lands at jac p + c0), are
+    as from :func:`_splat_kernels`.
     """
 
-    def local(t: jax.Array, sh: jax.Array, sb: jax.Array, so: jax.Array, fc: jax.Array, om: jax.Array, st: jax.Array,
-              cn: jax.Array, lv: jax.Array, pm: jax.Array, ent: dict, hk: jax.Array, g: dict, r: dict) -> jax.Array:  # fmt: skip
+    def local(t: jax.Array, sh: jax.Array, sb: jax.Array, so: jax.Array, fc: jax.Array, om: jax.Array,
+              jac: jax.Array, c0: jax.Array, st: jax.Array, cn: jax.Array, lv: jax.Array, pm: jax.Array, ent: dict,
+              hk: jax.Array, g: dict, r: dict) -> jax.Array:  # fmt: skip
         n = jnp.where(lv, cn, 0)
         cum = jnp.cumsum(n)  # voxel peaks up to and including each spot
         total = cum[-1]
-
-        # each spot's centroid is affine in the voxel's position (see _spot_bounds): its value at the origin and its
-        # (exact) Jacobian, once per spot, rather than the Ewald solution and the ray for every voxel
-        ref = pm[st] if use_perm else st
-
-        def affine(e: jax.Array, h: jax.Array, b: jax.Array) -> tuple[jax.Array, jax.Array]:
-            def cen2(p: jax.Array) -> jax.Array:
-                return _centroid(_entry_ubi(ent, e), p, hk[h], 1.0 - 2.0 * b, g["wavelength"], 0.0, 0.0, r["dty_mid"],
-                                 g)[0][:2]  # fmt: skip
-
-            zero = jnp.zeros(3, ent["pos"].dtype)
-            return jax.jacfwd(cen2)(zero), cen2(zero)
-
-        jac, c0 = jax.vmap(affine)(ref, sh, sb)  # [S, 2, 3], [S, 2]
+        ref = pm[st] if use_perm else st  # each spot's grain's first entry
 
         def one(e: jax.Array, k: jax.Array) -> tuple:
             # where the voxel's peak lands, and its weight in each frame of its spot's window
@@ -1767,9 +1766,10 @@ def _splat_add(
         t2 = jax.lax.fori_loop(0, n_flat, body_flat, jnp.zeros_like(t[:, 0]))  # from t: varying over devices
         return t + t2[:, None] * w_ref[:, :, None, None].astype(t.dtype)
 
-    specs = (P("d"),) * 9 + (P(),) * 5
+    specs = (P("d"),) * 11 + (P(),) * 5
     return shard_map(local, mesh=mesh, in_specs=specs, out_specs=P("d"))(
-        tiles, spot_hkl, spot_branch, spot_origin, fclip, om_fr, start, count, live, perm, entries, hkls, geom, row
+        tiles, spot_hkl, spot_branch, spot_origin, fclip, om_fr, jac, c0, start, count, live, perm, entries, hkls,
+        geom, row,
     )
 
 
@@ -1905,7 +1905,7 @@ def _render_spots(
     use_perm = spots["perm"] is not None
     perm = jnp.asarray(spots["perm"]) if use_perm else jnp.zeros(1, jnp.int32)
     wo, ws, wf = window
-    kern = [[] for _ in range(11)]
+    kern = [[] for _ in range(13)]
     # GPUs: always the largest size, one shape per window class (a class with few spots in one call and many in the
     # next would compile again, for 10-30 s). CPUs: the smallest that holds the spots, padding costs there
     cpu = mesh.devices.flat[0].platform == "cpu"
@@ -1935,14 +1935,14 @@ def _render_spots(
             chunk = sel_t[start : start + per_device * nd]
             spot = np.pad(chunk, (0, per_device * nd - chunk.size))  # padding repeats spot 0, not live
             spot_live = np.arange(spot.size) < chunk.size
-            kernel, fclip, om_fr, i0, j0, real, cap, inr, face, decay, flat = (x[place[spot]] for x in kern)
+            kernel, fclip, om_fr, i0, j0, real, cap, inr, face, decay, flat, jac, c0 = (x[place[spot]] for x in kern)
             flat = bool(np.all(flat | ~spot_live))  # the factored path's program, if every live spot allows it
             tiles = _splat_tiles((spot.size, wo, t, t), kernel.dtype, mesh)
             # the voxel peaks, numbered per device on the device: in groups of at most 2^30 per device (int32)
             n_c = np.where(spot_live, spots["count"][spot], 0).reshape(nd, per_device)
             group = ((np.cumsum(n_c, 1) - n_c) >> 30).ravel()
             for gr in range(int(group.max()) + 1):
-                tiles = _splat_add(tiles, h[spot], b[spot], origin[spot], fclip, om_fr,
+                tiles = _splat_add(tiles, h[spot], b[spot], origin[spot], fclip, om_fr, jac, c0,
                                    spots["start"][spot].astype(np.int32), spots["count"][spot].astype(np.int32),
                                    spot_live & (group == gr), perm, entries, hkls, geom, row, use_perm, flat,
                                    mesh)  # fmt: skip
