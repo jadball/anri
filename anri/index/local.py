@@ -107,8 +107,7 @@ def refine(data: ArrayLike, U: np.ndarray, comp: np.ndarray, step: float, worst:
         U, comp = children(U, step), np.repeat(comp, N_CHILD)
         step, worst = step / 3, worst / 3
         msgs: list = []  # the fit's last message says how it ended (its per-iteration lines are not logged)
-        _, lr = fit(data, U, B, rings, geom, bins, etacut, n_iter=n_iter, log=msgs.append, censor=censor,
-                    rtol=rtol)
+        _, lr = fit(data, U, B, rings, geom, bins, etacut, n_iter=n_iter, log=msgs.append, censor=censor, rtol=rtol)
         kept_ = select_by_likelihood(np.arange(len(U)), lr, min_lr, keep)
         U, comp = U[kept_], comp[kept_]
         log(f"refine: {n_par} orientations -> {n_par * N_CHILD} children {step:.3g} deg apart (worst case "
