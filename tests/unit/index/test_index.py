@@ -834,7 +834,7 @@ class TestProvenance(unittest.TestCase):
             if k in ("frame_dty", "absorption"):  # on by default, turned off on the command line
                 self.assertEqual(getattr(args, "no_" + k), not v, msg=k)
                 continue
-            self.assertEqual(getattr(args, k), v, msg=k)
+            self.assertEqual(getattr(args, k), list(v) if isinstance(v, tuple) else v, msg=k)  # nargs: a list
 
 
 class TestHalfScanReconstruction(unittest.TestCase):
