@@ -12,7 +12,7 @@ import jax.numpy as jnp
 import numpy as np
 from jax.typing import ArrayLike
 
-from .data import B_E, B_O, R_E, R_O, pixel_cake, ring_table, ring_widths, sample_groups
+from .data import B_E, B_O, R_E, R_O, pixel_cake, reachable_eta, ring_table, ring_widths, sample_groups
 from .search import GRID_STEPS, grid_chance, prune
 
 
@@ -258,7 +258,9 @@ def grid_deviances(d: dict, lit: dict, steps: tuple, etacut: float, min_lr: floa
 
     The deviance falls as the grid gets finer while the grid limits the fit, and flattens where the data no longer
     tell finer grids apart. About one orientation fit (:func:`anri.index.orientations.fit`) per step. censor: as
-    :func:`anri.index.stages.stage_filter` (None: measured, :func:`anri.index.occupancy.censor_level`).
+    :func:`anri.index.stages.stage_filter` (None: measured, :func:`anri.index.occupancy.censor_level`). ``d`` holds the
+    data as recorded (:func:`anri.index.stages.load_histogram` without etacut); as in the filter, only the eta bins in
+    reach of this ``etacut`` are fitted (:eq:`idx-reachable`).
 
     Returns
     -------
@@ -273,8 +275,10 @@ def grid_deviances(d: dict, lit: dict, steps: tuple, etacut: float, min_lr: floa
     if censor is None:
         censor = censor_level(d["H"])[0]
     sc = d["scan"]
-    data = d["H"].reshape(-1, sc["n_rows"]).sum(1)
     bins = (B_E * R_E, B_O * R_O, sc["n_e"] // R_E, sc["n_o"] // R_O, sc["om0"])
+    reach = jnp.asarray(reachable_eta(bins[0], bins[2], etacut))[None, :, None]
+    data = d["H"].reshape(-1, sc["n_rows"]).sum(1).reshape(d["n_rings"], bins[2], bins[3])
+    data = jnp.where(reach, data, 0.0).reshape(-1)
     out = {}
     for s in steps:
         U, delta = anri.crystal.orientation.orientation_grid(s, d["ops"])

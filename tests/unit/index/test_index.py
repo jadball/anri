@@ -322,48 +322,31 @@ class TestOccupancy(unittest.TestCase):
         )
         self.assertLessEqual(dev_sq, dev_plain * 1.0001)
 
-    def test_reachable_bins_not_charged(self):
-        """D1: bins no kept prediction can reach (|sin eta| <= etacut) hold data the model cannot explain, so the
-        deviance charges the constant d(log d - log 1e-30) - d per bin (mu = 0). Zeroing them (as load_histogram's
-        reachable_eta mask does) removes exactly that and leaves the MLEM update where a prediction is kept alone."""
-        etacut = 0.2
-        b_e, n_e = 4.0, 90  # coarse eta bins: several lie within the etacut caps
-        from anri.index.data import reachable_eta
-
+    def test_model_zero_out_of_reach(self):
+        """idx-reachable: both models (occupancy.forward, the voxels'; orientations.fit's, row-summed) are exactly 0 in
+        every eta bin reachable_eta leaves out, so zeroing the data there leaves only the constant out."""
+        etacut, b_e, n_e, n_o = 0.2, 4.0, 90, 45  # coarse eta bins: several lie inside the etacut's caps
         c, B, _ = iron()
         rings = ix.data.ring_table(*c, PARS["wavelength"], 2)
-        pred = ix.search.predictions(rotations(16, 2), B, rings, geometry(), etacut)
+        U = rotations(16, 2)
+        pred = ix.search.predictions(U, B, rings, geometry(), etacut)
         rng = np.random.default_rng(5)
         nv = 16
         pos = np.column_stack([rng.uniform(-3, 3, (nv, 2)), np.zeros(nv)]).astype(np.float32)
         scan = {"y0": 0.0, "dty0": -4.0, "ystep": 1.0, "n_rows": 9, "om0": 0.0}
-        dims = (b_e, 4.0, n_e, 45)
-        n_cells = 2 * n_e * 45 * 9
-        ring_j = jnp.asarray(rings["ring_j"])
         cand = jnp.asarray(np.argsort(rng.uniform(size=(nv, 16)), 1)[:, :4], jnp.int32)
-        f_true = jnp.asarray(rng.uniform(size=(nv, 4)) * (rng.uniform(size=(nv, 4)) > 0.5), jnp.float32)
-        mu = ix.occupancy.forward(f_true, cand, pred, ring_j, pos, scan, dims, n_cells, 8)
-        reach = np.broadcast_to(
-            reachable_eta(b_e, n_e, etacut).reshape(1, n_e, 1, 1), (2, n_e, 45, 9)
-        ).reshape(-1)
-        # real data is recorded near the axis too, even though no kept prediction lands there
-        d = jnp.where(jnp.asarray(~reach), jnp.asarray(mu) + 5.0, mu)
-        d_masked = jnp.where(jnp.asarray(reach), d, jnp.zeros((), d.dtype))
-        dev = float(ix.occupancy.deviance(d, mu, 0.0))
-        dev_masked = float(ix.occupancy.deviance(d_masked, mu, 0.0))
-        d_u = np.asarray(d, np.float64)[~reach]
-        want = 2.0 * float(np.sum(d_u * np.log(d_u / 1e-30) - d_u))
-        self.assertLess(dev_masked, dev)
-        np.testing.assert_allclose(dev - dev_masked, want, rtol=2e-4)
-        # the MLEM update is unchanged: the unreachable bins contribute nothing to A^T r (A's columns there are 0)
-        norm = ix.occupancy.backward(jnp.ones(n_cells), cand, pred, ring_j, pos, scan, dims, 8)
-        r = ix.occupancy.censored_ratio(d, mu, 0.0)
-        r_masked = ix.occupancy.censored_ratio(d_masked, mu, 0.0)
-        np.testing.assert_allclose(
-            np.asarray(ix.occupancy.backward(r, cand, pred, ring_j, pos, scan, dims, 8) / norm),
-            np.asarray(ix.occupancy.backward(r_masked, cand, pred, ring_j, pos, scan, dims, 8) / norm),
-            atol=0, rtol=1e-6,
-        )
+        f = jnp.asarray(rng.uniform(size=(nv, 4)), jnp.float32)
+        mu = ix.occupancy.forward(f, cand, pred, jnp.asarray(rings["ring_j"]), pos, scan, (b_e, 4.0, n_e, n_o),
+                                  2 * n_e * n_o * 9, 8)  # fmt: skip
+        out = ~ix.data.reachable_eta(b_e, n_e, etacut)
+        self.assertTrue(out.any())
+        mu = np.asarray(mu).reshape(2, n_e, n_o, 9)
+        self.assertTrue((mu[:, out] == 0).all())
+        self.assertTrue((mu[:, ~out] > 0).any())
+        _, _, mu_o = ix.orientations.fit(np.ones(2 * n_e * n_o, np.float32), U, B, rings, geometry(),
+                                         (b_e, 4.0, n_e, n_o, 0.0), etacut, n_iter=1, log=lambda m: None,
+                                         return_model=True)  # fmt: skip
+        self.assertTrue((mu_o.reshape(2, n_e, n_o)[:, out] == 0).all())
 
     def test_censor_level(self):
         # pixels of 2 counts and up (cut 1), monitor-normalised by 0.95: the smallest bin is one pixel
@@ -643,6 +626,15 @@ class TestFitStage(unittest.TestCase):
             parfile = anri.io.imaged11.write_pars(os.path.join(tmp, "pars"), PARS, {"Fe": cell})
             anri.io.imaged11.write_dataset(sparse, tmp, "fe", "half", y0=0.0, parfile=parfile)
             hist = ix.stages.stage_histogram(tmp, "fe", "half", os.path.join(tmp, "h.h5"), rings=3, log=quiet)
+            # load_histogram: the data as recorded, or the fit's data with the bins out of reach zeroed (idx-reachable)
+            raw, fit_data = ix.stages.load_histogram(hist), ix.stages.load_histogram(hist, etacut=0.3)
+            with h5py.File(hist, "r") as h:
+                np.testing.assert_array_equal(np.asarray(raw["H"]), h["H"][()])
+            sc = raw["scan"]
+            reach = ix.data.reachable_eta(ix.data.B_E * ix.data.R_E, sc["n_e"] // ix.data.R_E, 0.3)
+            want = np.asarray(raw["H"]).reshape(raw["n_rings"], len(reach), -1) * reach[None, :, None]
+            self.assertTrue((~reach).any())
+            np.testing.assert_array_equal(np.asarray(fit_data["H"]), want.reshape(-1))
             search = ix.stages.stage_search(hist, grid=3.0, log=quiet)
             filt = ix.stages.stage_filter(search, min_comp=0.3, log=quiet)  # fewer to fit than all above chance
             fit = ix.stages.stage_fit(filt, cand=32, n_iter=3, log=quiet)  # level 1 and plain: one shape, one compile

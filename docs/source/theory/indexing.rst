@@ -125,32 +125,47 @@ which sum to 1 and whose weighted bin centre is :math:`a`: the prediction keeps 
 
 **Code:** :func:`anri.index.data.eta_omega_corners`.
 
-**Which bins the fit can explain.** A prediction at :math:`\eta` is shared (:eq:`idx-bilinear`) only into bins whose
-centres lie within one bin width of it: with :math:`x = (\eta - a_0)/b_\eta - \tfrac12`, the two reached bins have
-centres :math:`a_0 + (\lfloor x \rfloor + \tfrac12)b_\eta` and :math:`a_0 + (\lfloor x \rfloor + \tfrac32)b_\eta`, each
-within :math:`b_\eta` of :math:`\eta` (their offsets from it are in :math:`(-b_\eta, 0]` and :math:`(0, b_\eta]`). So a
-bin :math:`e`, of width :math:`b_\eta` centred on :math:`c_e = a_0 + (e + \tfrac12)b_\eta`, holds a prediction only if
-some prediction angle :math:`\eta` with :math:`|\sin\eta| > \texttt{etacut}` (the others are dropped, the search) is
-within :math:`b_\eta` of :math:`c_e`. Bins no such prediction can reach carry intensity no occupancy can explain; the
-fit must not be charged for it (the likelihood and the pricing gap count every bin of the data). The fit's data are
-therefore the bins in reach: the others are set to zero when the histogram is loaded.
+**Which bins the fit can explain.** With :math:`x = (\eta - a_0)/b_\eta - \tfrac12` and :math:`t = x - \lfloor x
+\rfloor \in [0, 1)`, :eq:`idx-bilinear` gives bin :math:`\lfloor x \rfloor` the weight :math:`1 - t > 0` and bin
+:math:`\lfloor x \rfloor + 1` the weight :math:`t`. Their centres :math:`c_e = a_0 + (e + \tfrac12)b_\eta` lie at
+:math:`-t\,b_\eta` and :math:`(1 - t)\,b_\eta` from :math:`\eta`, and every other bin's at least :math:`b_\eta` away. So
+a prediction at :math:`\eta` puts a positive weight into bin :math:`e` iff :math:`|c_e - \eta| < b_\eta`. Predictions
+with :math:`|\sin\eta| \le \texttt{etacut}` are dropped (the search), so bin :math:`e` holds model intensity only if
+the open window :math:`(c_e - b_\eta, c_e + b_\eta)` contains an :math:`\eta` with :math:`|\sin\eta| > \texttt{etacut}`.
+Data in the other bins is intensity no occupancy can explain, and the likelihood and the pricing gap, which count every
+bin, would charge it as a constant: the fit's data are the bins in reach, the others set to zero.
 
-The set :math:`\{\eta : |\sin\eta| > \texttt{etacut}\}` is the circle (of period :math:`360°`) less the two caps of
-half-angle :math:`\alpha = \arcsin\,\texttt{etacut}` about :math:`\eta = 0` and :math:`\eta = 180°`. Measuring a
-bin's centre by its angular distance :math:`\theta_e` from the nearer of those two points (its distance from the
-rotation axis), bin :math:`e` is reachable iff the window :math:`[c_e - b_\eta, c_e + b_\eta]` meets the reachable set,
-i.e. iff it reaches past the cap by any amount:
+Let :math:`\theta(\eta)` be the angular distance from the nearer of :math:`\eta = 0` and :math:`180°` (from the
+rotation axis), in :math:`[0, 90°]`, so that :math:`|\sin\eta| = \sin\theta(\eta)`, and :math:`\theta_e =
+\theta(c_e)`. A distance to a set changes no faster than the point moves, so :math:`\theta \le \min(\theta_e +
+b_\eta, 90°)` over the window; moving from :math:`c_e` away from the nearer axis point, :math:`\theta` grows as
+:math:`\theta_e + u` until :math:`90°`. The window's :math:`\theta` therefore fill :math:`[\theta_e, \min(\theta_e +
+b_\eta, 90°))` and possibly reach :math:`90°`, and :math:`\sin` is strictly increasing on :math:`[0, 90°]`. With
+:math:`\alpha = \arcsin\,\texttt{etacut}` for :math:`0 \le \texttt{etacut} < 1`, bin :math:`e` is in reach iff
 
 .. math::
     :label: idx-reachable
 
-    \theta_e > \alpha - b_\eta, \qquad
+    \theta_e + b_\eta > \alpha, \qquad
     \theta_e = \min(|c_e|, 180° - |c_e|), \qquad
-    \alpha = \arcsin\,\texttt{etacut}.
+    \alpha = \arcsin\,\texttt{etacut},
 
-**Proof:** ``tests/theory/test_indexing.py::test_reachable_eta`` (a prediction reaches only bins whose centres lie
-within one bin width of it; :math:`|\sin\eta| > \sin\alpha` iff :math:`\theta(\eta) > \alpha`; the window's farthest
-point from the axis is :math:`\theta_e + b_\eta`, so it meets the reachable set iff :math:`\theta_e + b_\eta > \alpha`).
+and no bin is in reach for :math:`\texttt{etacut} \ge 1` (every bin, for :math:`\texttt{etacut} < 0`). The predictions
+are float32: one whose :math:`\theta` is within rounding (:math:`\lesssim 10^{-5}°` for :math:`\texttt{etacut} \le
+0.99`) below :math:`\alpha` can be kept, and reaches a bin with :math:`\theta_e + b_\eta` just under :math:`\alpha`
+with a weight of the same order over :math:`b_\eta`. The code keeps such bins: it tests :math:`\theta_e + b_\eta >
+\alpha - 10^{-3}°`. Zeroing them would drop data where the model is not exactly 0; keeping them charges the constant
+on a sliver of at most :math:`10^{-3}°` in a bin. The filter and fit stages load the histogram with the search's
+:math:`\texttt{etacut}`; the diagnostics read the data as recorded.
+
+The per-row and per-ring intensity ratios (:func:`anri.index.stages.row_intensities`,
+:func:`anri.index.diagnostics.ring_ratios`) use a stricter set: bins whose centre has :math:`|\sin c_e| >
+\texttt{etacut}`. A bin in reach whose centre is inside the cut can also hold light from reflections just inside it,
+which the model does not predict, and would bias the ratios up.
+
+**Proof:** ``tests/theory/test_indexing.py::test_reachable_eta`` (the two reached bins' offsets and weights; the
+reflection identities that make :math:`|\sin\eta| = \sin\theta(\eta)` with :math:`\theta` growing away from the axis);
+``tests/theory/test_indexing.py::test_reachable_eta_code`` (the code against :eq:`idx-reachable` evaluated exactly).
 
 **Code:** :func:`anri.index.data.reachable_eta`.
 

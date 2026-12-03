@@ -149,12 +149,11 @@ def _lattice(lattice: np.ndarray, sg: int) -> tuple:
 def load_histogram(path: str, etacut: float | None = None) -> dict:
     """Read a histogram stage file back: setup, rings, scan and the histograms, ready for the later stages.
 
-    The fit's data are the eta bins in reach (:eq:`idx-reachable`): a kept prediction (``|sin eta|`` above ``etacut``)
-    is shared only into bins whose centres lie within one bin of it, so data no such prediction can reach carries
-    intensity no occupancy can explain, and the likelihood must not be charged for it. Those bins of ``H`` are zeroed
-    here (their model intensity is exactly 0, so they contribute nothing to the objective but the spurious deviance),
-    and the saturated-bin indices inside them are dropped. ``etacut`` defaults to the value the histogram stage was
-    run with (older files: 0.2).
+    With ``etacut`` None, ``H`` is the data as recorded, for the diagnostics. With an ``etacut`` (the search's, as the
+    filter and fit stages give it), ``H`` is the fit's data: the eta bins no prediction with ``|sin eta|`` above it can
+    reach (:eq:`idx-reachable`) are zeroed, on the host before ``H`` goes to the device, and the saturated bins among
+    them dropped. The model is exactly 0 there, so they would only add a constant to the deviance and bias the pricing
+    gap.
 
     "H_sino" [omega, row] is the whole sample's sinogram at the frames' omega step ("sino_omega_step"), rings and
     eta summed, for back-projections (None in files from before it).
@@ -170,7 +169,7 @@ def load_histogram(path: str, etacut: float | None = None) -> dict:
         for k in ("ddty", "exposure"):
             if k in h["scan"]:
                 scan[k] = jnp.asarray(h["scan"][k][()], jnp.float32)
-        H = jnp.asarray(h["H"][()])
+        H = h["H"][()]
         H_lit = jnp.asarray(h["H_lit"][()])
         grid = read_attrs(h["grid"]) if "grid" in h else None  # files from before the grid record: None
         saturated = h["H_saturated"][()] if "H_saturated" in h else None
@@ -178,14 +177,13 @@ def load_histogram(path: str, etacut: float | None = None) -> dict:
         sino = (h["H_sino"][()], float(h["H_sino"].attrs["omega_step"])) if "H_sino" in h else (None, None)
     geom = _geometry(geo, r.get("y0_dataset", 0.0), r["voxel_size"], prov["options"].get("pol_factor", 1.0))
     scan.update({"k_in_lab": geom["k_in_lab"], "wedge": geom["wedge"], "chi": geom["chi"]})
-    if etacut is None:
-        etacut = prov["options"].get("etacut", 0.2)
-    n_e, n_o, n_k = scan["n_e"] // R_E, scan["n_o"] // R_O, scan["n_rows"]
-    reach_eta = reachable_eta(B_E * R_E, n_e, etacut)
-    reach = np.broadcast_to(reach_eta.reshape(1, n_e, 1, 1), (len(rings["tth"]), n_e, n_o, n_k)).reshape(-1)
-    H = jnp.where(jnp.asarray(reach, jnp.bool_), H, jnp.zeros((), H.dtype))
-    if saturated is not None and len(saturated):
-        saturated = np.asarray(saturated)[reach[np.asarray(saturated)]]
+    if etacut is not None:  # the fit's data: only the bins in reach (idx-reachable)
+        reach = reachable_eta(B_E * R_E, scan["n_e"] // R_E, etacut)
+        H.reshape(len(rings["tth"]), len(reach), -1)[:, ~reach] = 0  # a view: in place, no full-size mask
+        if saturated is not None and len(saturated):
+            ie = (saturated // ((scan["n_o"] // R_O) * scan["n_rows"])) % len(reach)  # H[ring, eta, omega, row]
+            saturated = saturated[reach[ie]]
+    H = jnp.asarray(H)
     B, B64, ops = _lattice(np.asarray(r["lattice"]), r["space_group"])
     return {"prov": prov, "geom": geom, "rings": rings, "scan": scan, "H": H, "H_lit": H_lit, "B": B, "B64": B64,
             "ops": ops, "n_rings": len(rings["tth"]), "grid": grid, "saturated": saturated, "H_sino": sino[0],
@@ -1105,7 +1103,10 @@ def _fit_setup(filter_file: str, y0: float | str | None, beam: float, mask: str 
                 msg = f"y0 {Y0:.6g} is outside the scanned dty range: no voxel is seen from every direction"
                 raise ValueError(msg)
         elif mask == "auto":
-            m_auto, rec = support_mask(d["H"], d["n_rings"], sc["n_e"] // R_E, sc["n_o"] // R_O, scan, B_O * R_O, NR)
+            with h5py.File(hist_file, "r") as h:  # the data as recorded: the sample's support, not the fit's data
+                H_rec = h["H"][()]
+            m_auto, rec = support_mask(H_rec, d["n_rings"], sc["n_e"] // R_E, sc["n_o"] // R_O, scan, B_O * R_O, NR)
+            del H_rec
             sel = m_auto.ravel()
         else:
             sel = load_mask(mask, NR, YSTEP, log).ravel()

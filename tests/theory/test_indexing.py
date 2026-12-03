@@ -52,33 +52,54 @@ def test_bilinear_code():
 
 
 def test_reachable_eta():
-    """idx-reachable: bin e, of width b centred at c_e, is in reach iff some eta in [c_e - b, c_e + b] has
-    |sin eta| > etacut. Writing theta(eta) for the angular distance from the rotation axis (eta = 0 and 180),
-    |sin eta| = sin(theta(eta)) with sin strictly increasing on [0, 90 deg], and alpha = asin(etacut), this holds
-    iff theta_e + b > alpha, theta_e = min(|c_e|, 180 - |c_e|)."""
-    from anri.index.data import reachable_eta
+    """idx-reachable. (1) With x = (eta - a_0) / b - 1/2 = i_0 + t, t in [0, 1), idx-bilinear's bins i_0 (weight
+    1 - t > 0) and i_0 + 1 (weight t) have centres -t b and (1 - t) b from eta, and bins i_0 - 1, i_0 + 2 are -(1 + t) b
+    and (2 - t) b from it (further ones further still): a bin has a positive weight iff its centre is within less than b.
+    (2) |sin eta| = sin(theta(eta)), theta the distance from the nearer of 0 and 180 deg: sin(-y) = -sin(y) and
+    sin(pi - y) = sin(y). (3) Moving from c away from the nearer axis point theta grows as theta_c + u (on both sides of
+    90 deg), and sin is strictly increasing on [0, pi/2] (cos > 0 there): so the open window (c_e - b, c_e + b) holds an
+    eta with |sin eta| > sin(alpha) iff theta_e + b > alpha (alpha < 90 deg)."""
+    a0, b, i0, t, y, c, u = sp.symbols("a_0 b i_0 t y c u", real=True)
+    x = i0 + t
+    eta_x = a0 + b * (x + sp.Rational(1, 2))  # the eta that gives this x
 
-    # sin(asin(e)) = e: alpha = asin(etacut) is where |sin eta| crosses etacut, and |sin eta| = sin(theta(eta)).
-    for e in (sp.Rational(1, 5), sp.Rational(1, 2), sp.Rational(3, 20)):
-        assert is_zero(sp.sin(sp.asin(e)) - e)
+    def centre(k: int) -> sp.Expr:
+        return a0 + (i0 + k + sp.Rational(1, 2)) * b
 
-    for etacut in (0.2, 0.3, 0.5, 0.05, 0.9):
-        for b in (1.0, 0.5, 2.0):
-            n_e = round(360.0 / b)
-            got = reachable_eta(b, n_e, etacut)
-            # the definition, independently: max |sin eta| over bin e's window [c_e - b, c_e + b] > etacut. The max is
-            # at a window endpoint or at eta = +/-90 (mod 360) where |sin| = 1; both are evaluated directly.
-            c = -180.0 + (np.arange(n_e, dtype=np.float64) + 0.5) * b
-            lo, hi = c - b, c + b
-            sweep = np.linspace(-180.0, 180.0, 360 * 2001, endpoint=False) + 0.5 * b / 2001  # a fine eta grid
-            s = np.abs(np.sin(np.radians(sweep)))
-            e_bin = np.floor((sweep + 180.0) / b).astype(np.int64) % n_e
-            max_s = np.zeros(n_e)
-            np.maximum.at(max_s, e_bin, s)
-            max_s = np.maximum(max_s, np.abs(np.sin(np.radians(lo))))
-            max_s = np.maximum(max_s, np.abs(np.sin(np.radians(hi))))
-            want = max_s > etacut
-            np.testing.assert_array_equal(got, want)
+    assert is_zero(centre(0) - eta_x + t * b)
+    assert is_zero(centre(1) - eta_x - (1 - t) * b)
+    assert is_zero(centre(-1) - eta_x + (1 + t) * b)
+    assert is_zero(centre(2) - eta_x - (2 - t) * b)
+    # t in [0, 1): |-t b| < b, (1 - t) b in (0, b], (1 + t) b >= b, (2 - t) b > b; weight t = 0 exactly where (1 - t) b = b
+    assert is_zero(sp.sin(-y) + sp.sin(y))
+    assert is_zero(sp.sin(sp.pi - y) - sp.sin(y))
+    # c in [0, 90]: theta(c + u) = c + u; c in [90, 180]: theta(c - u) = 180 - (c - u) = theta_c + u
+    assert is_zero((180 - (c - u)) - ((180 - c) + u))
+    assert sp.solveset(sp.cos(y) <= 0, y, sp.Interval.Ropen(0, sp.pi / 2)) == sp.S.EmptySet
+
+
+def test_reachable_eta_code():
+    """anri's reachable_eta is idx-reachable with the code's margin m: theta_e + b > alpha - m (etacut < 1), evaluated
+    exactly (30 digits) on every bin. No bin is within 1e-9 deg of the boundary (checked), far beyond the float64
+    rounding of theta_e and alpha (a few ulps of 180 deg), so the code must agree bin for bin."""
+    from anri.index.data import REACH_MARGIN, reachable_eta
+
+    m = sp.Rational(REACH_MARGIN).limit_denominator(10**6)
+    assert float(m) == REACH_MARGIN
+    for etacut in (sp.Rational(1, 5), sp.Rational(3, 10), sp.Rational(1, 20), sp.Rational(1, 2), sp.Rational(9, 10)):
+        cut = sp.N(sp.asin(etacut) * 180 / sp.pi - m, 30)  # alpha - m, in degrees
+        for b in (sp.Integer(1), sp.Rational(1, 2), sp.Integer(2)):
+            n_e = int(360 / b)
+            want = []
+            for e in range(n_e):
+                ce = -180 + (e + sp.Rational(1, 2)) * b
+                gap = min(abs(ce), 180 - abs(ce)) + b - cut  # theta_e + b exact, alpha - m to 30 digits
+                assert abs(gap) > 1e-9
+                want.append(bool(gap > 0))
+            np.testing.assert_array_equal(reachable_eta(float(b), n_e, float(etacut)), np.array(want))
+    # etacut >= 1: nothing is predicted, no bin in reach; etacut < 0: every bin
+    assert not reachable_eta(1.0, 360, 1.0).any()
+    assert reachable_eta(1.0, 360, -0.1).all()
 
 
 def test_grid_covers_the_scan():

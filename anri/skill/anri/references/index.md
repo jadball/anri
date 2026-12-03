@@ -10,8 +10,9 @@ The diagnostics (`anri.index.diagnostics`) take arrays from a histogram file:
 import anri.index as ix
 
 d = ix.stages.load_histogram("<sample>_<dataset>_histogram.h5")
-# d["H"] the fit's data [ring, eta, omega, row] (flat), d["H_lit"] the lit histogram (rows summed),
+# d["H"] the data as recorded [ring, eta, omega, row] (flat), d["H_lit"] the lit histogram (rows summed),
 # d["n_rings"], d["scan"], d["rings"], d["geom"], d["prov"] (its provenance)
+# load_histogram(path, etacut) gives the fit's data instead: the eta bins no prediction can reach zeroed
 ```
 
 The plots (`anri.index.plots`) draw them: `update = plot_x(fig, diag)` draws once, and `update(**values)` redraws
