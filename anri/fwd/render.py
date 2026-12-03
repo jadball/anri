@@ -1234,6 +1234,12 @@ def to_device(entries: dict, hkls: ArrayLike, F2: ArrayLike) -> tuple[dict, jax.
     that each grain's voxels are one slice: otherwise every call sorts them on the host. The rendered pixels are
     the same; only the entries' order (their indices) changes.
 
+    The entries, a grain map's grains and the hkls are padded to sizes of at most 8 per octave (:func:`_bucket`, at
+    most 1/8 more), so that maps of similar sizes (e.g. the slabs of one sample) share every compiled function: the
+    sizes are part of each compiled shape, and a new one compiles for minutes. Padding never diffracts: its UBIs and
+    hkls are NaN (no Ewald solution, so never selected), its densities and ``|F|^2`` 0, and a grain map's padding
+    entries form a padding grain of their own, after the real ones.
+
     Parameters
     ----------
     entries, hkls, F2
@@ -1244,14 +1250,43 @@ def to_device(entries: dict, hkls: ArrayLike, F2: ArrayLike) -> tuple[dict, jax.
     tuple
         (entries, hkls, F2) as JAX arrays, in the dtype of the entries' UBIs
     """
+    n = len(np.asarray(entries["pos"]))
     if "grain" in entries:
         grain = np.asarray(entries["grain"])
         if np.any(grain[1:] < grain[:-1]):
             perm = np.argsort(grain, kind="stable")
-            n = grain.size
             entries = {k: np.asarray(v)[perm] if k in _PER_ENTRY and np.ndim(v) > 0 and np.shape(v)[0] == n else v
                        for k, v in entries.items()}  # fmt: skip
-    return _phase_jax(entries, hkls, F2)
+    n_pad = _bucket(n)
+    out = {}
+    for k, v in entries.items():
+        v = np.asarray(v)
+        if k in _PER_ENTRY and v.ndim > 0 and v.shape[0] == n:  # one value per entry: pad the entries
+            fill = np.nan if k == "ubi" else 0
+            if k == "grain":
+                fill = len(entries["grain_ubi"])  # the padding grain
+            v = np.concatenate([v, np.full((n_pad - n, *v.shape[1:]), fill, v.dtype)])
+        elif k == "grain_ubi":  # the grains, and at least one padding grain (NaN: it never diffracts)
+            v = np.concatenate([v, np.full((_bucket(len(v) + 1) - len(v), 3, 3), np.nan, v.dtype)])
+        out[k] = v
+    hkls, F2 = np.asarray(hkls, float), np.asarray(F2, float)
+    n_h = _bucket(len(hkls))
+    if "extinction" in entries:  # per reflection: padded with the hkls
+        x, X, gaussian = entries["extinction"]
+        out["extinction"] = tuple(np.concatenate([np.asarray(a, float), np.zeros(n_h - len(hkls))]) for a in (x, X)) + (
+            gaussian,
+        )
+    hkls = np.concatenate([hkls, np.full((n_h - len(hkls), 3), np.nan)])
+    F2 = np.concatenate([F2, np.zeros(n_h - len(F2))])
+    return _phase_jax(out, hkls, F2)
+
+
+def _bucket(n: int) -> int:
+    """Return the smallest size m x 2^k (m from 9 to 16) at least n: 8 sizes per octave, at most 1/8 padding."""
+    if n <= 16:
+        return max(int(n), 1)
+    step = 1 << ((int(n) - 1).bit_length() - 4)
+    return -(-int(n) // step) * step
 
 
 def _phase_jax(entries: dict, hkls: ArrayLike, F2: ArrayLike) -> tuple[dict, jax.Array, jax.Array]:

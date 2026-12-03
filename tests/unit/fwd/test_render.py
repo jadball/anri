@@ -645,21 +645,36 @@ class TestGrainMap(unittest.TestCase):
             self.assertTrue(np.all(cen <= sp["origin"][s] + sp["tile"][s] - 1))
 
     def test_to_device(self):
-        """Entries put on the device once, sorted by grain, render the same pixels as the host arrays."""
-        from anri.fwd.render import to_device
+        """Entries put on the device once, sorted by grain and padded, render the same pixels as the host arrays."""
+        from anri.fwd.render import _bucket, to_device
 
         F2 = np.ones(len(self.hkls))
         self.assertTrue(np.any(np.diff(self.grains["grain"]) < 0))  # the labels are not sorted by grain
         ent, hkls, F2_j = to_device(self.grains, self.hkls, F2)
+        n, n_g = len(self.grains["pos"]), len(self.grains["grain_ubi"])
         self.assertTrue(np.all(np.diff(np.asarray(ent["grain"])) >= 0))
         for k in ("pos", "density", "sig_rot"):  # every per-entry array moved with its grain label
-            np.testing.assert_array_equal(np.sort(np.asarray(ent[k]), 0), np.sort(self.grains[k], 0))  # moved, not changed
+            np.testing.assert_array_equal(np.sort(np.asarray(ent[k])[:n], 0), np.sort(self.grains[k], 0))  # moved, not changed
+        # padded to buckets: the padding is its own grain after the real ones, NaN UBI, density 0; NaN hkls, |F|^2 0
+        self.assertEqual((len(ent["pos"]), len(ent["grain_ubi"]), len(hkls)), (_bucket(n), _bucket(n_g + 1),
+                                                                              _bucket(len(self.hkls))))  # fmt: skip
+        np.testing.assert_array_equal(np.asarray(ent["grain"])[n:], n_g)
+        np.testing.assert_array_equal(np.asarray(ent["density"])[n:], 0.0)
+        self.assertTrue(np.isnan(np.asarray(ent["grain_ubi"])[n_g:]).all() and np.isnan(np.asarray(hkls)[len(self.hkls):]).all())
+        np.testing.assert_array_equal(np.asarray(F2_j)[len(self.hkls):], 0.0)
         kw = {"window": (3, 7, 7), "max_frames": 7, "batch": BATCH}
         for splat in (False, True):
             a = render_row(self.grains, self.hkls, F2, self.geom, self.row, self.det_shape, splat=splat, **kw)
             b = render_row(ent, hkls, F2_j, self.geom, self.row, self.det_shape, splat=splat, **kw)
             for x, y in zip(a[:3], b[:3]):
                 np.testing.assert_array_equal(x, y)
+        # a voxel map: padded with NaN UBIs, the same pixels
+        ent, hkls, F2_j = to_device(self.voxels, self.hkls, F2)
+        self.assertEqual(len(ent["ubi"]), _bucket(len(self.voxels["ubi"])))
+        a = render_row(self.voxels, self.hkls, F2, self.geom, self.row, self.det_shape, **kw)
+        b = render_row(ent, hkls, F2_j, self.geom, self.row, self.det_shape, **kw)
+        for x, y in zip(a[:3], b[:3]):
+            np.testing.assert_array_equal(x, y)
 
 
 class TestCheckRender(unittest.TestCase):
