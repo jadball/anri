@@ -817,12 +817,14 @@ def _merge_device(items: list) -> tuple:
 
     ``items`` are (frame, pixel, value, count) device arrays, each batch's first count entries used (as
     :func:`_merge` and :func:`_render_sharded` leave them). One transfer of the counts to the host, then the batches
-    copied into one buffer (a size from :func:`_bucket`, so few compiles) and :func:`_merge` on it. Returns the same,
+    copied into one buffer (a power of 2 in size, so few compiles) and :func:`_merge` on it. Returns the same,
     one item.
     """
     counts = [int(np.asarray(c).sum()) for c in jax.device_get([it[3] for it in items])]
     total = sum(counts)
-    cap = _bucket(total + max(it[0].size for it in items))  # a batch is copied whole: room for the last one's tail
+    # a batch is copied whole: room for the last one's tail. A power of 2: the merge's sort compiles per size, and
+    # calls' totals vary more than 8 sizes per octave would absorb
+    cap = 1 << int(total + max(it[0].size for it in items) - 1).bit_length()
     buf = (jnp.full(cap, -1, jnp.int32), jnp.zeros(cap, jnp.int32), jnp.zeros(cap, items[0][2].dtype))
     off = 0
     for (f, p, v, _), c in zip(items, counts):
