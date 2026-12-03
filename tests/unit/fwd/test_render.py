@@ -605,8 +605,11 @@ class TestGrainMap(unittest.TestCase):
         kw = {"window": (3, 7, 7), "max_frames": 7, "min_value": 0.0, "batch": BATCH}
         a = render_row(self.grains, self.hkls, F2, self.geom, self.row, self.det_shape, **kw)
         b = render_row(self.grains, self.hkls, F2, self.geom, self.row, self.det_shape, splat=True, **kw)
-        self.assertEqual(b[3]["n_peaks"], a[3]["n_peaks"])
+        # splat renders every voxel of each spot's grain (none tested on the host): those off the detector or out of the
+        # beam add nothing, so the same pixels from at least as many voxel peaks
+        self.assertGreaterEqual(b[3]["n_peaks"], a[3]["n_peaks"])
         self.assertGreater(b[3]["n_spots"], 10)
+        self.assertEqual(b[3]["captured"].shape, (b[3]["n_spots"],))  # stats per spot
         npix = self.det_shape[0] * self.det_shape[1]
         size = len(self.row["order"]) * npix
         dense = [np.bincount(o[0].astype(np.int64) * npix + o[1], o[2], minlength=size) for o in (a, b)]
@@ -614,13 +617,32 @@ class TestGrainMap(unittest.TestCase):
         per_frame = [d.reshape(-1, npix).sum(1) for d in dense]
         np.testing.assert_allclose(per_frame[1], per_frame[0], rtol=0, atol=2e-3 * per_frame[0].max())
         self.assertLess(np.abs(dense[1] - dense[0]).max(), 0.05 * dense[0].max())
-        for st in (a[3], b[3]):  # per peak (with splat, its spot's kernel's): the window and its faces are the scan's
+        for st in (a[3], b[3]):  # per peak (with splat, per spot, its kernel's): the window and its faces are the scan's
             np.testing.assert_allclose(st["captured"] + st["face_light"].sum(1), st["in_range"], rtol=0, atol=16 * EPS)
         with self.assertRaises(ValueError):  # one kernel per spot: sig_rot must be the same over a grain
             render_row({**self.grains, "sig_rot": np.arange(len(self.grains["pos"])) * 1e-5}, self.hkls, F2,
                        self.geom, self.row, self.det_shape, splat=True)  # fmt: skip
         with self.assertRaises(ValueError):  # a grain map only
             render_row(self.voxels, self.hkls, F2, self.geom, self.row, self.det_shape, splat=True)
+
+    def test_splat_tiles_hold_every_voxel(self):
+        """A spot's tile, from its grain's box's corners, holds the centroid of every voxel of the grain."""
+        from anri.fwd.render import _as_jax, _centroid, _select_margin, _splat_spots
+
+        ent, hk, _, geom, row = _as_jax(self.grains, self.hkls, np.ones(len(self.hkls)), self.geom, self.row)
+        margin = _select_margin((7, 7, 7), row, geom, ent["pos"].dtype)
+        sp = _splat_spots(ent, hk, geom, row, margin, self.det_shape)
+        self.assertGreater(sp["hkl"].size, 10)
+        grain = np.asarray(ent["grain"])
+        for s in range(sp["hkl"].size):
+            vox = np.flatnonzero(grain == sp["grain"][s])
+            cen = jax.vmap(lambda p, s=s: _centroid(ent["grain_ubi"][sp["grain"][s]], p, hk[sp["hkl"][s]],
+                                                    1.0 - 2.0 * sp["branch"][s], geom["wavelength"], 0.0, 0.0,
+                                                    row["dty_mid"], geom)[0][:2])(ent["pos"][vox])  # fmt: skip
+            cen = np.asarray(cen)
+            self.assertEqual(len(vox), sp["count"][s])
+            self.assertTrue(np.all(cen >= sp["origin"][s] - 1e-3))  # float32 centroids: a thousandth of a pixel
+            self.assertTrue(np.all(cen <= sp["origin"][s] + sp["tile"][s] - 1))
 
     def test_to_device(self):
         """Entries put on the device once, sorted by grain, render the same pixels as the host arrays."""

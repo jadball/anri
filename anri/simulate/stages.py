@@ -851,7 +851,8 @@ def write_rendered_rows(
         within the scan's omega range that its window holds, and "n_outside", the peaks selected beyond the ends of
         the scan, centred outside its omega range (left out of captured_min). Rows not rendered: 0, 0, 1 and 0. With
         frames_per_call, peaks and peaks outside are counted per call, so a peak on the edge of two calls counts twice,
-        and a padded last call also counts the peaks that reach its padding
+        and a padded last call also counts the peaks that reach its padding. With splat, "n_outside" and
+        "captured_min" are per spot (:func:`anri.fwd.render.render_row`)
     """
     from anri.fwd.render import make_row, render_phases, to_device
     from anri.io.imaged11 import write_scan
