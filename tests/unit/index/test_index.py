@@ -719,7 +719,9 @@ class TestFitStage(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "run the histogram stage again"):
                 ix.stages.load_histogram(other)
             search = ix.stages.stage_search(hist, grid=3.0, log=quiet)
-            filt = ix.stages.stage_filter(search, min_comp=0.3, log=quiet)  # fewer to fit than all above chance
+            # fewer to fit than all above chance; rtol 1e-3, which the refinement inherits: at the default 1e-6 its
+            # orientation MLEM took 17 and 33 iterations, 290 s of this test's 550
+            filt = ix.stages.stage_filter(search, min_comp=0.3, rtol=1e-3, log=quiet)
             fit = ix.stages.stage_fit(filt, cand=32, max_iter=3, log=quiet)  # level 1 and plain: one shape, one compile
             res = anri.io.provenance.read_provenance(fit)["resolved"]
             self.assertAlmostEqual(res["worst_case_deg"], 2.6 / 27, delta=0.01)  # refined 2.6 -> 0.29, then a level
