@@ -120,11 +120,14 @@ def _censor_option(p: argparse.ArgumentParser) -> None:
                    "3 pixels per spot x the smallest recorded pixel; 0: empty bins are zeros)")  # fmt: skip
 
 
-def _rtol_option(p: argparse.ArgumentParser) -> None:
+def _stop_options(p: argparse.ArgumentParser) -> None:
     p.add_argument("--rtol", type=float, default=1e-6, help="stop each MLEM (the filter's global fit, its refinement "
                    "rounds and each level of the voxel fit) once the estimated deviance still to fall, and the "
                    "deviance's fall over an iteration, are at most this times the deviance, twice running (default "
                    "1e-6; relative, so the same in any units of the data)")  # fmt: skip
+    p.add_argument("--max-iter", type=int, default=1000, help="at most this many SQUAREM iterations (3 MLEM updates "
+                   "each) in each of those fits (default 1000, a guard on cost). A fit that reaches it before --rtol is "
+                   "logged as not converged: stopping early is a filter")  # fmt: skip
 
 
 def _filter_options(p: argparse.ArgumentParser) -> None:
@@ -133,9 +136,6 @@ def _filter_options(p: argparse.ArgumentParser) -> None:
                    "grains, which have lower completeness)")  # fmt: skip
     p.add_argument("--min-lr", type=float, default=25.0, help="likelihood ratio needed to keep an orientation (default 25, "
                    "about 5 sigma)")  # fmt: skip
-    p.add_argument("--filter-iter", type=int, default=1000, help="at most this many SQUAREM iterations in the global "
-                   "orientation fit, and in the fit stage's refinement rounds (default 1000, a guard on cost). A fit "
-                   "that reaches it first is logged as not converged: stopping early is a filter")  # fmt: skip
 
 
 def _y0(v: str) -> float | str:
@@ -147,15 +147,6 @@ def _fit_options(p: argparse.ArgumentParser) -> None:
                    "the Friedel pairs of a full turn (default: the DataSet's y0)")  # fmt: skip
     p.add_argument("--drift", choices=["pairs"], help="follow the sample's drift against the rotation axis, measured per "
                    "dty row from the Friedel pairs and smoothed over 31 rows (default: none)")  # fmt: skip
-    p.add_argument(
-        "--iter",
-        dest="n_iter",
-        type=int,
-        default=1000,
-        help="at most this many MLEM iterations at each level and after each pricing round, SQUAREM-accelerated (3 MLEM "
-        "updates each; default 1000, a guard on cost). A level that reaches it before --rtol is logged as not "
-        "converged: stopping early is a filter",
-    )
     p.add_argument("--price-rounds", type=int, default=1, help="at the last level, price every orientation in every "
                    "voxel after the fit, add those that would raise the likelihood and refit, up to this many times, then "
                    "check once more: the log says whether the map is the maximum likelihood over every orientation "
@@ -243,14 +234,14 @@ def parser() -> argparse.ArgumentParser:
     _filter_options(f)
     _keep_option(f)
     _censor_option(f)
-    _rtol_option(f)
+    _stop_options(f)
     f.add_argument("--out", help="output file (default: the source's name with _filter)")
 
     m = sub.add_parser("fit", parents=[common], help="occupancies of orientations per voxel, coarse to fine")
     m.add_argument("source", help="a filter stage file")
     _fit_options(m)
     _censor_option(m)
-    _rtol_option(m)
+    _stop_options(m)
     m.add_argument("--out", help="output file (default: the source's name with _fit)")
 
     q = sub.add_parser("populations", parents=[common], help="orientation populations, TensorMap and entries")
@@ -266,7 +257,7 @@ def parser() -> argparse.ArgumentParser:
     _fit_options(r)
     _populations_options(r)
     _censor_option(r)
-    _rtol_option(r)
+    _stop_options(r)
     r.add_argument("--outdir", default=".")
 
     o = sub.add_parser("powder", parents=[dataset, common], help="export the scan as a powder pattern (.h5 and .xye)")
@@ -337,10 +328,10 @@ def main() -> None:
                                  etacut=args.etacut, command=command, log=log)  # fmt: skip
     if cmd in ("filter", "run"):
         source = ix.stages.stage_filter(source, out, min_comp=args.min_comp, min_lr=args.min_lr,
-                                 keep=args.keep, censor=args.censor, filter_iter=args.filter_iter, rtol=args.rtol, command=command,
+                                 keep=args.keep, censor=args.censor, max_iter=args.max_iter, rtol=args.rtol, command=command,
                                  log=log)  # fmt: skip
     if cmd in ("fit", "run"):
-        source = ix.stages.stage_fit(source, out, y0=args.y0, drift=args.drift, cand=args.cand, n_iter=args.n_iter, rtol=args.rtol,
+        source = ix.stages.stage_fit(source, out, y0=args.y0, drift=args.drift, cand=args.cand, max_iter=args.max_iter, rtol=args.rtol,
                               price_rounds=None if args.price_rounds < 0 else args.price_rounds,
                               price_eps=args.price_eps,
                               refine_to=args.refine_to, levels=args.levels, min_share=args.min_share,

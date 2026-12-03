@@ -428,9 +428,9 @@ can be read. Read through the quasi-Poisson dispersion it leaves a deviance of a
 fall, :math:`N` the informative bins: below :eq:`lik-lr`'s threshold of 25 for one orientation up to
 :math:`N = 2.5 \times 10^7`, though spread over the whole map rather than on one orientation. It is
 provisional: what the kept orientations and the populations still gain from :math:`10^{-4}` to :math:`10^{-6}` is to
-be measured on experimental data. Every MLEM also has an iteration cap, 1000 SQUAREM iterations by default (the
-filter's ``--filter-iter``, also the refinement's rounds; the fit's ``--iter``, each level and each refit), a guard on
-cost only. ``n_iter`` None runs until converged, which a boundary tail can make thousands of iterations: on AP1_1 the
+be measured on experimental data. Every MLEM also has an iteration cap, 1000 SQUAREM iterations by default
+(``--max-iter``, shared like ``--rtol``: the filter's fit, the refinement's rounds, each level and each refit), a
+guard on cost only. ``n_iter`` None runs until converged, which a boundary tail can make thousands of iterations: on AP1_1 the
 global fit's choice of orientations changed by 4 % from 20 to 300 iterations and 0.4 % from 100 to 300, while
 :math:`\hat{G}` reached about 150 by 300; each level of the voxel fit costs about as much per iteration as the global
 fit does in total.

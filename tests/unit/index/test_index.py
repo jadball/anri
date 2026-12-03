@@ -637,7 +637,7 @@ class TestFitStage(unittest.TestCase):
             np.testing.assert_array_equal(np.asarray(fit_data["H"]), want.reshape(-1))
             search = ix.stages.stage_search(hist, grid=3.0, log=quiet)
             filt = ix.stages.stage_filter(search, min_comp=0.3, log=quiet)  # fewer to fit than all above chance
-            fit = ix.stages.stage_fit(filt, cand=32, n_iter=3, log=quiet)  # level 1 and plain: one shape, one compile
+            fit = ix.stages.stage_fit(filt, cand=32, max_iter=3, log=quiet)  # level 1 and plain: one shape, one compile
             res = anri.io.provenance.read_provenance(fit)["resolved"]
             self.assertAlmostEqual(res["worst_case_deg"], 2.6 / 27, delta=0.01)  # refined 2.6 -> 0.29, then a level
             pop = ix.stages.stage_populations(fit, log=quiet)
@@ -646,7 +646,7 @@ class TestFitStage(unittest.TestCase):
             with h5py.File(pop, "r") as h:
                 U_pop, frac = h["U_pop"][:, 0], h["frac"][:, 0]
             # the grid's own orientations, as a calibration needs: not refined, one level
-            plain = ix.stages.stage_fit(filt, os.path.join(tmp, "plain.h5"), cand=32, n_iter=3, refine_to=0, levels=0,
+            plain = ix.stages.stage_fit(filt, os.path.join(tmp, "plain.h5"), cand=32, max_iter=3, refine_to=0, levels=0,
                                         log=quiet)  # fmt: skip
             self.assertEqual(anri.io.provenance.read_provenance(plain)["resolved"]["orientation_step"], 3.0)
         tot = f.sum(1)
@@ -741,16 +741,19 @@ class TestProvenance(unittest.TestCase):
                 source = path
             args = parse_args(shlex.split(ix.stages.run_command(source))[3:])
             # a filter with a cap gives that cap; one that recorded prune="likelihood" (now the only filter) the same
-            for name, opts in (("cap_filter", {"filter_iter": 50, "rtol": 1e-6}),
-                               ("lr_filter", {"filter_iter": 50, "rtol": 1e-6, "prune": "likelihood"})):
+            for name, opts in (("cap_filter", {"max_iter": 50, "rtol": 1e-6}),
+                               ("lr_filter", {"max_iter": 50, "rtol": 1e-6, "prune": "likelihood"})):
                 path = os.path.join(tmp, f"{name}.h5")
                 with h5py.File(path, "w") as h:
                     write_provenance(h, "filter", os.path.join(tmp, "x_search.h5"), opts, {"iterations": 50})
-                self.assertEqual(parse_args(shlex.split(ix.stages.run_command(path))[3:]).filter_iter, 50)
+                self.assertEqual(parse_args(shlex.split(ix.stages.run_command(path))[3:]).max_iter, 50)
             # stages from an older anri are refused, naming the stage to run again: a local search or a coarse fit,
-            # a fit from before the levels, a filter from before it recorded its cap, one by completeness
+            # a fit from before the levels, a filter from before it recorded its cap, one with an absolute tolerance
+            # (no rtol), one with its cap as filter_iter, one by completeness
             old = (("ls", "localsearch", {"cover": 0.95}, {}), ("coarse", "fit", {"coarse": 4}, {}),
                    ("plain", "fit", {"cand": 64, "coarse": 1}, {}), ("uncapped", "filter", {}, {}),
+                   ("absolute", "filter", {"max_iter": 50}, {"iterations": 50}),
+                   ("filter_iter", "filter", {"filter_iter": 50, "rtol": 1e-6}, {"iterations": 50}),
                    ("by_completeness", "filter", {"prune": "completeness"}, {"iterations": 50}))  # fmt: skip
             for name, stage, opts, resolved in old:
                 path = os.path.join(tmp, f"{name}.h5")

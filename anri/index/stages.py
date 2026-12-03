@@ -67,9 +67,9 @@ def run_command(path: str) -> str:
 
     Every option recorded along the chain is given, defaults included, so that the command runs the same on another
     dataset (change the dataset's three arguments). Options the command line cannot take (save_model) are left out;
-    where two stages recorded different values of one option (censor, in filter and fit), the later stage's is given.
-    A chain with a stage from an older anri (:func:`refuse_old`) cannot be remade. The chain stops at its (latest)
-    histogram stage: a calibration before it, whose parameters it read, is remade by
+    where two stages recorded different values of one option (censor, rtol, max_iter: filter and fit), the later
+    stage's is given. A chain with a stage from an older anri (:func:`refuse_old`) cannot be remade. The chain stops
+    at its (latest) histogram stage: a calibration before it, whose parameters it read, is remade by
     :func:`anri.calib.stages.commands`.
 
     Parameters
@@ -107,9 +107,10 @@ def _filter_fit(prov: dict, path: str) -> tuple:
     The fit stage's refinement rounds are the same fit, and take both.
     """
     o = prov["options"]
-    if "iterations" not in prov["resolved"] or o.get("prune", "likelihood") != "likelihood" or "rtol" not in o:
-        refuse_old(path, "filter", "a fixed iteration count, an absolute tol or prune='completeness'")
-    return o.get("filter_iter"), o["rtol"]  # None (until converged) is not recorded
+    if ("iterations" not in prov["resolved"] or o.get("prune", "likelihood") != "likelihood" or "rtol" not in o
+            or "filter_iter" in o):  # fmt: skip
+        refuse_old(path, "filter", "a fixed iteration count, an absolute tol, filter_iter or prune='completeness'")
+    return o.get("max_iter"), o["rtol"]  # None (until converged) is not recorded
 
 
 def refuse_old(path: str, stage: str, what: str) -> None:
@@ -766,7 +767,7 @@ def stage_search(
 
 # ------------------------------------------------------------------------------------------------------------ 3. filter
 def stage_filter(
-    search_file: str, out: str | None = None, *, min_comp: float | None = None, min_lr: float = 25.0, keep: int = 100000, censor: float | None = None, filter_iter: int | None = MAX_ITER,
+    search_file: str, out: str | None = None, *, min_comp: float | None = None, min_lr: float = 25.0, keep: int = 100000, censor: float | None = None, max_iter: int | None = MAX_ITER,
     rtol: float = RTOL, command: str | None = None, log: Callable = print,
 ) -> str:  # fmt: skip
     """Choose the orientations for the fit, by a global orientation fit to the row-summed data.
@@ -793,7 +794,7 @@ def stage_filter(
         segmentation cut). Default: measured, the least a spot can hold and go unrecorded
         (:func:`anri.index.occupancy.censor_level`: ImageD11's 3 pixels per spot x the smallest recorded pixel); give
         pixels_in_spot x that pixel for another segmentation. 0: empty bins are zeros (plain Poisson)
-    filter_iter
+    max_iter
         At most this many SQUAREM iterations in the global orientation fit, and in the fit stage's refinement rounds
         (the same fit): a guard on cost; None: until converged, which a boundary tail can make thousands (theory
         page, likelihood: a cap reached first is a filter)
@@ -812,7 +813,7 @@ def stage_filter(
     from . import orientations
 
     log, lines = recorder(log)
-    options = {"min_comp": min_comp, "min_lr": min_lr, "keep": keep, "censor": censor, "filter_iter": filter_iter,
+    options = {"min_comp": min_comp, "min_lr": min_lr, "keep": keep, "censor": censor, "max_iter": max_iter,
                "rtol": rtol}  # fmt: skip
     s_prov = read_provenance(search_file)
     so, sr = s_prov["options"], s_prov["results"]
@@ -828,7 +829,7 @@ def stage_filter(
     data = d["H"].reshape(-1, sc["n_rows"]).sum(1)
     bins_o = (B_E * R_E, B_O * R_O, sc["n_e"] // R_E, sc["n_o"] // R_O, sc["om0"])
     _, lr = orientations.fit(data, U_grid[fitted], d["B"], d["rings"], d["geom"], bins_o, so["etacut"],
-                             n_iter=filter_iter, log=log, censor=censor, rtol=rtol)  # fmt: skip
+                             n_iter=max_iter, log=log, censor=censor, rtol=rtol)  # fmt: skip
     kept = select_by_likelihood(fitted, lr, min_lr, keep)
     n_above = int(np.sum(lr > min_lr))
     log(f"orientation fit of the {len(fitted)} above chance ({time.perf_counter() - t1:.0f} s): {n_above} with "
@@ -836,7 +837,7 @@ def stage_filter(
     out = stage_path(search_file, "filter", out)
     check_out(out, chain(search_file))
     with h5py.File(out, "w") as h:
-        iterations = "until converged" if filter_iter is None else filter_iter  # marks a filter that records its cap
+        iterations = "until converged" if max_iter is None else max_iter  # marks a filter that records its cap
         write_provenance(h, "filter", search_file, options, {"min_comp_used": min_comp_used, "censor_used": censor,
                                                              "iterations": iterations}, command)  # fmt: skip
         h["kept"] = np.asarray(kept)
@@ -853,7 +854,7 @@ def stage_filter(
 # --------------------------------------------------------------------------------------------------------------- 4. fit
 def stage_fit(
     filter_file: str, out: str | None = None, *, y0: float | str | None = None, drift: str | None = None,
-    cand: int = 128, n_iter: int | None = MAX_ITER, rtol: float = RTOL, price_rounds: int | None = 1, price_eps: float = 1e-4,
+    cand: int = 128, max_iter: int | None = MAX_ITER, rtol: float = RTOL, price_rounds: int | None = 1, price_eps: float = 1e-4,
     refine_to: float = 0.3, levels: int = 1, min_share: float = 0.01, per_voxel: int = 16, beam: float = 0.0,
     mask: str | None = "disc", pad: float = 0.0, absorption: bool = True, mu: float | None = None,
     block_gb: float = 1.0, censor: float | None = None, save_model: bool = False, command: str | None = None,
@@ -889,11 +890,11 @@ def stage_fit(
         where they jump (:func:`anri.index.drift.roughness`)
     cand
         Candidate orientations per voxel
-    n_iter
-        At most this many MLEM iterations at each level and after each pricing round, SQUAREM-accelerated (3 MLEM
-        updates each): a guard on cost; None: until converged. A level that reaches a cap before converging is
+    max_iter
+        At most this many SQUAREM iterations (3 MLEM updates each) at each level and after each pricing round: a
+        guard on cost; None: until converged. A level that reaches a cap before converging is
         logged as not converged: stopping early is a filter (theory page, likelihood). The refinement rounds take
-        the filter's cap and rtol (:func:`stage_filter`'s filter_iter, rtol)
+        the filter's cap and rtol (:func:`stage_filter`'s max_iter, rtol)
     rtol
         Each level's MLEM stops once the estimated deviance still to fall is at most this times the deviance, and the
         deviance's fall over an iteration too, twice running (:func:`anri.index.occupancy.squarem`)
@@ -959,7 +960,7 @@ def stage_fit(
         msg = f"levels must be at least 0, not {levels}"
         raise ValueError(msg)
     log, lines = recorder(log)
-    options = {"y0": y0, "drift": drift, "cand": cand, "n_iter": n_iter, "rtol": rtol, "price_rounds": price_rounds, "price_eps": price_eps, "refine_to": refine_to, "levels": levels,
+    options = {"y0": y0, "drift": drift, "cand": cand, "max_iter": max_iter, "rtol": rtol, "price_rounds": price_rounds, "price_eps": price_eps, "refine_to": refine_to, "levels": levels,
                "min_share": min_share, "per_voxel": per_voxel, "beam": beam, "mask": mask, "pad": pad,
                "absorption": absorption, "mu": mu, "block_gb": block_gb, "censor": censor,
                "save_model": save_model}  # fmt: skip
@@ -1014,7 +1015,7 @@ def stage_fit(
         log(f"level {k}: {len(pos_k)} voxels of {g * s['YSTEP']:.3g} x {len(U)} orientations")
         pred = predictions(U, s["B"], s["rings"], s["geom"], s["etacut"])
         dims_k = s["dims"] if len(s["dims"]) < 5 else (*s["dims"][:4], beam_rows(scan_k))  # rows of this level's step
-        f_m, cand_m, model = fit_occupancy(H_k, pred, ring_j, pos_k, scan_k, dims_k, cand, n_iter, block, log=log,
+        f_m, cand_m, model = fit_occupancy(H_k, pred, ring_j, pos_k, scan_k, dims_k, cand, max_iter, block, log=log,
                                            return_model=True, censor=censor, callback=callback if last else None,
                                            absorb=s["absorb"], saturated=sat, given=given, rtol=rtol,
                                            price_rounds=price_rounds if last else None,
