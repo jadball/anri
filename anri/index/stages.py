@@ -50,7 +50,7 @@ from anri.io.provenance import (
     write_results,
 )
 
-from .data import B_E, B_O, R_E, R_O, reachable_eta, sample_groups
+from .data import B_E, B_O, R_E, R_O, reachable_eta, sample_groups, scan_bins
 from .mask import voxel_grid
 from .occupancy import MAX_ITER, RTOL
 from .orientations import select_by_likelihood
@@ -120,12 +120,20 @@ def refuse_old(path: str, stage: str, what: str) -> None:
 
 
 # ----------------------------------------------------------------------------------------- shared setup (one source)
-def _geometry(geo: dict, y0: float, ystep: float, pol_factor: float) -> dict:
+INTENSITY = ("lorentz_polarisation", "polarisation", "none")  # the predicted intensity's factors besides |F|^2
+
+
+def _geometry(geo: dict, y0: float, ystep: float, pol_factor: float, intensity: str = INTENSITY[0]) -> dict:
     """Build the indexer's geometry dict (float32 JAX scalars and arrays) from ImageD11 parameters.
 
     y0 does not enter the binning or the predictions (no parallax), only where a voxel is in the beam, which takes
     its y0 from the scan dict. The beam's spreads (wavelength, divergence) are zero: only the renderer uses them.
+    ``intensity`` sets the factors of the predicted intensities besides |F|^2 (as "lorentz" and "polarisation", 1 or
+    0: :func:`anri.index.search.predict`).
     """
+    if intensity not in INTENSITY:
+        msg = f"intensity {intensity!r}: one of {', '.join(INTENSITY)}"
+        raise ValueError(msg)
     import jax.numpy as jnp
 
     import anri.io
@@ -134,6 +142,8 @@ def _geometry(geo: dict, y0: float, ystep: float, pol_factor: float) -> dict:
     geom = anri.io.imaged11.geom_from_pars(
         geo, y0, 0.0, 0.0, 0.0, sig_beam=fwhm_to_sigma(ystep), voxel_size=ystep, pol_factor=pol_factor
     )
+    geom["lorentz"] = float(intensity == "lorentz_polarisation")
+    geom["polarisation"] = float(intensity != "none")
     return {k: jnp.asarray(v, jnp.float32) if np.issubdtype(np.asarray(v).dtype, np.floating) else v
             for k, v in geom.items()}  # fmt: skip
 
@@ -183,15 +193,17 @@ def load_histogram(path: str, etacut: float | None = None) -> dict:
         grid = read_attrs(h["grid"])
         saturated = h["H_saturated"][()] if "H_saturated" in h else None
         sino = h["H_sino"][()], float(h["H_sino"].attrs["omega_step"])  # the frames' omega step
-    if "pol_factor" not in prov["options"]:
-        refuse_old(path, "histogram", "no pol_factor")
-    geom = _geometry(geo, r.get("y0_dataset", 0.0), r["voxel_size"], prov["options"]["pol_factor"])
+    o = prov["options"]
+    if "pol_factor" not in o or "intensity" not in o or "b_e" not in scan:
+        refuse_old(path, "histogram", "no pol_factor, intensity model or recorded bins")
+    geom = _geometry(geo, r.get("y0_dataset", 0.0), r["voxel_size"], o["pol_factor"], o["intensity"])
     scan.update({"k_in_lab": geom["k_in_lab"], "wedge": geom["wedge"], "chi": geom["chi"]})
     if etacut is not None:  # the fit's data: only the bins in reach (idx-reachable)
-        reach = reachable_eta(B_E * R_E, scan["n_e"] // R_E, etacut)
+        b_e, _, n_e, n_o = scan_bins(scan)
+        reach = reachable_eta(b_e, n_e, etacut)
         H.reshape(len(rings["tth"]), len(reach), -1)[:, ~reach] = 0  # a view: in place, no full-size mask
         if saturated is not None and len(saturated):
-            ie = (saturated // ((scan["n_o"] // R_O) * scan["n_rows"])) % len(reach)  # H[ring, eta, omega, row]
+            ie = (saturated // (n_o * scan["n_rows"])) % len(reach)  # H[ring, eta, omega, row]
             saturated = saturated[reach[ie]]
     H = jnp.asarray(H)
     B, B64, ops = _lattice(np.asarray(r["lattice"]), r["space_group"])
@@ -219,7 +231,8 @@ def _dataset_groups(keys: list, scans: list | None, sparsefile: str) -> list:
 def open_dataset(
     analysisroot: str, sample: str, dataset: str, *, phase: str | None = None, parfile: str | None = None,
     monitor: str | None = None, dty_source: str = "dataset", gridstep: int = 1, saturation: float | None = None,
-    pol_factor: float = 1.0, log: Callable = print,
+    pol_factor: float = 1.0, intensity: str = INTENSITY[0], bins: tuple = (B_E, B_O), fit_factor: tuple = (R_E, R_O),
+    log: Callable = print,
 ) -> dict:  # fmt: skip
     """Open an ImageD11 dataset as the indexer reads it: its files, phase, geometry, rows, and a pixel stream.
 
@@ -265,12 +278,18 @@ def open_dataset(
     rows = coarsen_scan({"dty0": float(ybin[0]), "ystep": ystep0, "n_rows": len(ybin), "voxel": ystep0,
                          "width_beam": 0.0}, gridstep)  # fmt: skip
     om0, ostep = float(oedge[0]), float(np.median(np.diff(oedge)))
-    n_e, n_o = round(360 / B_E), round(float(oedge[-1] - oedge[0]) / B_O)
-    n_o -= n_o % R_O
+    b_e, b_o = float(bins[0]), float(bins[1])
+    r_e, r_o = int(fit_factor[0]), int(fit_factor[1])
+    n_e, n_o = round(360 / b_e), round(float(oedge[-1] - oedge[0]) / b_o)
+    if abs(n_e * b_e - 360) > 1e-6 or n_e % r_e or r_e < 1 or r_o < 1:
+        msg = f"bins {bins}, fit_factor {fit_factor}: 360 deg must be a whole number of fit eta bins"
+        raise ValueError(msg)
+    n_o -= n_o % r_o
     scan = {"dty0": rows["dty0"], "ystep": rows["ystep"], "n_rows": rows["n_rows"], "om0": om0, "voxel": rows["voxel"],
-            "width_beam": rows["width_beam"], "n_e": n_e, "n_o": n_o, "omega_step": ostep}  # fmt: skip
+            "width_beam": rows["width_beam"], "n_e": n_e, "n_o": n_o, "omega_step": ostep, "b_e": b_e, "b_o": b_o,
+            "r_e": r_e, "r_o": r_o}  # fmt: skip
     y0_ds = ds["y0"]
-    geom = _geometry(geo, 0.0 if y0_ds is None else y0_ds, rows["ystep"], pol_factor)
+    geom = _geometry(geo, 0.0 if y0_ds is None else y0_ds, rows["ystep"], pol_factor, intensity)
     _, _, ops = _lattice(lpars, sg)
 
     with h5py.File(sparsefile, "r") as h:
@@ -346,7 +365,8 @@ def stage_histogram(
     tth_tol: float | None = None,
     monitor: str | None = None, dty_source: str = "dataset", frame_dty: bool = True, gridstep: int = 1,
     grid_pad: float = 0.0, saturation: float | None = None, detector_mask: str | None = None, pol_factor: float = 1.0,
-    check: bool = False, command: str | None = None, log: Callable = print,
+    intensity: str = INTENSITY[0], bins: tuple = (B_E, B_O), fit_factor: tuple = (R_E, R_O), check: bool = False,
+    command: str | None = None, log: Callable = print,
 ) -> str:  # fmt: skip
     """Bin an ImageD11 dataset's sparse pixels into the indexer's histograms (see :func:`open_dataset`).
 
@@ -392,6 +412,13 @@ def stage_histogram(
     pol_factor
         Degree of horizontal polarisation of the beam, for the predicted intensities of the later stages
         (:func:`anri.diffract.factors.polarisation`; default 1, a synchrotron's horizontally polarised beam)
+    intensity
+        The predicted intensities' factors besides |F|^2, for the later stages: "lorentz_polarisation" (the
+        physics), "polarisation" or "none" (e.g. simulated data without a Lorentz factor)
+    bins
+        The lit histogram's bins (deg): eta, omega. 360 deg must be a whole number of them
+    fit_factor
+        The fit's bins as multiples of the lit bins: eta, omega (default 2 x 4: 1 x 1 deg)
     check
         Only resolve and log the setup, write nothing, return ""
     command
@@ -422,10 +449,11 @@ def stage_histogram(
     options = {"analysisroot": analysisroot, "sample": sample, "dataset": dataset, "phase": phase, "parfile": parfile,
                "rings": rings, "ring_merge": ring_merge, "cif": cif, "tth_tol": tth_tol, "monitor": monitor, "dty_source": dty_source,
                "frame_dty": frame_dty, "gridstep": gridstep, "grid_pad": grid_pad,
-               "saturation": saturation, "detector_mask": detector_mask, "pol_factor": pol_factor}  # fmt: skip
+               "saturation": saturation, "detector_mask": detector_mask, "pol_factor": pol_factor,
+               "intensity": intensity, "bins": list(bins), "fit_factor": list(fit_factor)}  # fmt: skip
     d = open_dataset(analysisroot, sample, dataset, phase=phase, parfile=parfile, monitor=monitor,
                      dty_source=dty_source, gridstep=gridstep, saturation=saturation, pol_factor=pol_factor,
-                     log=log)  # fmt: skip
+                     intensity=intensity, bins=bins, fit_factor=fit_factor, log=log)  # fmt: skip
     sc, geom, stream, ds = d["scan"], d["geom"], d["stream"], d["ds"]
     structure = None
     if cif:
@@ -435,9 +463,10 @@ def stage_histogram(
     ring_t = ring_table(d["lattice"], d["space_group"], d["geo"]["wavelength"], rings, structure, ring_merge)
     n_rings = len(ring_t["tth"])
     n_e, n_o, NK = sc["n_e"], sc["n_o"], sc["n_rows"]
+    b_e, b_o, r_e, r_o = sc["b_e"], sc["b_o"], sc["r_e"], sc["r_o"]
     idx, tth = ", ".join(str(i) for i in ring_t["index"]), ", ".join(f"{v:.3f}" for v in ring_t["tth"])
     log(f"{len(ring_t['hkls'])} hkls in {n_rings} rings (indices {idx}) at 2theta {tth}")
-    log(f"memory: data {n_rings * (n_e // R_E) * (n_o // R_O) * NK * 4 / 1e9:.2f} GB (x ~4 in MLEM)")
+    log(f"memory: data {n_rings * (n_e // r_e) * (n_o // r_o) * NK * 4 / 1e9:.2f} GB (x ~4 in MLEM)")
     mask_file = detector_mask or ds["maskfile"]
     if mask_file and not os.path.exists(mask_file):
         msg = f"detector mask {mask_file} not found" + ("" if detector_mask else " (the DataSet's): give detector_mask")
@@ -467,11 +496,11 @@ def stage_histogram(
         raise ValueError(msg)
     if shape is not None:
         good = np.ones(shape, bool) if good is None else good
-        cov = detector_coverage(good, geom, ring_t["tth"], tol, B_E, n_e, d["spatial"])
+        cov = detector_coverage(good, geom, ring_t["tth"], tol, b_e, n_e, d["spatial"])
         ring_t["coverage"] = cov.astype(np.float32)
         # where a point-like prediction lands, measured or not (idx-coverage): what the later stages scale by
         ring_t["coverage_point"] = point_coverage(good, geom, ring_t["tth"], n_e * N_POINT, d["spatial"])
-        away = np.abs(np.sin(np.radians((np.arange(n_e) + 0.5) * B_E - 180.0))) > 0.2  # away from the rotation axis
+        away = np.abs(np.sin(np.radians((np.arange(n_e) + 0.5) * b_e - 180.0))) > 0.2  # away from the rotation axis
         log(f"detector coverage ({mask_file or 'no mask'}; {time.perf_counter() - t1:.0f} s): measured share of each "
             "ring (|sin eta| > 0.2): " + ", ".join(f"{c:.2f}" for c in cov[:, away].mean(1))
             + f"; eta bins below half measured: {np.mean(cov[:, away] < 0.5) * 100:.1f}%")  # fmt: skip
@@ -482,10 +511,10 @@ def stage_histogram(
     # the whole sample's sinogram at the frames' omega step (at least SINO_MIN_STEP), for back-projections: the fit's
     # 1 deg bins are too few views for a filtered back-projection away from the axis
     o_s = max(float(sc["omega_step"]), SINO_MIN_STEP)
-    n_os = max(1, round(n_o * B_O / o_s))
+    n_os = max(1, round(n_o * b_o / o_s))
     hists = histogram_pixels(  # one pass: the lit histogram (rows summed, fine bins), the fit data (per row), the sinogram
         stream(groups), geom, ring_t["tth"], tol, sc["om0"],
-        [((B_E, B_O, n_e, n_o), 1), ((B_E * R_E, B_O * R_O, n_e // R_E, n_o // R_O), NK), ((360.0, o_s, 1, n_os), NK)],
+        [((b_e, b_o, n_e, n_o), 1), (scan_bins(sc), NK), ((360.0, o_s, 1, n_os), NK)],
         chunk, saturated_into=None if saturation is None else 1,
     )  # fmt: skip
     H_lit, H = hists[0], hists[1]
@@ -500,7 +529,7 @@ def stage_histogram(
     ddty = expo = None
     fdty = d["frame_dty"]
     if frame_dty and fdty is not None:  # fly and helical scans: where the beam really was, per row and omega bin
-        ddty, expo = dty_offsets(fdty, ds["omega"], ds["ybinedges"], gridstep, sc["om0"], B_O * R_O, n_o // R_O,
+        ddty, expo = dty_offsets(fdty, ds["omega"], ds["ybinedges"], gridstep, sc["om0"], b_o * r_o, n_o // r_o,
                                  sc["dty0"], sc["ystep"], fdty if dty_source == "frames" else ds["dty"],
                                  return_exposure=True)  # fmt: skip
         if np.abs(ddty).max() > 1e-3 * sc["ystep"]:
@@ -827,7 +856,7 @@ def stage_filter(
     fitted = np.flatnonzero(comp > min_comp_used)
     sc = d["scan"]
     data = d["H"].reshape(-1, sc["n_rows"]).sum(1)
-    bins_o = (B_E * R_E, B_O * R_O, sc["n_e"] // R_E, sc["n_o"] // R_O, sc["om0"])
+    bins_o = (*scan_bins(sc), sc["om0"])
     _, lr = orientations.fit(data, U_grid[fitted], d["B"], d["rings"], d["geom"], bins_o, so["etacut"],
                              n_iter=max_iter, log=log, censor=censor, rtol=rtol)  # fmt: skip
     kept = select_by_likelihood(fitted, lr, min_lr, keep)
@@ -975,7 +1004,7 @@ def stage_fit(
     censor = _censor(d["H"], censor, log)
     if refine_to > 0:
         data = d["H"].reshape(-1, sc["n_rows"]).sum(1)
-        bins_o = (B_E * R_E, B_O * R_O, sc["n_e"] // R_E, sc["n_o"] // R_O, sc["om0"])
+        bins_o = (*scan_bins(sc), sc["om0"])
         U, comp, step, worst = local.refine(data, U, comp, step, worst, refine_to, s["B"], s["rings"], s["geom"],
                                             bins_o, s["etacut"], fo["min_lr"], fo["keep"], censor, filter_cap, log,
                                             rtol=filter_rtol)  # fmt: skip
@@ -1085,7 +1114,7 @@ def _fit_setup(filter_file: str, y0: float | str | None, beam: float, mask: str 
         assert pairs is not None
         off = offsets(pairs["s"], pairs["c"], sc)
         scan["ddty"] = jnp.asarray(off + (np.asarray(scan["ddty"]) if "ddty" in scan else 0.0), jnp.float32)
-    dims = (B_E * R_E, B_O * R_O, sc["n_e"] // R_E, sc["n_o"] // R_O)
+    dims = scan_bins(sc)
     if rings.get("coverage_point") is not None:  # measured or not where each prediction lands (idx-coverage)
         scan["coverage"] = jnp.asarray(rings["coverage_point"], jnp.float32)
     if beam > 0:  # the beam's profile across dty, over voxels of YSTEP; summed rows widen its flat top
@@ -1102,13 +1131,13 @@ def _fit_setup(filter_file: str, y0: float | str | None, beam: float, mask: str 
         elif mask == "auto":
             with h5py.File(hist_file, "r") as h:  # the data as recorded: the sample's support, not the fit's data
                 H_rec = h["H"][()]
-            m_auto, rec = support_mask(H_rec, d["n_rings"], sc["n_e"] // R_E, sc["n_o"] // R_O, scan, B_O * R_O, NR)
+            m_auto, rec = support_mask(H_rec, d["n_rings"], dims[2], dims[3], scan, dims[1], NR)
             del H_rec
             sel = m_auto.ravel()
         else:
             sel = load_mask(mask, NR, YSTEP, log).ravel()
         log(f"mask ({mask}): {sel.sum()} of {NV} voxels fitted")
-    n_ob, b_ob = sc["n_o"] // R_O, B_O * R_O
+    n_ob, b_ob = dims[3], dims[1]
     om = jnp.asarray(sc["om0"] + (np.arange(n_ob) + 0.5) * b_ob, jnp.float32)
     k_in, wedge, chi = scan_beam(scan)
     seen = np.asarray(seen_fraction(om, jnp.asarray(pos), Y0, sc["dty0"], YSTEP, sc["n_rows"], n_ob * b_ob >= 360.0 - 1e-6,
@@ -1220,8 +1249,8 @@ def row_intensities(H: np.ndarray, model: np.ndarray, n_rings: int, scan: dict, 
     that is consistently off (e.g. flux varying between the rows' scans) makes ring artefacts centred on the rotation
     axis.
     """
-    n_e = scan["n_e"] // R_E
-    eta_c = -180.0 + (np.arange(n_e) + 0.5) * B_E * R_E
+    b_e, _, n_e, _ = scan_bins(scan)
+    eta_c = -180.0 + (np.arange(n_e) + 0.5) * b_e
     use_e = np.abs(np.sin(np.radians(eta_c))) > etacut
     d_row = np.asarray(H).reshape(n_rings, n_e, -1, scan["n_rows"]).sum(2)[:, use_e].sum((0, 1))
     m_row = np.asarray(model).reshape(n_rings, n_e, -1, scan["n_rows"]).sum(2)[:, use_e].sum((0, 1))
@@ -1285,7 +1314,7 @@ def stage_populations(
     step, delta = sres["grid_step"], sres["grid_worst_case_deg"]
     if "orientation_step" not in fr:
         refuse_old(fit_file, "fit", "no levels")
-    rad = populations.radius(fr["orientation_step"])
+    rad = populations.radius(fr["orientation_step"], max(scan_bins(d["scan"])[:2]))
     tot = f.sum(1)
     t1 = time.perf_counter()
     frac, U_pop, spread, n_pop = populations.group(f, cands, U_kept, d["ops"], rad, p=N_POP)

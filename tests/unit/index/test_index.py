@@ -267,6 +267,31 @@ class TestOccupancy(unittest.TestCase):
         weak = np.array([f_v[(c_v == 1) | (c_v == 5)].sum() for f_v, c_v in zip(f_p, cand_p)])
         np.testing.assert_allclose(weak / f_p.sum(1), 0.15 / 1.15, atol=0.01)  # the weak one, or its duplicate
 
+    def test_intensity_model(self):
+        """predict's factor besides |F|^2: Lorentz x polarisation by default, and as the histogram's intensity sets it."""
+        from anri.crystal.lattice import U_B_to_UBI
+        from anri.diffract.factors import lorentz, polarisation
+        from anri.fwd.peak import hkl_to_k_omega
+        from anri.geom.gonio import sample_to_lab
+
+        c, B, _ = iron()
+        rings = ix.data.ring_table(*c, PARS["wavelength"], 2)
+        U = jnp.asarray(rotations(2, 1))
+        geom = {**geometry(), "pol_factor": jnp.float32(0.8)}
+        hkls = jnp.asarray(rings["hkls"])
+        _, _, ok, lp = ix.search.predict(U, jnp.asarray(B, jnp.float32), hkls, geom)
+        ubi = U_B_to_UBI(U[:1], jnp.asarray(B, jnp.float32))[0]  # as predict builds it
+        k_in, k_out, _, _ = hkl_to_k_omega(ubi, hkls[0], 1.0, geom["wavelength"],
+                                           geom["k_in_lab"], 0.0, 0.0, geom["wedge"], geom["chi"])  # fmt: skip
+        axis = sample_to_lab(jnp.array([0.0, 0.0, 1.0]), 0.0, geom["wedge"], geom["chi"], 0.0, 0.0)
+        L, P = float(lorentz(k_in, k_out, axis)), float(polarisation(k_in, k_out, geom["pol_factor"]))
+        self.assertTrue(bool(ok[0, 0]))
+        for flags, want in (({}, L * P), ({"lorentz": 0.0}, P), ({"lorentz": 0.0, "polarisation": 0.0}, 1.0)):
+            lp_k = ix.search.predict(U, jnp.asarray(B, jnp.float32), hkls, {**geom, **flags})[3]
+            np.testing.assert_allclose(float(lp_k[0, 0]), want, rtol=16 * E32)  # the same float32 operations
+        np.testing.assert_allclose(np.asarray(lp), np.asarray(ix.search.predict(
+            U, jnp.asarray(B, jnp.float32), hkls, {**geom, "lorentz": 1.0, "polarisation": 1.0})[3]))  # fmt: skip
+
     def test_step_cap(self):
         """SQUAREM's step cap does not go back to a length just refused: with the longest accepted step fixed, at most
         one refusal in three iterations (the rule before refused every second), and the cap settles near it."""
@@ -648,10 +673,28 @@ class TestFitStage(unittest.TestCase):
             with h5py.File(hist, "r") as h:
                 np.testing.assert_array_equal(np.asarray(raw["H"]), h["H"][()])
             sc = raw["scan"]
-            reach = ix.data.reachable_eta(ix.data.B_E * ix.data.R_E, sc["n_e"] // ix.data.R_E, 0.3)
+            b_e, _, n_e, _ = ix.data.scan_bins(sc)
+            reach = ix.data.reachable_eta(b_e, n_e, 0.3)
             want = np.asarray(raw["H"]).reshape(raw["n_rings"], len(reach), -1) * reach[None, :, None]
             self.assertTrue((~reach).any())
             np.testing.assert_array_equal(np.asarray(fit_data["H"]), want.reshape(-1))
+            self.assertEqual(ix.data.scan_bins(sc), (1.0, 1.0, 360, sc["n_o"] // 4))  # the defaults, recorded
+            # other bins and intensity model: recorded, and the histograms sized by them
+            other = ix.stages.stage_histogram(tmp, "fe", "half", os.path.join(tmp, "h2.h5"), rings=3, bins=(1.0, 0.5),
+                                              fit_factor=(3, 2), intensity="none", log=quiet)  # fmt: skip
+            d2 = ix.stages.load_histogram(other)
+            b2 = ix.data.scan_bins(d2["scan"])
+            self.assertEqual(b2[:3], (3.0, 1.0, 120))
+            self.assertEqual(d2["H"].size, d2["n_rings"] * b2[2] * b2[3] * d2["scan"]["n_rows"])
+            self.assertEqual(d2["H_lit"].size, d2["n_rings"] * 360 * d2["scan"]["n_o"])
+            self.assertEqual((float(d2["geom"]["lorentz"]), float(d2["geom"]["polarisation"])), (0.0, 0.0))
+            with self.assertRaises(ValueError):  # 360 deg must be whole fit bins
+                ix.stages.stage_histogram(tmp, "fe", "half", os.path.join(tmp, "h3.h5"), rings=3, bins=(1.0, 0.5),
+                                          fit_factor=(7, 1), log=quiet)  # fmt: skip
+            with h5py.File(other, "r+") as h:  # a file from before the bins were recorded is refused
+                del h["scan"].attrs["b_e"]
+            with self.assertRaisesRegex(ValueError, "run the histogram stage again"):
+                ix.stages.load_histogram(other)
             search = ix.stages.stage_search(hist, grid=3.0, log=quiet)
             filt = ix.stages.stage_filter(search, min_comp=0.3, log=quiet)  # fewer to fit than all above chance
             fit = ix.stages.stage_fit(filt, cand=32, max_iter=3, log=quiet)  # level 1 and plain: one shape, one compile
@@ -840,7 +883,8 @@ class TestDrift(unittest.TestCase):
                     at = y0 - (np.sin(om[o]) * x + np.cos(om[o]) * y)  # the point's dty
                     w = np.exp(-0.5 * ((dty + ddty[:, o] - at) / 0.16) ** 2)  # each row where it really was
                     H[0, e, o] += inten * w / w.sum()
-        scan = {"n_e": 2 * n_e, "n_o": 4 * n_o, "n_rows": n_k, "om0": -180.0, "dty0": dty[0], "ystep": dty[1] - dty[0]}
+        scan = {"n_e": 2 * n_e, "n_o": 4 * n_o, "n_rows": n_k, "om0": -180.0, "dty0": dty[0], "ystep": dty[1] - dty[0],
+                "b_e": 0.5, "b_o": 0.25, "r_e": 2, "r_o": 4}
         return rng.poisson(H).astype(np.float32).ravel(), scan
 
     def test_friedel_pairs(self):
@@ -895,8 +939,8 @@ class TestDatasetGroups(unittest.TestCase):
 class TestDiscMask(unittest.TestCase):
     def test_back_projection_grid(self):
         """The back-projection is on the histogram's grid (with --grid-pad), as the disc and the fit, or the one given."""
-        scan = {"dty0": -5.0, "ystep": 1.0, "n_rows": 11, "om0": -90.0}
-        scan.update(n_e=2 * ix.data.R_E, n_o=8 * ix.data.R_O)  # 2 x 8 fit bins
+        scan = {"dty0": -5.0, "ystep": 1.0, "n_rows": 11, "om0": -90.0, "b_e": 0.5, "b_o": 0.25, "r_e": 2, "r_o": 4}
+        scan.update(n_e=2 * 2, n_o=8 * 4)  # 2 x 8 fit bins
         nr = ix.mask.voxel_grid(scan, 0.0)
         d = {"H_sino": np.ones((8, 11)), "sino_omega_step": 1.0, "n_rings": 1, "scan": scan,
              "grid": {"n": nr + 6, "step": 1.0}}  # fmt: skip

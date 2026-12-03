@@ -54,8 +54,10 @@ histogram over rings, :math:`\eta`, omega and dty rows:
 
     H[r, e, o, k] = \sum_{\text{pixels in bin}} I_{\text{pixel}},
 
-at the scale of the orientation grid: bins of 1° in :math:`\eta` and 1° in omega for the fit, and a finer, row-summed
-"lit" histogram (0.5° × 0.25°) for the search. Each pixel's :math:`(2\theta, \eta)` is computed from the lab origin (no
+at the scale of the orientation grid: a row-summed "lit" histogram for the search, by default of 0.5° in :math:`\eta`
+and 0.25° in omega, and for the fit bins a whole number of lit bins wide, by default 2 × 4 (1° × 1°). The
+histogram stage's options set both (``--bins``, ``--fit-factor``; 360° must be a whole number of fit bins in
+:math:`\eta`), and its file records them in its scan, which every later stage reads. Each pixel's :math:`(2\theta, \eta)` is computed from the lab origin (no
 parallax), and the pixel goes to the nearest ring if within that ring's tolerance.
 
 **Definition:** the histogram the indexer fits, in place of the pixels. Its bins: :math:`\eta` bin
@@ -92,7 +94,10 @@ For voxel :math:`v` at sample position :math:`\vec{v}_s` and orientation :math:`
 the Lorentz and polarisation factors (:eq:`int-lorentz`, :eq:`int-pol`), the structure factor scaled to a mean of 1,
 the measured share :math:`c` of that ring's detector area in that :math:`\eta` bin (0 on module gaps, masked pixels and off the
 detector; :func:`anri.index.data.detector_coverage`), and with absorption the transmission along the incoming and
-diffracted paths (:eq:`int-absorption`). The prediction's weight is shared:
+diffracted paths (:eq:`int-absorption`). :math:`L_j` and :math:`P_j` are the physics; data simulated without one or
+both (e.g. without a Lorentz factor) are fitted with them set to 1, by the histogram stage's ``--intensity``
+(``polarisation``: :math:`L_j = 1`; ``none``: both), recorded in its file for the later stages. The prediction's
+weight is shared:
 
 - over the 2 × 2 nearest (:math:`\eta`, omega) bins, bilinearly (:eq:`idx-bilinear`);
 - over dty rows by where the voxel is at that omega (:eq:`dif-dty`): either linearly between the two nearest rows,

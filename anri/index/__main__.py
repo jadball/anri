@@ -93,6 +93,13 @@ def _histogram_options(p: argparse.ArgumentParser) -> None:
     )
     p.add_argument("--pol-factor", type=float, default=1.0, help="degree of horizontal polarisation of the beam, for "
                    "the predicted intensities (default 1)")  # fmt: skip
+    p.add_argument("--intensity", choices=["lorentz_polarisation", "polarisation", "none"],
+                   default="lorentz_polarisation", help="the predicted intensities' factors besides |F|^2 (default "
+                   "lorentz_polarisation; e.g. none for simulated data without them)")  # fmt: skip
+    p.add_argument("--bins", type=float, nargs=2, default=[0.5, 0.25], metavar=("ETA", "OMEGA"), help="the lit "
+                   "histogram's bins, deg (default 0.5 0.25); 360 must be a whole number of eta bins")  # fmt: skip
+    p.add_argument("--fit-factor", type=int, nargs=2, default=[2, 4], metavar=("ETA", "OMEGA"), help="the fit's "
+                   "bins as multiples of the lit bins (default 2 4: 1 x 1 deg)")  # fmt: skip
     p.add_argument("--gridstep", type=int, default=1, help="voxel = gridstep x dty step; data rows are summed in groups "
                    "of gridstep to match (default 1)")  # fmt: skip
     p.add_argument("--check", action="store_true", help="print the resolved paths and parameters, then stop")
@@ -316,7 +323,7 @@ def main() -> None:
         source = ix.stages.stage_histogram(
             args.analysisroot, args.sample, args.dataset, out, phase=args.phase, parfile=args.parfile,
             rings=args.rings, ring_merge=args.ring_merge, cif=args.cif, tth_tol=args.tth_tol, monitor=args.monitor, dty_source=args.dty_source,
-            frame_dty=not args.no_frame_dty, gridstep=args.gridstep, grid_pad=args.grid_pad, saturation=args.saturation, detector_mask=args.detector_mask, pol_factor=args.pol_factor, check=args.check, command=command, log=log,
+            frame_dty=not args.no_frame_dty, gridstep=args.gridstep, grid_pad=args.grid_pad, saturation=args.saturation, detector_mask=args.detector_mask, pol_factor=args.pol_factor, intensity=args.intensity, bins=tuple(args.bins), fit_factor=tuple(args.fit_factor), check=args.check, command=command, log=log,
         )  # fmt: skip
         if args.check or cmd == "histogram":
             return

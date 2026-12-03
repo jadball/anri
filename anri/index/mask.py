@@ -24,7 +24,7 @@ from scipy.ndimage import median_filter
 from anri.geom.gonio import find_dty_for_beam_xy
 from anri.geom.scan import recon_positions, regrid, sino_shift_and_pad
 
-from .data import B_O, scan_beam
+from .data import scan_beam
 
 if TYPE_CHECKING:
     from matplotlib.axes import Axes
@@ -375,7 +375,7 @@ def disc_mask(scan: dict, y0: float, nr: int, pad: float = 0.0) -> np.ndarray:
     """Mask of the voxels the scan sees from every direction: within reach of the scanned dty range round the axis.
 
     A voxel at distance r from the rotation axis is in the beam at dty = y0 - r cos(omega - phi). Over half a turn
-    (scan["n_o"] B_O < 360, or no "n_o") it must stay within the rows' range, from dty0 - ystep / 2 to
+    (scan["n_o"] scan["b_o"] < 360, or no "n_o") it must stay within the rows' range, from dty0 - ystep / 2 to
     dty0 + (n_rows - 1/2) ystep, at every omega: r at most the distance from y0 to the nearer end. Over a full turn
     a voxel within the distance from y0 to the farther end is in a scanned row for at least half the turn, every
     direction once: a half-sample scan (dty from one edge of the sample to just past the axis) reconstructs the
@@ -386,7 +386,7 @@ def disc_mask(scan: dict, y0: float, nr: int, pad: float = 0.0) -> np.ndarray:
     Parameters
     ----------
     scan
-        The histogram's scan ("dty0", "ystep", "n_rows", and "n_o", its omega bins of B_O, for a full turn)
+        The histogram's scan ("dty0", "ystep", "n_rows", and "n_o" and "b_o", its omega bins, for a full turn)
     y0
         dty where the rotation axis is in the beam
     nr
@@ -404,7 +404,7 @@ def disc_mask(scan: dict, y0: float, nr: int, pad: float = 0.0) -> np.ndarray:
     """
     lo = scan["dty0"] - 0.5 * scan["ystep"]
     near_far = (y0 - lo, lo + scan["n_rows"] * scan["ystep"] - y0)
-    full_turn = scan.get("n_o", 0) * B_O >= 360.0 - 1e-6
+    full_turn = "n_o" in scan and scan["n_o"] * scan["b_o"] >= 360.0 - 1e-6
     r_max = (max(near_far) if full_turn and min(near_far) >= 0 else min(near_far)) + pad
     pos = np.asarray(recon_positions(nr, scan["ystep"]))
     return (np.hypot(pos[:, 0], pos[:, 1]) <= r_max).reshape(nr, nr)

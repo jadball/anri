@@ -22,9 +22,9 @@ from anri.geom.gonio import wrap_omega
 from anri.geom.scan import dty_to_row
 from anri.maths.utils import float64
 
-B_E, B_O = 0.5, 0.25  # lit histogram bins (deg): eta, omega
-N_POINT = 16  # point_coverage's points per eta bin of B_E: 0.031 deg, half a pixel at 900 pixels from the beam
-R_E, R_O = 2, 4  # fit histogram bins = lit bins x these (1 x 1 deg)
+B_E, B_O = 0.5, 0.25  # the histogram stage's default lit bins (deg): eta, omega; its file records those used
+N_POINT = 16  # point_coverage's points per lit eta bin: 0.031 deg at 0.5 deg, half a pixel at 900 pixels from the beam
+R_E, R_O = 2, 4  # the default fit bins = lit bins x these (1 x 1 deg); recorded with the lit bins
 REACH_MARGIN = 1e-3  # deg: reachable_eta's allowance for float32 predictions on the etacut's edge (idx-reachable)
 
 
@@ -791,6 +791,16 @@ def scan_beam(scan: dict) -> tuple[jax.Array, ArrayLike, ArrayLike]:
     """
     k_in = jnp.asarray(scan.get("k_in_lab", (1.0, 0.0, 0.0)))
     return k_in, scan.get("wedge", 0.0), scan.get("chi", 0.0)
+
+
+def scan_bins(scan: dict, fit: bool = True) -> tuple:
+    """Return a histogram's bins from its scan: (eta width, omega width (deg), eta bins, omega bins).
+
+    The fit's bins (``fit``) or the lit histogram's. The histogram stage records the lit bins ("b_e", "b_o", deg)
+    and the fit's as multiples of them ("r_e", "r_o"); "n_e" and "n_o" count lit bins.
+    """
+    r_e, r_o = (int(scan["r_e"]), int(scan["r_o"])) if fit else (1, 1)
+    return float(scan["b_e"]) * r_e, float(scan["b_o"]) * r_o, int(scan["n_e"]) // r_e, int(scan["n_o"]) // r_o
 
 
 def coarsen_scan(scan: dict, g: int) -> dict:

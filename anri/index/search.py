@@ -18,12 +18,12 @@ from jax.typing import ArrayLike
 
 from anri.crystal.lattice import U_B_to_UBI
 from anri.crystal.orientation import orientation_grid
-from anri.diffract.factors import lorentz_polarisation
+from anri.diffract.factors import lorentz, polarisation
 from anri.diffract.scatter import k_out_to_tth_eta
 from anri.fwd.peak import hkl_to_k_omega
-from anri.geom.gonio import wrap_omega
+from anri.geom.gonio import sample_to_lab, wrap_omega
 
-from .data import B_E, B_O, coverage_at, eta_bin, lit_table, omega_bin
+from .data import coverage_at, eta_bin, lit_table, omega_bin, scan_bins
 
 GRID_STEPS = (3.0, 2.5, 2.0, 1.5, 1.0)  # tried by choose_grid, coarsest first
 
@@ -43,21 +43,28 @@ def predict(
     hkls
         [Nh, 3] reflections
     geom
-        Geometry dict with "wavelength", "k_in_lab", "wedge", "chi" and "pol_factor"
+        Geometry dict with "wavelength", "k_in_lab", "wedge", "chi" and "pol_factor"; optionally "lorentz" and
+        "polarisation" (1 or 0, default 1: whether the intensity has that factor, as the histogram stage's
+        ``intensity`` sets them)
 
     Returns
     -------
     eta, omega, valid, lp: jax.Array
         [Nq, 2 Nh] each, prediction ``j = 2 h + branch``: eta and omega in degrees, whether it diffracts, and its
-        Lorentz x polarisation factor (:func:`anri.diffract.factors.lorentz_polarisation`)
+        Lorentz x polarisation factor (:func:`anri.diffract.factors.lorentz`, :func:`~anri.diffract.factors.polarisation`),
+        each only where geom asks for it
     """
     ubi = U_B_to_UBI(U, B)
+    use_l, use_p = geom.get("lorentz", 1.0), geom.get("polarisation", 1.0)
+    rot_axis = sample_to_lab(jnp.array([0.0, 0.0, 1.0], U.dtype), 0.0, geom["wedge"], geom["chi"], 0.0, 0.0)
 
     def one(u: jax.Array, h: jax.Array, e: jax.Array) -> tuple:
         k_in, k_out, om, ok = hkl_to_k_omega(
             u, h, e, geom["wavelength"], geom["k_in_lab"], 0.0, 0.0, geom["wedge"], geom["chi"]
         )
-        lp = lorentz_polarisation(k_in, k_out, geom["wedge"], geom["chi"], geom["pol_factor"])
+        lp = jnp.where(use_l > 0, lorentz(k_in, k_out, rot_axis), 1.0) * jnp.where(
+            use_p > 0, polarisation(k_in, k_out, geom["pol_factor"]), 1.0
+        )
         return k_out_to_tth_eta(k_out, geom["k_in_lab"])[1], om, ok, lp
 
     f = jax.vmap(jax.vmap(jax.vmap(one, (None, None, 0)), (None, 0, None)), (0, None, None))
@@ -396,5 +403,5 @@ def lit_map(H_lit: np.ndarray, scan: dict, n_rings: int, lit: float, etacut: flo
     """
     Hs = jnp.asarray(H_lit).reshape(n_rings, scan["n_e"], scan["n_o"])
     med = float(jnp.median(Hs[Hs > 0]))
-    return {"table": lit_table(Hs > lit * med), "om0": scan["om0"], "bins": (B_E, B_O, scan["n_e"], scan["n_o"]),
+    return {"table": lit_table(Hs > lit * med), "om0": scan["om0"], "bins": scan_bins(scan, fit=False),
             "frame_step": scan["omega_step"], "etacut": etacut}  # fmt: skip

@@ -18,7 +18,7 @@ d = ix.stages.load_histogram("<sample>_<dataset>_histogram.h5")
 The plots (`anri.index.plots`) draw them: `update = plot_x(fig, diag)` draws once, and `update(**values)` redraws
 for other option values. Save the figure with `fig.savefig` and look at it.
 
-## 1. histogram: `--rings`, `--tth-tol`, `--cif`, `--monitor`, `--gridstep`, `--saturation`, `--detector-mask`, `--pol-factor`
+## 1. histogram: `--rings`, `--tth-tol`, `--cif`, `--monitor`, `--gridstep`, `--saturation`, `--detector-mask`, `--pol-factor`, `--intensity`, `--bins`, `--fit-factor`
 
 The one pass over the whole dataset: every pixel binned into the lit histogram and the fit's histogram. Re-run it
 after changing the rings.
@@ -33,6 +33,8 @@ after changing the rings.
 | `--saturation` | the detector's saturation count; saturated bins become lower bounds in the fit | ask the human |
 | `--cif` | structure factors for intensities, and the attenuation the fit's absorption uses | ask the human for the phase |
 | `--pol-factor` | the beam's degree of horizontal polarisation, in the predicted intensities (default 1, a synchrotron) | ask the human for a lab source |
+| `--intensity` | the predicted intensities' factors besides \|F\|²: `lorentz_polarisation` for real data; `polarisation` or `none` only for data simulated without them (a flat profile in \|sin η\| where the Lorentz factor would make it rise towards the rotation axis) | ask the human how simulated data were made |
+| `--bins`, `--fit-factor` | the lit bins (default 0.5 0.25 deg) and the fit's bins as multiples of them (default 2 4: 1 x 1 deg). Keep the defaults unless the orientation grid or the data's sampling calls for others (e.g. simulated data binned 2 x 1 deg); every later stage reads them from the file | ask the human |
 
 Six to eight rings are usually enough; more help small grains and lower symmetry, and each ring costs time in every
 later stage. `--grid-pad` widens the voxel grid for a sample reaching past the scanned range. The grid is fixed here

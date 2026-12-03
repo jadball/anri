@@ -318,7 +318,7 @@ def test_lit_map_code():
     from anri.index.search import lit_map
 
     H = np.floor(rng(30).exponential(3.0, (2, 12, 10))) * (rng(31).random((2, 12, 10)) < 0.6)
-    scan = {"n_e": 12, "n_o": 10, "om0": 0.0, "omega_step": 0.25}
+    scan = {"n_e": 12, "n_o": 10, "om0": 0.0, "omega_step": 0.25, "b_e": 0.5, "b_o": 0.25}
     med = np.median(H[H > 0])  # small integers: exact
     out = lit_map(H.ravel(), scan, 2, 1.5, 0.1)
     np.testing.assert_array_equal(np.asarray(out["table"]), np.asarray(lit_table(jnp.asarray(H > 1.5 * med))))

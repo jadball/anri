@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
-from .data import B_E, B_O, R_E, R_O
+from .data import scan_bins
 from .orientations import select_by_likelihood
 from .populations import N_POP, select_populations
 
@@ -142,11 +142,11 @@ def plot_coverage(fig: Figure, coverage: np.ndarray, index: np.ndarray) -> None:
     fig
         A matplotlib figure
     coverage
-        [Nr, n_e] the histogram stage file's ``rings/coverage`` (eta bins of B_E from -180 deg)
+        [Nr, n_e] the histogram stage file's ``rings/coverage`` (n_e eta bins from -180 deg)
     index
         [Nr] each ring's index (``rings/index``)
     """
-    eta = -180.0 + (np.arange(coverage.shape[1]) + 0.5) * B_E
+    eta = -180.0 + (np.arange(coverage.shape[1]) + 0.5) * 360.0 / coverage.shape[1]
     ax = fig.subplots(1, 1)
     for r, c in zip(index, coverage):
         ax.plot(eta, c, lw=0.8, label=f"ring {r}")
@@ -175,7 +175,8 @@ def plot_y0(fig: Figure, edges: dict, recon: Callable, y0: float, scan: dict) ->
     ax[2].sharex(ax[1])
     ax[2].sharey(ax[1])
     om, good = edges["omega"], np.isfinite(edges["middle"])
-    ext_sino = (om[0] - B_O * R_O / 2, om[-1] + B_O * R_O / 2, edges["dty"][0] - scan["ystep"] / 2,
+    b_o = scan_bins(scan)[1]
+    ext_sino = (om[0] - b_o / 2, om[-1] + b_o / 2, edges["dty"][0] - scan["ystep"] / 2,
                 edges["dty"][-1] + scan["ystep"] / 2)  # fmt: skip
     ax[0].imshow(np.log1p(edges["sinogram"]).T, aspect="auto", origin="lower", cmap="magma", extent=ext_sino,
                  interpolation="nearest")  # fmt: skip
@@ -327,7 +328,7 @@ def plot_lit(fig: Figure, curve: dict, scan: dict, etacut: float) -> Callable:
     v = ax[0].axvline(1.0, color="tab:red")
     ax[0].set(xlabel="lit cut (x median non-empty bin)", ylabel="fraction", title=f"median non-empty bin: {med:.3g}")
     ax[0].legend()
-    e = (scan["om0"], scan["om0"] + scan["n_o"] * B_O, -180, 180)
+    e = (scan["om0"], scan["om0"] + scan["n_o"] * scan["b_o"], -180, 180)
     pos = Hs[Hs > 0]
     im_i = ax[1].imshow(np.ma.masked_less_equal(Hs[0], 0), aspect="auto", origin="lower", cmap=_log_cmap(),
                         norm=LogNorm(pos.min(), pos.max()), extent=e, interpolation="nearest")  # fmt: skip
@@ -632,15 +633,16 @@ def plot_residual(fig: Figure, H: np.ndarray, model: np.ndarray, n_rings: int, s
     """
     from matplotlib.colors import LogNorm
 
-    n_e, n_o, nk = scan["n_e"] // R_E, scan["n_o"] // R_O, scan["n_rows"]
+    b_e, b_o, n_e, n_o = scan_bins(scan)
+    nk = scan["n_rows"]
     H4 = np.asarray(H).reshape(n_rings, n_e, n_o, nk)
     M4 = np.asarray(model).reshape(n_rings, n_e, n_o, nk)
-    eta_c = -180.0 + (np.arange(n_e) + 0.5) * B_E * R_E
+    eta_c = -180.0 + (np.arange(n_e) + 0.5) * b_e
     ax = fig.subplots(2, 3, sharex=True)
     for row in range(2):
         for j in (1, 2):
             ax[row, j].sharey(ax[row, 0])
-    om_ext = (scan["om0"], scan["om0"] + n_o * B_O * R_O)
+    om_ext = (scan["om0"], scan["om0"] + n_o * b_o)
     exts = (
         (*om_ext, -180, 180),
         (*om_ext, scan["dty0"] - scan["ystep"] / 2, scan["dty0"] + (nk - 0.5) * scan["ystep"]),

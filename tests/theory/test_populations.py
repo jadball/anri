@@ -205,7 +205,7 @@ def test_disc_mask_code():
     for dty0, n_rows, y0, n_o, pad in ((-5.0, 11, 0.0, 0, 0.0), (-8.0, 11, 0.0, round(360 / B_O), 0.0),
                                        (-8.0, 11, 0.0, round(180 / B_O), 0.0), (-5.0, 11, 2.0, 0, 1.5),
                                        (-8.0, 11, 3.0, round(360 / B_O), 0.0)):  # fmt: skip
-        scan = {"dty0": dty0, "ystep": 1.0, "n_rows": n_rows, "n_o": n_o}
+        scan = {"dty0": dty0, "ystep": 1.0, "n_rows": n_rows, "n_o": n_o, "b_o": B_O}
         lo, hi = dty0 - 0.5, dty0 - 0.5 + n_rows
         near, far = min(y0 - lo, hi - y0), max(y0 - lo, hi - y0)
         r = (far if n_o * B_O >= 360 and near >= 0 else near) + pad
