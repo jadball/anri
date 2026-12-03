@@ -292,12 +292,14 @@ class TestOccupancy(unittest.TestCase):
                                       rtol=float("inf"))  # fmt: skip
         self.assertEqual(info1["iterations"], 2)  # twice running
         self.assertTrue(info1["converged"])
-        # no cap (n_iter None): until converged, past where a cap of 10 stops
-        _, info2 = ix.occupancy.mlem(d, cand, pred, ring_j, pos, scan, dims, f0, None, 8, log=lambda m: None,
-                                      rtol=1e-4)  # fmt: skip
+        # no cap (n_iter None): until converged, past where a cap of 10 stops (11 here). On Poisson counts: data that are
+        # exactly the model have D* = 0, which a relative tolerance never reaches (likelihood: lik-scale)
+        counts = jnp.asarray(rng.poisson(20.0 * np.asarray(d)), jnp.float32)
+        _, info2 = ix.occupancy.mlem(counts, cand, pred, ring_j, pos, scan, dims, 20.0 * f0, None, 8,
+                                     log=lambda m: None, rtol=1e-3)  # fmt: skip
         self.assertTrue(info2["converged"])
         self.assertGreater(info2["iterations"], 10)
-        self.assertLessEqual(info2["remaining"], 1e-4 * info2["deviance"])  # relative to the deviance (lik-scale)
+        self.assertLessEqual(info2["remaining"], 1e-3 * info2["deviance"])  # relative to the deviance (lik-scale)
         # the estimate of the deviance still to fall decreases as the fit converges, and is never negative
         rem = [float(m.split("~")[1].split(" ")[0]) for m in msgs]
         self.assertTrue(all(x >= 0 for x in rem))

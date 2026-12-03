@@ -378,7 +378,10 @@ If the bins hold :math:`\kappa` times Poisson counts (:math:`\kappa` the unknown
 :math:`\hat\kappa = D^*/N` (the quasi-Poisson dispersion). Then
 :math:`\hat{G} \le r\,D` reads :math:`\hat{G}_{\text{counts}} \lesssim rN`: :math:`r` is the deviance still to fall
 per bin, in units of the data's own dispersion. Systematic misfit (background, a missing phase) inflates
-:math:`\hat\kappa`, and so loosens the rule where the model's own error is larger than what is left to fit.
+:math:`\hat\kappa`, and so loosens the rule where the model's own error is larger than what is left to fit. Data that
+are exactly the model (a noise-free phantom) have :math:`D^* = 0`: as :math:`D \to 0`, :math:`\hat{G}/D` stays of
+order 1 (all of :math:`D` is still to fall), so a relative rule is never met and such a fit runs to its cap. Test the
+rule on counts.
 
 **Proof:** ``tests/theory/test_likelihood.py::test_deviance_scales`` (the recorded and plain empty terms, the update,
 :math:`\delta` and :math:`\hat{G}` symbolically; the censored counterexample exactly).
