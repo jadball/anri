@@ -1690,14 +1690,8 @@ def _splat_add(
             return w, u0.astype(jnp.int32), u - u0
 
         def items(i: jax.Array) -> tuple:
-            """Voxel peaks i * _SPLAT_CHUNK, ...: their spots, entries, and which are real.
-
-            Interleaved: the chunk's lane j takes its voxel peak (j % 32) * (_SPLAT_CHUNK / 32) + j // 32, so that the
-            32 lanes of a GPU warp take voxels far apart in a grain, whose adds land on different pixels (neighbouring
-            voxels' adds on the same pixel queue up). The same voxel peaks, in another order.
-            """
-            j = jnp.arange(_SPLAT_CHUNK, dtype=cum.dtype)
-            idx = i * _SPLAT_CHUNK + (j % 32) * (_SPLAT_CHUNK // 32) + j // 32
+            """Voxel peaks i * _SPLAT_CHUNK, ...: their spots, entries, and which are real."""
+            idx = i * _SPLAT_CHUNK + jnp.arange(_SPLAT_CHUNK, dtype=cum.dtype)
             ok = idx < total
             k = jnp.minimum(jnp.searchsorted(cum, idx, side="right"), cum.shape[0] - 1)  # each voxel peak's spot
             e = jnp.where(ok, st[k] + idx - (cum[k] - n[k]), 0)  # its entry
