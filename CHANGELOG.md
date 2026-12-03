@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+### Changed
+
+- Faster splat rendering of grain maps (`anri.fwd.render.render_row(splat=True)`): spot kernels in batches of 4096 spots per device instead of 64 (`_SPLAT_SPOTS`; a box beam's ~1e5 spots a call took ~1500 calls and ~15000 transfers to the host), tiles in one batch size per (window, tile) whatever the number of spots (it was the smallest power of 4 covering them, so new spot counts compiled new shapes), and the host's merge of sparse pixels by a stable sort, which merges the GPU's sorted batches ~3x faster. Measured on a box beam over a 10 mm x 0.5 mm quartz slab (481 k voxels, 9344 grains, 4.7 M voxel peaks and 93 k spots per 10 degrees) on an L40S: a warm 10-degree call 1.85 s (from ~2.7 s on an H200), compiles only in the first calls (3 window classes, 5 tile shapes), so the 360-degree rotation renders in 2.5 min from a cold start, of which ~1.5 min compiling (cached on disk for later runs); before, new shapes kept compiling for 5-14 s each.
+
 ### Fixed
 
 - The docs build again: docstrings added for D4-D6 (`anri.geom.beam.chord_lookup`, `chord_table_error`, `anri.index.stages.stage_histogram`) wrote absolute values as `|x|`, which reStructuredText reads as substitutions, and the docs deploy on `main` failed. They are now literals, as are those in five private functions (`anri.geom.beam._smoothed`, `anri.fwd.render._phase_jax`, `_splat_kernels`, `anri.crystal.orientation._cubic_rodrigues_grid`, `_ball_to_quat`), which the docs do not render: every docstring in `anri` now parses without substitution errors.

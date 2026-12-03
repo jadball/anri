@@ -816,7 +816,9 @@ def _merge_host(
         [M] unique (frame, pixel)s (int32) and their summed values
     """
     key = np.asarray(frame).astype(np.int64) * npix + np.asarray(pixel)
-    order = np.argsort(key)
+    # timsort: each batch merged on a GPU arrives sorted, and merging those runs is ~3x faster than sorting afresh
+    # (10M keys in 30 runs: 0.27 s against 0.75 s); unsorted keys (CPUs) cost the same either way
+    order = np.argsort(key, kind="stable")
     key, value = key[order], np.asarray(value)[order]
     new = np.ones(key.size, bool)
     new[1:] = key[1:] != key[:-1]
@@ -1288,9 +1290,11 @@ def _peak_classes(
 
 
 # Voxel peaks per device per call of _splat_add, and spots per device per call of _splat_kernels: fixed sizes, so
-# the numbers of voxels and spots never compile a new shape
+# the numbers of voxels and spots never compile a new shape. A call's kernels are ~ 4 x wo x ws x wf bytes a spot
+# (25 MB at 31 x 7 x 7): large enough that a box beam's ~1e5 spots a call take tens of calls, not thousands, each
+# with its own transfers to the host
 _SPLAT_CHUNK = 2**15
-_SPLAT_SPOTS = 64
+_SPLAT_SPOTS = 2**12
 
 
 @partial(jax.jit, static_argnames=("window", "det_shape", "mesh"))
@@ -1516,12 +1520,13 @@ def _render_spots(
 
     ``peaks`` is (entry, hkl, branch) of every peak, ``spots`` (first, count, origin, tile): each spot's first peak
     (its reference), number of peaks, tile origin and tile size. First every spot's kernel and per-frame values,
-    _SPLAT_SPOTS per device at a time (on the host: they are small). Then, for each tile size, nd x S spots at a time
-    (S a power of 4, few compiles), with about as many window cells as ``batch`` peaks of ``cells_per_peak`` cells
-    would use without splat: their tiles (:func:`_splat_tiles`), their voxel peaks added onto the tiles _SPLAT_CHUNK
-    at a time (:func:`_splat_add`), then the convolution (:func:`_splat_out`). Every shape is fixed by (window, tile,
-    S), whatever the voxels. Fills stats "captured", "in_range", "face_light" and "face_decay" (each spot's kernel's,
-    given to its peaks), and returns each batch's sparse pixels.
+    _SPLAT_SPOTS per device at a time (on the host: they are small). Then, for each tile size, nd x S spots at a time,
+    S the largest power of 4 whose window cells are about as many as ``batch`` peaks of ``cells_per_peak`` cells would
+    use without splat, the last batch padded: their tiles (:func:`_splat_tiles`), their voxel peaks added onto the
+    tiles _SPLAT_CHUNK at a time (:func:`_splat_add`), then the convolution (:func:`_splat_out`). Every shape is fixed
+    by (window, tile), whatever the voxels and spots, so a scan compiles each (window, tile) once. Fills stats
+    "captured", "in_range", "face_light" and "face_decay" (each spot's kernel's, given to its peaks), and returns each
+    batch's sparse pixels.
     """
     nd = mesh.size
     e, h, b = peaks
@@ -1544,8 +1549,8 @@ def _render_spots(
         cells = wo * (t + ws - 1) * (t + wf - 1)
         fit = max(1, (batch // nd) * cells_per_peak // cells)  # spots per device the memory allows
         per_device = 1
-        while per_device < -(-sel_t.size // nd) and 4 * per_device <= fit:
-            per_device *= 4
+        while 4 * per_device <= fit:  # one shape per (window, tile), whatever the number of spots: padded tiles cost
+            per_device *= 4  # little, a new shape seconds of compiling
         per_shard = per_device * cells
         for start in range(0, sel_t.size, per_device * nd):
             chunk = sel_t[start : start + per_device * nd]
