@@ -1576,6 +1576,11 @@ def _peak_classes(
 # thousands, each with its own transfers to the host, while on CPUs a DCT map's tens of spots a call are not padded
 # to thousands
 _SPLAT_CHUNK = 2**15
+# Voxel peaks per step of _splat_add's loop on GPUs, where each step costs ~0.1 ms to launch whatever its size (at 2^15,
+# 270k steps took 35 s of a 1 um DCT scan): with every frame's weight (x wo frames: ~20 bytes a voxel peak and frame),
+# and on the factored path (one frame)
+_SPLAT_CHUNK_GPU = 2**17
+_SPLAT_CHUNK_GPU_FLAT = 2**20
 # Sparse pixels a splat render on one GPU holds before merging them there (bytes: frame, pixel and value, 12 a pixel)
 _DEVICE_MERGE_BYTES = 2**31
 _SPLAT_SPOTS = (2**6, 2**8, 2**10, 2**12)
@@ -1654,7 +1659,8 @@ def _splat_add(
     Bilinear sharing keeps each voxel's intensity and centroid. Per spot [nd x S]: its grain's slice of the entries
     sorted by grain (``start``, ``count``; through ``perm`` [N] if ``use_perm``) and whether it is added (``live``).
     Each device numbers its live spots' voxel peaks 0, 1, ... (a cumulative sum of the counts, so at most 2^31 - 1:
-    the caller splits larger batches) and works through them _SPLAT_CHUNK at a time in one loop on the device, so no
+    the caller splits larger batches) and works through them a chunk at a time in one loop on the device (_SPLAT_CHUNK;
+    on GPUs _SPLAT_CHUNK_GPU, or _SPLAT_CHUNK_GPU_FLAT on the factored path), so no
     voxel peak is ever listed on the host. The other per-spot inputs are as from :func:`_splat_kernels`.
     """
 
@@ -1689,16 +1695,20 @@ def _splat_add(
             u0 = jnp.floor(u)
             return w, u0.astype(jnp.int32), u - u0
 
-        def items(i: jax.Array) -> tuple:
-            """Voxel peaks i * _SPLAT_CHUNK, ...: their spots, entries, and which are real."""
-            idx = i * _SPLAT_CHUNK + jnp.arange(_SPLAT_CHUNK, dtype=cum.dtype)
+        gpu = mesh.devices.flat[0].platform != "cpu"
+        chunk_full = _SPLAT_CHUNK_GPU if gpu else _SPLAT_CHUNK
+        chunk_flat = _SPLAT_CHUNK_GPU_FLAT if gpu else _SPLAT_CHUNK
+
+        def items(i: jax.Array, chunk: int) -> tuple:
+            """Voxel peaks i * chunk, ...: their spots, entries, and which are real."""
+            idx = i * chunk + jnp.arange(chunk, dtype=cum.dtype)
             ok = idx < total
             k = jnp.minimum(jnp.searchsorted(cum, idx, side="right"), cum.shape[0] - 1)  # each voxel peak's spot
             e = jnp.where(ok, st[k] + idx - (cum[k] - n[k]), 0)  # its entry
             return k, (pm[e] if use_perm else e), ok
 
         def body(i: jax.Array, t: jax.Array) -> jax.Array:
-            k, e, ok = items(i)
+            k, e, ok = items(i, chunk_full)
             w, u0, d = jax.vmap(one)(e, k)
             w = jnp.where(ok[:, None], w, 0.0)  # [chunk, wo]
             fr = jnp.arange(w.shape[1])[None, :]
@@ -1710,10 +1720,8 @@ def _splat_add(
                     )
             return t
 
-        n_loop = (total + _SPLAT_CHUNK - 1) // _SPLAT_CHUNK
-
         def full(t: jax.Array) -> jax.Array:
-            return jax.lax.fori_loop(0, n_loop, body, t)
+            return jax.lax.fori_loop(0, (total + chunk_full - 1) // chunk_full, body, t)
 
         if "grain_lo" not in ent or "optical_depth" in ent:  # no boxes (not from to_device), or absorption per voxel
             return full(t)
@@ -1735,7 +1743,7 @@ def _splat_add(
         w_ref = jax.vmap(lambda e, o, f: _frame_weights(ent["pos"][e], o, f, r, g))(ref, om, fc)  # [S, wo]
 
         def body_flat(i: jax.Array, t2: jax.Array) -> jax.Array:
-            k, e, ok = items(i)
+            k, e, ok = items(i, chunk_flat)
             cen = jax.vmap(lambda e_, k_: jac[k_] @ ent["pos"][e_] + c0[k_])(e, k)
             u = cen - so[k].astype(cen.dtype)
             u0 = jnp.floor(u)
@@ -1749,7 +1757,8 @@ def _splat_add(
             return t2
 
         def factored(t: jax.Array) -> jax.Array:
-            t2 = jax.lax.fori_loop(0, n_loop, body_flat, jnp.zeros_like(t[:, 0]))  # from t: varying over devices
+            n_flat = (total + chunk_flat - 1) // chunk_flat
+            t2 = jax.lax.fori_loop(0, n_flat, body_flat, jnp.zeros_like(t[:, 0]))  # from t: varying over devices
             return t + t2[:, None] * w_ref[:, :, None, None].astype(t.dtype)
 
         return jax.lax.cond(jnp.all(flat), factored, full, t)
