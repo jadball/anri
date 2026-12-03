@@ -15,8 +15,11 @@ python -m anri.simulate show <any stage file> --log
 
 The map is an ImageD11 TensorMap (every phase in it; each needs a space group) or the `_entries.npz` the indexer's
 populations stage writes, so an indexed map can be rendered back and compared with its data. A grain map (one UBI per
-grain, e.g. from DCT: `anri.fwd.render.grain_entries` from a label volume) is an `.npz` with "grain" and "grain_ubi"
-instead of "ubi"; it assumes no orientation spread and one strain per grain, so use it only where that holds.
+grain, e.g. from DCT) is an `.npz` of its label volume: `np.savez(path, **anri.fwd.render.grain_entries(labels,
+grain_ubi, step), voxel_size=step, lattice=..., space_group=..., phase=...)`, 4 bytes a voxel ("labels", "origin",
+"grain_ubi"); a TensorMap whose grains each have one UBI is read as one too, but its whole UBI map is read to check
+that. It assumes no orientation spread and one strain per grain, so use it only where that holds. Render it with
+`--splat`, and a box beam's rotation with `--frames-per-call` (e.g. 100).
 `<pars>` is an ImageD11 `.par` file or `pars.json`.
 
 ## Choices
@@ -66,8 +69,9 @@ quartz).
   [n_peaks, 6], the light beyond each face of the window (frames below, above; rows below, above; columns below,
   above), with `face_decay`, so that the light n cells beyond a face is at most face_light x face_decay^n. A fit must
   leave out, or account for, the cells next to a face whose light is above its tolerance.
-- `anri.fwd.render.grain_entries`: map entries from a label volume and one UBI per grain. The same pixels as giving
-  every voxel its grain's UBI, with the peaks that reach a row found grain by grain first (faster).
+- `anri.fwd.render.grain_entries`: a grain map as its label volume and one UBI per grain (`anri.fwd.render.grain_voxels`
+  lists its voxels on the host, `anri.fwd.render.to_device` on the device). The same pixels as giving every voxel its
+  grain's UBI, with the peaks that reach a row found grain by grain first (faster).
   `render_row(..., splat=True)` renders a grain map spot by spot, 10-20x faster: each voxel added at its own detector
   position onto the spot's tile, then one peak shape per spot. Totals agree with the per-voxel render to ~1e-3, pixels
   to a few % of the brightest. It needs one `sig_rot` per grain. Use it for DCT-like maps with many voxels per grain.

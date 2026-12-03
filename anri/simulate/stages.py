@@ -46,7 +46,25 @@ BANDWIDTH = 2e-3  # FWHM of d(lambda) / lambda: ID11's double Laue Si(111) monoc
 EIGER_4M = (2162, 2068)
 NOISE = ("poisson", "round")  # how simulated counts are made from the expected light (record)
 _SCAN = re.compile(r"^\d+\.1$")
-_ENTRY_KEYS = ("ubi", "grain", "grain_ubi", "pos", "density", "sig_rot")  # what a map's entries may hold
+_ENTRY_KEYS = ("ubi", "grain", "grain_ubi", "pos", "density", "sig_rot", "labels", "origin", "step")  # map entries
+
+
+def _n_voxels(entries: dict) -> int:
+    """Return the number of voxels of a map's entries: listed, or a grain map's volume."""
+    if "labels" in entries:
+        return int(np.count_nonzero(np.asarray(entries["labels"]) >= 0))
+    return len(entries["pos"])
+
+
+def _extent(entries: dict) -> tuple[float, np.ndarray]:
+    """Return the largest distance of a voxel from the rotation axis, and the heights of the layers holding voxels."""
+    if "labels" not in entries:
+        pos = np.asarray(entries["pos"])
+        return float(np.linalg.norm(pos[:, :2], axis=1).max()), pos[:, 2]
+    full = np.asarray(entries["labels"]) >= 0
+    origin, step = np.asarray(entries["origin"], float), float(entries["step"])
+    xy = origin[:2] + np.argwhere(full.any(2)) * step
+    return float(np.linalg.norm(xy, axis=1).max()), origin[2] + np.flatnonzero(full.any((0, 1))) * step
 
 
 def map_layers(map_file: str) -> tuple[float, np.ndarray]:
@@ -58,6 +76,8 @@ def map_layers(map_file: str) -> tuple[float, np.ndarray]:
     if map_file.endswith(".npz"):
         z = np.load(map_file)
         voxel = float(z["voxel_size"])
+        if "labels" in z:  # a grain map's volume: every layer of it
+            return voxel, float(z["origin"][2]) + np.arange(z["labels"].shape[2]) * voxel
         heights = np.asarray(z["pos"])[:, 2]
         return voxel, np.unique(np.round(heights / voxel)) * voxel
     with h5py.File(map_file, "r") as h:
@@ -67,10 +87,11 @@ def map_layers(map_file: str) -> tuple[float, np.ndarray]:
     return float(steps[1]), (np.arange(nz) - (nz - 1) / 2) * float(steps[0])
 
 
-def _grains_from_labels(entries: dict) -> dict:
-    """Return the entries as a grain map if every grain label has one UBI and no spread; else as they are.
+def _grains_from_labels(entries: dict, step: float) -> dict:
+    """Return the entries as a grain map's volume if every grain label has one UBI and no spread; else as they are.
 
-    A grain map (:func:`anri.fwd.render.grain_entries`) renders grain by grain. The labels are dropped either way.
+    A grain map (:func:`anri.fwd.render.grain_entries`) renders grain by grain, and its volume is 4 bytes a voxel. The
+    labels are dropped either way.
     """
     labels = entries.pop("labels", None)
     if labels is None or "sig_rot" in entries or np.any(labels < 0):
@@ -79,8 +100,9 @@ def _grains_from_labels(entries: dict) -> dict:
     ubi = entries["ubi"]
     if not np.array_equal(ubi, ubi[first][grain.ravel()]):
         return entries
-    return {"pos": entries["pos"], "density": entries["density"], "grain": grain.ravel().astype(np.int32),
-            "grain_ubi": ubi[first]}  # fmt: skip
+    from anri.fwd.render import grain_volume
+
+    return grain_volume(entries["pos"], grain.ravel(), ubi[first], step, entries["density"])
 
 
 def read_map(map_file: str, z_range: tuple | None = None) -> tuple[list[dict], float]:
@@ -94,8 +116,9 @@ def read_map(map_file: str, z_range: tuple | None = None) -> tuple[list[dict], f
     ----------
     map_file
         An ImageD11 TensorMap (``.h5``; every phase in it), or the entries the indexer writes (``_entries.npz``, one
-        phase, with its voxel size, lattice, space group and name). A ``.npz`` grain map has "grain" and "grain_ubi"
-        (:func:`anri.fwd.render.grain_entries`) instead of "ubi"
+        phase, with its voxel size, lattice, space group and name). A ``.npz`` grain map is a label volume ("labels",
+        "origin", "grain_ubi", optionally "density": :func:`anri.fwd.render.grain_entries`), or the voxels' "pos",
+        "density", "grain" and "grain_ubi" (read as a volume); either way it is kept as a volume, 4 bytes a voxel
     z_range
         (lowest, highest) sample height of the voxel centres to keep (default: all)
 
@@ -104,7 +127,22 @@ def read_map(map_file: str, z_range: tuple | None = None) -> tuple[list[dict], f
     phases, voxel_size
     """
     if map_file.endswith(".npz"):
+        from anri.fwd.render import grain_entries, grain_volume
+
         z = np.load(map_file)
+        meta = {"lattice": [float(v) for v in z["lattice"]], "space_group": int(z["space_group"])}
+        voxel = float(z["voxel_size"])
+        if "labels" in z:  # a grain map's volume: only the layers in z_range
+            labels, origin = np.asarray(z["labels"]), np.asarray(z["origin"], float)
+            density = np.asarray(z["density"]) if "density" in z else None
+            if z_range is not None:
+                heights = origin[2] + np.arange(labels.shape[2]) * voxel
+                rows = np.flatnonzero((heights >= z_range[0]) & (heights <= z_range[1]))
+                k0, k1 = (int(rows[0]), int(rows[-1]) + 1) if len(rows) else (0, 0)
+                labels, origin = labels[:, :, k0:k1], origin + [0.0, 0.0, k0 * voxel]
+                density = None if density is None or density.ndim == 0 else density[:, :, k0:k1]
+            entries = grain_entries(labels, z["grain_ubi"], voxel, density, origin)
+            return [{"name": str(z["phase"]), "entries": entries, **meta}], voxel
         orient = ("grain", "grain_ubi") if "grain" in z else ("ubi",)
         need = (*orient, "pos", "density", "voxel_size", "lattice", "space_group", "phase")
         missing = [k for k in need if k not in z]
@@ -120,9 +158,9 @@ def read_map(map_file: str, z_range: tuple | None = None) -> tuple[list[dict], f
         if z_range is not None:
             keep = (entries["pos"][:, 2] >= z_range[0]) & (entries["pos"][:, 2] <= z_range[1])
             entries = {k: v if k == "grain_ubi" else v[keep] for k, v in entries.items()}
-        phase = {"name": str(z["phase"]), "entries": entries, "lattice": [float(v) for v in z["lattice"]],
-                 "space_group": int(z["space_group"])}  # fmt: skip
-        return [phase], float(z["voxel_size"])
+        if "grain" in entries and "sig_rot" not in entries:  # a grain map listed voxel by voxel: as its volume
+            entries = grain_volume(entries["pos"], entries["grain"], entries["grain_ubi"], voxel, entries["density"])
+        return [{"name": str(z["phase"]), "entries": entries, **meta}], voxel
     from ImageD11 import unitcell
     from ImageD11.sinograms.tensor_map import TensorMap
 
@@ -149,7 +187,7 @@ def read_map(map_file: str, z_range: tuple | None = None) -> tuple[list[dict], f
             layers.append(e)
         if not layers or sum(len(e["ubi"]) for e in layers) == 0:
             continue
-        entries = _grains_from_labels({k: np.concatenate([e[k] for e in layers]) for k in layers[0]})
+        entries = _grains_from_labels({k: np.concatenate([e[k] for e in layers]) for k in layers[0]}, float(steps[1]))
         try:
             sg = int(cell.symmetry)
         except (TypeError, ValueError):
@@ -340,16 +378,18 @@ def stage_prepare(
         reach = height / 2 + 3 * (voxel if beam_fwhm is None else beam_fwhm) + voxel / 2
         z_range = (beam_z - reach, beam_z + reach)
     phases, voxel = read_map(map_file, z_range)
-    if not any(len(p["entries"]["pos"]) for p in phases):
+    if not any(_n_voxels(p["entries"]) for p in phases):
         msg = f"no voxels of {map_file} in z {z_range}"
         raise ValueError(msg)
     for p in phases:  # heights from the beam's centre; a layer alone is a 2D map, at z = 0
+        e = p["entries"]
+        z = e["origin"][2:3] if "labels" in e else e["pos"][:, 2]  # a view: the volume's origin, or each voxel's
         if layer is not None:
-            p["entries"]["pos"][:, 2] = 0.0
+            z[...] = 0.0
         elif beam_z is not None:
-            p["entries"]["pos"][:, 2] -= beam_z
+            z[...] -= beam_z
     if z_range is not None:
-        n_lit = sum(len(p["entries"]["pos"]) for p in phases)
+        n_lit = sum(_n_voxels(p["entries"]) for p in phases)
         what = f"layer {layer}" if layer is not None else f"the beam at z = {beam_z:g}"
         log(f"{what}: {n_lit} voxels with z in [{z_range[0]:.4g}, {z_range[1]:.4g}] of the map's {len(heights)} layers")
     if dty_step is not None:
@@ -363,8 +403,9 @@ def stage_prepare(
     div = OPTICS[optics] if divergence is None else divergence
     tth = _tth_max(pars, det_shape) if tth_max is None else tth_max
     dsmax = 2 * np.sin(np.radians(tth / 2)) / wl
-    radius = max(float(np.linalg.norm(p["entries"]["pos"][:, :2], axis=1).max()) for p in phases)
-    z = np.concatenate([p["entries"]["pos"][:, 2] for p in phases])
+    extents = [_extent(p["entries"]) for p in phases if _n_voxels(p["entries"])]
+    radius = max(r_ for r_, _ in extents)
+    z = np.concatenate([z_ for _, z_ in extents])
     voxel_3d = beam == "box" and np.unique(np.round(z / voxel)).size > 1
     size = None
     if beam == "box":
@@ -436,11 +477,16 @@ def stage_prepare(
             F2 = np.ones(len(hkls)) if path is None else structure_factors(Dans_Diffraction.Crystal(path), hkls, wl)
             g = h.create_group(f"phases/{p['name']}")
             write_attrs(g, {"lattice": p["lattice"], "space_group": p["space_group"], "cif": path})
-            for k, v in p["entries"].items():
-                g.create_dataset(k, data=v * density if k == "density" else v, compression="lzf")
+            ent = dict(p["entries"])  # the counts scale: a grain map's volume may keep its density a scalar
+            ent["density"] = density * np.asarray(ent.get("density", 1.0), float)
+            for k, v in ent.items():
+                v = np.asarray(v)
+                g.create_dataset(k, data=v, compression="lzf" if v.ndim and v.size > 1 else None)
             g["hkls"], g["F2"] = hkls, F2
-            n_grains = f" in {len(p['entries']['grain_ubi'])} grains" if "grain" in p["entries"] else ""
-            log(f"phase {p['name']}: {len(p['entries']['pos'])} entries{n_grains}, {len(hkls)} reflections, "
+            grain_map = "grain" in ent or "labels" in ent
+            n_grains = f" in {len(ent['grain_ubi'])} grains" if grain_map else ""
+            form = " (a label volume)" if "labels" in ent else ""
+            log(f"phase {p['name']}: {_n_voxels(ent)} entries{n_grains}{form}, {len(hkls)} reflections, "
                 + ("|F|^2 = 1" if path is None else f"|F|^2 from {path}"))  # fmt: skip
     log(f"-> {out}")
     write_log(out, lines)
@@ -473,9 +519,10 @@ def load_prepare(path: str) -> dict:
             phases.append((entries, g["hkls"][()], g["F2"][()]))
             cells[name] = cell_from_lattice(a["lattice"], a["space_group"])
         mu_map = h["absorption/mu_map"][()] if "absorption/mu_map" in h else None
-    if r.get("absorption"):
-        from anri.fwd.render import add_absorption
+    if r.get("absorption"):  # per voxel: a grain map's volume is listed (on the host) first
+        from anri.fwd.render import add_absorption, grain_voxels
 
+        phases = [(grain_voxels(e) if "labels" in e else e, hk, f2) for e, hk, f2 in phases]
         mus = dict(v.split("=", 1) for v in r.get("mu") or [])
         mu = np.array([float(mus[n]) for n in r["phases"]]) if mus else None
         phases = add_absorption(phases, r["voxel_size"], mu, mu_map)

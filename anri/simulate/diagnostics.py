@@ -33,7 +33,10 @@ def footprint(p: dict) -> dict:
     step = r["dty_step"]
     y0 = p["prov"]["options"]["y0"]
     covered = min(y0 - (dty.min() - step / 2), dty.max() + step / 2 - y0)
-    return {"names": p["names"], "pos": [np.asarray(e["pos"])[:, :2] for e, _, _ in p["phases"]],
+    from anri.fwd.render import grain_voxels
+
+    pos = [np.asarray((grain_voxels(e) if "labels" in e else e)["pos"])[:, :2] for e, _, _ in p["phases"]]
+    return {"names": p["names"], "pos": pos,
             "radius": r["sample_radius"], "covered": covered, "dty": dty, "y0": y0, "beam_fwhm": r["beam_fwhm"]}  # fmt: skip
 
 
@@ -132,7 +135,7 @@ def probe_rows(p: dict, rows: list, cut: float = 1.0, window: tuple = (3, 7, 7),
     import jax
     import jax.numpy as jnp
 
-    from anri.fwd.render import _as_jax, _render_peaks, make_row, render_phases, row_peaks
+    from anri.fwd.render import _as_jax, _render_peaks, grain_voxels, make_row, render_phases, row_peaks
     from anri.geom.gonio import find_dty_for_beam_xy
     from anri.io.imaged11 import neighbourhoods, recorded_moments
 
@@ -167,6 +170,7 @@ def probe_rows(p: dict, rows: list, cut: float = 1.0, window: tuple = (3, 7, 7),
             frames.append(np.asarray(st["window_frames"])[inside])
         n_row = 0
         for entries, hkls, F2 in p["phases"]:
+            entries = grain_voxels(entries) if "labels" in entries else entries  # listed voxel by voxel
             ent, hk, f2, geom, row_j = _as_jax(entries, hkls, F2, p["geom"], row)
             e, h, b, cls, classes = row_peaks(ent, hk, geom, row_j, p["det_shape"], tuple(window), max_frames)
             pos = np.asarray(entries["pos"])

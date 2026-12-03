@@ -130,7 +130,7 @@ class TestRenderStages(unittest.TestCase):
 
 class TestGrainMap(unittest.TestCase):
     def test_prepare_and_render(self):
-        """A grain map .npz (grain, grain_ubi) goes through prepare and render with its grains, absorption included."""
+        """A grain map .npz (a label volume) goes through prepare and render with its grains, absorption included."""
         from anri.fwd.render import grain_entries
 
         lp = np.array([2.8665] * 3 + [90.0] * 3)
@@ -149,7 +149,7 @@ class TestGrainMap(unittest.TestCase):
                                             dty_step=8.0, margin=0.25, mu=0.01, log=lambda m: None)  # fmt: skip
             entries = sim.stages.load_prepare(prep)["phases"][0][0]
             self.assertEqual(sorted(entries), ["density", "grain", "grain_ubi", "optical_depth", "pos"])
-            np.testing.assert_array_equal(entries["grain"], labels[labels >= 0])
+            np.testing.assert_array_equal(entries["grain"], np.sort(labels[labels >= 0]))  # listed for absorption
             np.testing.assert_allclose(entries["grain_ubi"], ubi)
             out = sim.stages.stage_render(prep, rows="1:2", log=lambda m: None)
             self.assertGreater(anri.io.provenance.read_provenance(out)["results"]["pixels"], 0)
@@ -237,25 +237,30 @@ class TestLayers(unittest.TestCase):
         return ph, path
 
     def test_read_map(self):
+        from anri.fwd.render import grain_voxels
+
         with tempfile.TemporaryDirectory() as tmp:
             ph, path = self.phantom(tmp, cells=False)
             voxel, heights = sim.stages.map_layers(path)
             self.assertEqual(voxel, 2.0)
             np.testing.assert_array_equal(heights, (np.arange(6) - 2.5) * 2.0)
             (p,), _ = sim.stages.read_map(path)
-            e = p["entries"]
-            self.assertIn("grain_ubi", e)  # one UBI per label: a grain map
+            self.assertIn("labels", p["entries"])  # one UBI per label: a grain map, kept as its volume
+            e = grain_voxels(p["entries"])
             self.assertEqual(len(e["pos"]), ph["inside"].sum())
             np.testing.assert_array_equal(np.unique(e["pos"][:, 2]), heights)
             (p,), _ = sim.stages.read_map(path, (heights[1], heights[2]))
-            self.assertEqual(len(p["entries"]["pos"]), ph["inside"][1:3].sum())
-            np.testing.assert_array_equal(np.unique(p["entries"]["pos"][:, 2]), heights[1:3])
+            e = grain_voxels(p["entries"])
+            self.assertEqual(len(e["pos"]), ph["inside"][1:3].sum())
+            np.testing.assert_array_equal(np.unique(e["pos"][:, 2]), heights[1:3])
             _, path = self.phantom(tmp, cells=True)
             (p,), _ = sim.stages.read_map(path)
             self.assertIn("ubi", p["entries"])  # cells: UBIs vary inside a grain, voxel by voxel
             self.assertNotIn("labels", p["entries"])
 
     def test_layer_and_beam_z(self):
+        from anri.fwd.render import grain_voxels
+
         quiet = {"omega_step": 2.0, "dty_step": 4.0, "absorption": False, "log": lambda m: None}
         with tempfile.TemporaryDirectory() as tmp:
             parfile = os.path.join(tmp, "geometry.par")
@@ -263,14 +268,14 @@ class TestLayers(unittest.TestCase):
             ph, path = self.phantom(tmp, cells=False)
             one = sim.stages.load_prepare(sim.stages.stage_prepare(
                 path, parfile, os.path.join(tmp, "a_prepare.h5"), layer=4, **quiet))  # fmt: skip
-            e = one["phases"][0][0]
+            e = grain_voxels(one["phases"][0][0])
             self.assertEqual(len(e["pos"]), ph["inside"][4].sum())
             np.testing.assert_array_equal(e["pos"][:, 2], 0.0)
             self.assertFalse(one["geom"]["voxel_3d"])
             low = sim.stages.load_prepare(sim.stages.stage_prepare(
                 path, parfile, os.path.join(tmp, "b_prepare.h5"), beam="box", beam_size=(30.0, 2.0), beam_z=-3.0,
                 beam_fwhm=0.5, **quiet))  # fmt: skip
-            e = low["phases"][0][0]  # the beam [-4, -2] +- 3 x 0.5 + 1 reaches layers 0-2, at -5, -3 and -1
+            e = grain_voxels(low["phases"][0][0])  # the beam [-4, -2] +- 3 x 0.5 + 1 reaches layers 0-2, at -5, -3 and -1
             np.testing.assert_array_equal(np.unique(e["pos"][:, 2]), [-2.0, 0.0, 2.0])  # from the beam's centre
             self.assertEqual(len(e["pos"]), ph["inside"][0:3].sum())
             self.assertTrue(low["geom"]["voxel_3d"])

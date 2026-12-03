@@ -916,11 +916,15 @@ def make_row(omega: np.ndarray, dty: np.ndarray, transmission: np.ndarray | None
     }
 
 
-def grain_entries(labels: ArrayLike, grain_ubi: ArrayLike, step: float, density: ArrayLike | None = None) -> dict:
+def grain_entries(
+    labels: ArrayLike, grain_ubi: ArrayLike, step: float, density: ArrayLike | None = None,
+    origin: ArrayLike | None = None,
+) -> dict:  # fmt: skip
     """Map entries for :func:`render_row` from a grain map: a label volume and one UBI per grain (e.g. from DCT).
 
-    Every voxel of a grain shares its UBI, so the grain has no orientation spread and one strain. The entries hold
-    each voxel's grain index instead of its UBI, and :func:`render_row` finds the peaks that reach a row grain by
+    Every voxel of a grain shares its UBI, so the grain has no orientation spread and one strain. The entries are the
+    volume itself, 4 bytes a voxel, not a list of voxels: :func:`to_device` lists the voxels on the device (sorted by
+    grain, as :func:`grain_voxels` does on the host), and :func:`render_row` finds the peaks that reach a row grain by
     grain, which is much cheaper than voxel by voxel.
 
     Parameters
@@ -928,31 +932,78 @@ def grain_entries(labels: ArrayLike, grain_ubi: ArrayLike, step: float, density:
     labels
         [nx, ny, nz] (cubes, a 3D map: set ``geom["voxel_3d"]``) or [nx, ny] (columns, a 2D map) int grain label of each
         voxel, indexing ``grain_ubi``; negative for no grain (empty). Index (i, j, k) is the voxel at sample x, y, z
-        = (i - (nx - 1) / 2, j - (ny - 1) / 2, k - (nz - 1) / 2) x step: the grid is centred on the origin (the
-        rotation axis), and axes are the sample frame's, not ImageD11's reconstruction order
+        = origin + (i, j, k) x step; axes are the sample frame's, not ImageD11's reconstruction order
     grain_ubi
         [G, 3, 3] UBI of each grain (anri's conventions, as everywhere: :mod:`anri.crystal`)
     step
         Voxel size, in the units of dty
     density
-        Optional [nx, ny, nz] (or [nx, ny]) density of each voxel, default 1
+        Optional [nx, ny, nz] (or [nx, ny]) density of each voxel, or one value for all, default 1
+    origin
+        [3] sample position of voxel (0, 0, 0) (default: the volume centred on the origin, the rotation axis:
+        -(n - 1) / 2 x step on each axis, and z = 0 for a 2D map)
+
+    Returns
+    -------
+    dict
+        "labels" [nx, ny, nz] (int32; a 2D map gets nz = 1), "origin" [3], "step" and "grain_ubi" [G, 3, 3]; and
+        "density" [nx, ny, nz] if given
+    """
+    labels = np.asarray(labels).astype(np.int32)
+    grain_ubi = np.asarray(grain_ubi, float)
+    if labels.max(initial=-1) >= len(grain_ubi):
+        msg = f"labels go up to {labels.max()}, but there are only {len(grain_ubi)} UBIs"
+        raise ValueError(msg)
+    flat = labels.ndim == 2
+    if flat:
+        labels = labels[:, :, None]
+    if origin is None:
+        origin = [-(n - 1) / 2 * step for n in labels.shape[:2]] + [0.0 if flat else -(labels.shape[2] - 1) / 2 * step]
+    out = {"labels": labels, "origin": np.asarray(origin, float), "step": float(step), "grain_ubi": grain_ubi}
+    if density is not None:
+        d = np.asarray(density, float)
+        out["density"] = d if d.ndim == 0 else d.reshape(labels.shape)
+    return out
+
+
+def grain_voxels(entries: dict) -> dict:
+    """List the voxels of a grain map's volume (:func:`grain_entries`) on the host, sorted by grain.
+
+    Voxels of one grain keep their order in the volume (C order), as :func:`to_device` lists them on the device.
 
     Returns
     -------
     dict
         "pos" [N, 3], "density" [N], "grain" [N] (int32) for the N labelled voxels, and "grain_ubi" [G, 3, 3]
     """
-    labels = np.asarray(labels)
-    grain_ubi = np.asarray(grain_ubi, float)
-    if labels.max(initial=-1) >= len(grain_ubi):
-        msg = f"labels go up to {labels.max()}, but there are only {len(grain_ubi)} UBIs"
-        raise ValueError(msg)
-    idx = np.nonzero(labels >= 0)
-    pos = np.zeros((idx[0].size, 3))
-    for ax, (i, n) in enumerate(zip(idx, labels.shape)):
-        pos[:, ax] = (i - (n - 1) / 2) * step
-    dens = np.ones(idx[0].size) if density is None else np.asarray(density, float)[idx]
-    return {"pos": pos, "density": dens, "grain": labels[idx].astype(np.int32), "grain_ubi": grain_ubi}
+    labels = np.asarray(entries["labels"])
+    flat = labels.ravel()
+    idx = np.flatnonzero(flat >= 0)
+    idx = idx[np.argsort(flat[idx], kind="stable")]
+    ijk = np.stack(np.unravel_index(idx, labels.shape), 1)
+    pos = np.asarray(entries["origin"], float) + ijk * float(entries["step"])
+    dens = np.broadcast_to(np.asarray(entries.get("density", 1.0), float), labels.shape).ravel()[idx]
+    return {"pos": pos, "density": dens, "grain": flat[idx].astype(np.int32), "grain_ubi": np.asarray(entries["grain_ubi"])}
+
+
+def grain_volume(pos: ArrayLike, grain: ArrayLike, grain_ubi: ArrayLike, step: float,
+                 density: ArrayLike | None = None) -> dict:  # fmt: skip
+    """Return a grain map's voxels (positions on a grid of spacing step) as its volume, :func:`grain_entries`'s form.
+
+    The inverse of :func:`grain_voxels`: the volume is the voxels' bounding box, empty elsewhere.
+    """
+    pos = np.asarray(pos, float)
+    if len(pos) == 0:  # no voxel: an empty volume
+        return grain_entries(np.full((0, 0, 0), -1, np.int32), grain_ubi, step, None, np.zeros(3))
+    lo = pos.min(0)
+    ijk = np.round((pos - lo) / step).astype(np.int64)
+    labels = np.full(ijk.max(0) + 1, -1, np.int32)
+    labels[tuple(ijk.T)] = np.asarray(grain)
+    dens = None
+    if density is not None and not np.all(np.asarray(density) == 1):
+        dens = np.zeros(labels.shape)
+        dens[tuple(ijk.T)] = np.asarray(density, float)
+    return grain_entries(labels, grain_ubi, step, dens, lo)
 
 
 @partial(jax.jit, static_argnames=("det_shape", "mesh"))
@@ -1292,6 +1343,8 @@ def to_device(entries: dict, hkls: ArrayLike, F2: ArrayLike) -> tuple[dict, jax.
     tuple
         (entries, hkls, F2) as JAX arrays, in the dtype of the entries' UBIs
     """
+    if "labels" in entries:  # a grain map's volume: the voxels are listed on the device
+        return _volume_to_device(entries, hkls, F2)
     n = len(np.asarray(entries["pos"]))
     if "grain" in entries:
         grain = np.asarray(entries["grain"])
@@ -1311,6 +1364,12 @@ def to_device(entries: dict, hkls: ArrayLike, F2: ArrayLike) -> tuple[dict, jax.
         elif k == "grain_ubi":  # the grains, and at least one padding grain (NaN: it never diffracts)
             v = np.concatenate([v, np.full((_bucket(len(v) + 1) - len(v), 3, 3), np.nan, v.dtype)])
         out[k] = v
+    hkls, F2 = _pad_hkls(hkls, F2, entries, out)
+    return _grain_stats(*_phase_jax(out, hkls, F2))
+
+
+def _pad_hkls(hkls: ArrayLike, F2: ArrayLike, entries: dict, out: dict) -> tuple[np.ndarray, np.ndarray]:
+    """Pad hkls (NaN), F2 (0) and the entries' "extinction", per reflection (into out), to a size from _bucket."""
     hkls, F2 = np.asarray(hkls, float), np.asarray(F2, float)
     n_h = _bucket(len(hkls))
     if "extinction" in entries:  # per reflection: padded with the hkls
@@ -1318,14 +1377,66 @@ def to_device(entries: dict, hkls: ArrayLike, F2: ArrayLike) -> tuple[dict, jax.
         out["extinction"] = tuple(np.concatenate([np.asarray(a, float), np.zeros(n_h - len(hkls))]) for a in (x, X)) + (
             gaussian,
         )
-    hkls = np.concatenate([hkls, np.full((n_h - len(hkls), 3), np.nan)])
-    F2 = np.concatenate([F2, np.zeros(n_h - len(F2))])
-    ent, hkls_j, F2_j = _phase_jax(out, hkls, F2)
-    if "grain" in ent:  # each grain's count and box, once per map rather than on every splat call
+    return np.concatenate([hkls, np.full((n_h - len(hkls), 3), np.nan)]), np.concatenate([F2, np.zeros(n_h - len(F2))])
+
+
+def _grain_stats(ent: dict, hkls: jax.Array, F2: jax.Array) -> tuple[dict, jax.Array, jax.Array]:
+    """Add each grain's count and box to a grain map's entries on the device, once per map, not on every splat call."""
+    if "grain" in ent:
         n_g = ent["grain_ubi"].shape[0]
         ent["grain_count"] = _grain_counts(ent["grain"], n_g)[0]
         ent["grain_lo"], ent["grain_hi"] = _grain_boxes(ent["pos"], ent["grain"], n_g)
-    return ent, hkls_j, F2_j
+    return ent, hkls, F2
+
+
+@partial(jax.jit, static_argnames=("n_pad", "has_density"))
+def _expand_volume(labels: jax.Array, dims: jax.Array, origin: jax.Array, step: jax.Array, n_empty: jax.Array,
+                   n: jax.Array, pad_grain: jax.Array, density: jax.Array, n_pad: int, has_density: bool) -> tuple:  # fmt: skip
+    """List a flat label volume's voxels on the device, sorted by grain (stably), padded to n_pad.
+
+    ``labels`` is the volume's labels in C order, padded with -1 (empty) to a size from _bucket; ``dims`` its [3]
+    shape, ``n_empty`` the empty voxels (padding included) and ``n`` the labelled ones, as data: one compile per pair
+    of sizes, not per volume. Returns pos [n_pad, 3], grain [n_pad] (padding: pad_grain) and density [n_pad]
+    (padding: 0).
+    """
+    iota = jnp.arange(labels.shape[0], dtype=jnp.int32)
+    lab, idx = jax.lax.sort((labels, iota), num_keys=1, is_stable=True)  # empty (-1) first
+    lab = jax.lax.dynamic_slice(jnp.concatenate([lab, jnp.full(n_pad, -1, lab.dtype)]), (n_empty,), (n_pad,))
+    idx = jax.lax.dynamic_slice(jnp.concatenate([idx, jnp.zeros(n_pad, idx.dtype)]), (n_empty,), (n_pad,))
+    real = jnp.arange(n_pad) < n
+    ijk = jnp.stack([idx // (dims[1] * dims[2]), (idx // dims[2]) % dims[1], idx % dims[2]], 1)
+    pos = jnp.where(real[:, None], origin + ijk.astype(origin.dtype) * step, 0.0)
+    dens = density[idx] if has_density else jnp.ones(n_pad, origin.dtype)
+    return pos, jnp.where(real, lab, pad_grain), jnp.where(real, dens, 0.0)
+
+
+def _volume_to_device(entries: dict, hkls: ArrayLike, F2: ArrayLike) -> tuple[dict, jax.Array, jax.Array]:
+    """:func:`to_device` for a grain map's volume (:func:`grain_entries`): its voxels listed on the device."""
+    labels = np.asarray(entries["labels"], np.int32)
+    flat = labels.ravel()
+    n_total, n = flat.size, int(np.count_nonzero(flat >= 0))
+    nb, n_pad = _bucket(n_total), _bucket(n)
+    grain_ubi = np.asarray(entries["grain_ubi"], float)
+    n_g = len(grain_ubi)
+    grain_ubi = np.concatenate([grain_ubi, np.full((_bucket(n_g + 1) - n_g, 3, 3), np.nan)])  # padding grains
+    ubi = jnp.asarray(grain_ubi)
+    dtype = ubi.dtype
+    d = np.asarray(entries.get("density", 1.0), float)  # a volume, or one value for every voxel
+    has_density = d.ndim > 0
+    density = jnp.zeros(1, dtype)
+    if has_density:
+        density = jnp.asarray(np.concatenate([d.ravel(), np.zeros(nb - n_total)]), dtype=dtype)
+    pos, grain, dens = _expand_volume(
+        jnp.asarray(np.concatenate([flat, np.full(nb - n_total, -1, np.int32)])), jnp.asarray(labels.shape, jnp.int32),
+        jnp.asarray(entries["origin"], dtype), jnp.asarray(entries["step"], dtype), jnp.int32(nb - n), jnp.int32(n),
+        jnp.int32(n_g), density, n_pad, has_density,
+    )  # fmt: skip
+    out: dict = {"grain_ubi": ubi, "grain": grain, "pos": pos, "density": dens if has_density else dens * float(d)}
+    hkls, F2 = _pad_hkls(hkls, F2, entries, out)
+    if "extinction" in out:
+        x, X, gaussian = out["extinction"]
+        out["extinction"] = (jnp.asarray(x, dtype=dtype), jnp.asarray(X, dtype=dtype), jnp.asarray(bool(gaussian)))
+    return _grain_stats(out, jnp.asarray(hkls, dtype=dtype), jnp.asarray(F2, dtype=dtype))
 
 
 def _bucket(n: int) -> int:
@@ -1337,7 +1448,13 @@ def _bucket(n: int) -> int:
 
 
 def _phase_jax(entries: dict, hkls: ArrayLike, F2: ArrayLike) -> tuple[dict, jax.Array, jax.Array]:
-    """One phase's entries, hkls and ``|F|^2`` as JAX arrays, in the dtype of the entries' UBIs (see :func:`_as_jax`)."""
+    """One phase's entries, hkls and ``|F|^2`` as JAX arrays, in the dtype of the entries' UBIs (see :func:`_as_jax`).
+
+    A grain map's volume (:func:`grain_entries`) is listed voxel by voxel on the host (:func:`grain_voxels`): give
+    it to :func:`to_device` instead to list it on the device, once.
+    """
+    if "labels" in entries:
+        entries = {**grain_voxels(entries), **{k: v for k, v in entries.items() if k == "extinction"}}
     if ("ubi" in entries) == ("grain" in entries) or ("grain" in entries) != ("grain_ubi" in entries):
         msg = 'give entries either "ubi" (one per entry) or "grain" and "grain_ubi" (one per grain), see render_row'
         raise ValueError(msg)

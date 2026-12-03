@@ -553,7 +553,11 @@ class TestGrainMap(unittest.TestCase):
         B = np.asarray(anri.crystal.lattice.lpars_to_B(jnp.array([2.8694, 2.8694, 2.8694, 90.0, 90.0, 90.0])))
         U = np.stack([np.asarray(anri.maths.rotation.rot_z(a) @ anri.maths.rotation.rot_x(b))
                       for a, b in ((10, 20), (70, -35), (130, 50))])  # fmt: skip
-        self.grains = grain_entries(labels, np.linalg.inv(U @ B), step)
+        self.volume = grain_entries(labels, np.linalg.inv(U @ B), step)
+        # the voxels in the volume's order (C order, not sorted by grain), as grain maps were listed before volumes
+        ijk = np.argwhere(labels >= 0)
+        self.grains = {"pos": self.volume["origin"] + ijk * step, "density": np.ones(len(ijk)),
+                       "grain": labels[tuple(ijk.T)].astype(np.int32), "grain_ubi": self.volume["grain_ubi"]}  # fmt: skip
         g = self.grains
         g["sig_rot"] = np.where(g["grain"] == 1, 2e-3, 0.0)  # per entry, as for any map
         self.voxels = {"ubi": g["grain_ubi"][g["grain"]], **{k: g[k] for k in ("pos", "density", "sig_rot")}}
@@ -569,6 +573,34 @@ class TestGrainMap(unittest.TestCase):
         self.det_shape = (512, 512)
         omega = np.arange(0.0, 30.0, 0.1) + 0.05
         self.row = make_row(omega, np.zeros_like(omega))
+
+    def test_volume(self):
+        """The volume, listed on the host (grain_voxels) or the device (to_device), is the grain map's voxels."""
+        from anri.fwd.render import grain_volume, grain_voxels, to_device
+
+        v = grain_voxels(self.volume)
+        order = np.lexsort((self.grains["pos"][:, 2], self.grains["pos"][:, 1], self.grains["pos"][:, 0],
+                            self.grains["grain"]))  # fmt: skip
+        np.testing.assert_array_equal(v["grain"], self.grains["grain"][order])  # sorted by grain, C order within
+        np.testing.assert_array_equal(v["pos"], self.grains["pos"][order])
+        back = grain_volume(v["pos"], v["grain"], v["grain_ubi"], self.volume["step"])
+        np.testing.assert_array_equal(back["labels"], self.volume["labels"])
+        np.testing.assert_array_equal(back["origin"], self.volume["origin"])
+        F2 = np.ones(len(self.hkls))
+        dev, _, _ = to_device(self.volume, self.hkls, F2)
+        host, _, _ = to_device(self.grains, self.hkls, F2)
+        for k in ("pos", "density", "grain", "grain_ubi", "grain_count", "grain_lo", "grain_hi"):
+            np.testing.assert_array_equal(np.asarray(dev[k]), np.asarray(host[k]))
+        kw = {"window": (3, 7, 7), "max_frames": 7, "batch": BATCH}
+        grains = {k: self.grains[k] for k in ("pos", "density", "grain", "grain_ubi")}
+        for splat in (False, True):
+            a = render_row(grains, self.hkls, F2, self.geom, self.row, self.det_shape, splat=splat, **kw)
+            b = render_row(dev, *to_device(self.volume, self.hkls, F2)[1:], self.geom, self.row, self.det_shape,
+                           splat=splat, **kw)  # fmt: skip
+            np.testing.assert_array_equal(a[0], b[0])
+            np.testing.assert_array_equal(a[1], b[1])
+            np.testing.assert_allclose(b[2], a[2], rtol=np.bincount(grains["grain"]).max() * 7 * 49
+                                       * np.finfo(b[2].dtype).eps)  # splat's factored frames: see test_to_device
 
     def test_positions(self):
         g = self.grains
