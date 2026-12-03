@@ -94,6 +94,22 @@ class TestRecord(unittest.TestCase):
         self.assertLess(abs(counts.mean() - lam), 5 * sd_mean)
         self.assertLess(abs(counts.var() / lam - 1.0), 5 * np.sqrt(2 / n))  # the variance's, relative
 
+    def test_poisson_distribution(self):
+        """Each branch of the sampler (inversion below 10, rejection from 10) draws Poisson counts: a chi-square test
+        of the histogram against the pmf, bins of expected count >= 20 (tails pooled), at a fixed seed."""
+        from scipy import stats
+
+        n = 100_000
+        for lam in (0.05, 1.0, 9.9, 10.0, 40.0, 2000.0):
+            counts, _ = sim.stages.record(np.zeros(n, int), np.arange(n), np.full(n, lam), (1000, 1000), seed=5)
+            lo, hi = (int(x) for x in stats.poisson.ppf([1e-3, 1 - 1e-3], lam))
+            edges = np.arange(lo, hi + 2)  # k = lo .. hi, then tails pooled into the end bins
+            expect = n * np.diff(np.r_[0.0, stats.poisson.cdf(edges[1:-1] - 1, lam), 1.0])
+            seen = np.bincount(np.clip(counts, lo, hi) - lo, minlength=edges.size - 1)
+            p = stats.chisquare(seen[expect >= 20], expect[expect >= 20] * seen[expect >= 20].sum()
+                                / expect[expect >= 20].sum()).pvalue  # fmt: skip
+            self.assertGreater(p, 1e-4, f"lam {lam}")
+
 
 class TestCommandLine(unittest.TestCase):
     def test_run_dataset_names(self):

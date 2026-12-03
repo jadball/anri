@@ -891,13 +891,71 @@ def _record_jit() -> Callable:
     import jax
     import jax.numpy as jnp
 
+    def uniforms(keys: jax.Array, i: int | jax.Array, n: int) -> jax.Array:
+        """[m, n] uniforms in [0, 1) from each cell's key folded with i (a draw's own stream)."""
+        return jax.vmap(lambda k: jax.random.uniform(jax.random.fold_in(k, i), (n,)))(keys)
+
+    def _poisson(keys: jax.Array, lam: jax.Array) -> jax.Array:
+        """One Poisson count per cell [m], each from its own key: inversion below lam = 10, else rejection.
+
+        Below 10: X = min {k : u <= F(k)} from one uniform u, the cdf summed term by term (no further random numbers;
+        jax.random.poisson's Knuth branch draws one per step, and under vmap runs both its branches on every cell).
+        Each cell stops at lam + 12 sqrt(lam) + 12 (P(X >= that) < 1e-25), so a u above the cdf's float32 rounding
+        cannot run on. From 10: the transformed rejection of jax.random.poisson (the same constants), attempt j's two
+        uniforms from the cell's key folded with j + 1, until every cell has accepted (acceptance > 0.85 an attempt).
+        """
+        small = lam < 10.0
+        lam_s = jnp.where(small, lam, 0.0)
+        k_max = jnp.ceil(lam_s + 12.0 * jnp.sqrt(lam_s) + 12.0)
+        u = uniforms(keys, 0, 1)[:, 0]
+
+        def inv_cond(c: tuple) -> jax.Array:
+            return jnp.any(c[4])
+
+        def inv_body(c: tuple) -> tuple:
+            k, x, p, cdf, go = c
+            x = x + go  # u > F(k): X > k
+            k = k + 1.0
+            p = p * lam_s / k
+            cdf = cdf + p
+            return k, x, p, cdf, go & (u > cdf) & (k < k_max)
+
+        p0 = jnp.exp(-lam_s)
+        x = jax.lax.while_loop(inv_cond, inv_body, (0.0, jnp.zeros_like(lam), p0, p0, small & (u > p0)))[1]
+
+        big = ~small
+        lam_r = jnp.where(big, lam, 1e5)
+        log_lam = jnp.log(lam_r)
+        b = 0.931 + 2.53 * jnp.sqrt(lam_r)
+        a = -0.059 + 0.02483 * b
+        inv_alpha = 1.1239 + 1.1328 / (b - 3.4)
+        v_r = 0.9277 - 3.6224 / (b - 2)
+
+        def rej_cond(c: tuple) -> jax.Array:
+            return jnp.any(~c[2])
+
+        def rej_body(c: tuple) -> tuple:
+            j, k_out, done = c
+            uv = uniforms(keys, j + 1, 2)
+            uu, v = uv[:, 0] - 0.5, uv[:, 1]
+            us = 0.5 - jnp.abs(uu)
+            k = jnp.floor((2 * a / us + b) * uu + lam_r + 0.43)
+            s_ = jnp.log(v * inv_alpha / (a / (us * us) + b))
+            t = -lam_r + k * log_lam - jax.scipy.special.gammaln(k + 1)
+            accept = ((us >= 0.07) & (v <= v_r)) | (~((k < 0) | ((us < 0.013) & (v > us))) & (s_ <= t))
+            take = accept & ~done
+            return j + 1, jnp.where(take, k, k_out), done | accept
+
+        k_rej = jax.lax.while_loop(rej_cond, rej_body, (0, jnp.zeros_like(lam), small))[1]
+        return jnp.where(lam > 0, jnp.where(small, x, k_rej), 0.0).astype(jnp.int32)
+
     @functools.partial(jax.jit, static_argnames=("ns", "nf", "nfr", "group", "poisson"))
     def body(frame: jax.Array, pixel: jax.Array, lam: jax.Array, n: jax.Array, key: jax.Array, frame0: jax.Array,
              cut: jax.Array, ns: int, nf: int, nfr: int, group: int, poisson: bool) -> tuple:  # fmt: skip
         real = jnp.arange(frame.shape[0]) < n
         if poisson:  # one key per (frame number in the row, pixel): the same draw however the frames are split
             keys = jax.vmap(lambda f, p: jax.random.fold_in(jax.random.fold_in(key, frame0 + f), p))(frame, pixel)
-            counts = jax.vmap(jax.random.poisson)(keys, lam)
+            counts = _poisson(keys, jnp.where(real, lam, 0.0))
         else:
             counts = jnp.round(lam).astype(jnp.int32)
         counts = jnp.where(real, counts, 0)
@@ -916,11 +974,19 @@ def _record_jit() -> Callable:
                               dense.at[cell + dr * nf + dc].get(mode="fill", fill_value=0), 0)
                     for dr, dc in steps]  # fmt: skip
 
-        dense = jnp.zeros(size, jnp.uint8).at[cell].max(kept.astype(jnp.uint8), mode="drop")
+        # each cell written once (cells are unique and sorted; padding sent past the end, each to its own index, and
+        # dropped): a plain write, no atomics
+        at = jnp.where(real, cell, size + jnp.arange(frame.shape[0], dtype=cell.dtype))
+
+        def dense_of(x: jax.Array) -> jax.Array:
+            return jnp.zeros(size, jnp.uint8).at[at].set(x.astype(jnp.uint8), mode="drop", unique_indices=True,
+                                                         indices_are_sorted=True)  # fmt: skip
+
+        dense = dense_of(kept)
         deg = jnp.where(kept, sum(x.astype(jnp.int32) for x in look(dense)), 0)
         if group == 2:
             return counts, kept & (deg >= 1)
-        dense = jnp.zeros(size, jnp.uint8).at[cell].max(jnp.where(kept, deg + 1, 0).astype(jnp.uint8), mode="drop")
+        dense = dense_of(jnp.where(kept, deg + 1, 0))
         two = jnp.any(jnp.stack([x >= 3 for x in look(dense)]), 0)  # a kept neighbour with two kept neighbours
         return counts, kept & ((deg >= 2) | ((deg == 1) & two))
 

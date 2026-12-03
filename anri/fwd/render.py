@@ -1586,6 +1586,24 @@ _DEVICE_MERGE_BYTES = 2**31
 _SPLAT_SPOTS = (2**6, 2**8, 2**10, 2**12)
 
 
+def _flat_spot(ent: dict, e: jax.Array, om_fr: jax.Array, fclip: jax.Array, g: dict, r: dict) -> jax.Array:
+    """Whether entry e's grain stays in the beam's flat top over a spot's window frames.
+
+    If it does, the spot's voxels can be added factored (:func:`_splat_add`): every voxel has the reference voxel's
+    frame weights. The beam's weight is
+    log-concave in the lab position, so if it is at its central value at the grain box's 8 corners in every frame, it
+    is throughout the box. False without boxes (not from :func:`to_device`) or with absorption (per voxel).
+    """
+    if "grain_lo" not in ent or "optical_depth" in ent:
+        return jnp.zeros((), bool)
+    corners = np.array(list(np.ndindex(2, 2, 2)), bool)
+    gi = ent["grain"][e]
+    pts = jnp.where(corners, ent["grain_hi"][gi], ent["grain_lo"][gi])  # [8, 3]
+    w = jax.vmap(lambda p: _frame_weights(p, om_fr, fclip, r, g))(pts)  # [8, wo]
+    w_centre = _frame_weights(jnp.zeros(3, pts.dtype), om_fr, fclip, r, g)  # on the beam's centre line: its maximum
+    return jnp.all(w >= w_centre * (1.0 - 1e-6))
+
+
 @partial(jax.jit, static_argnames=("window", "det_shape", "mesh"))
 def _splat_kernels(
     spot_entry: jax.Array, spot_hkl: jax.Array, spot_branch: jax.Array, spot_origin: jax.Array, entries: dict,
@@ -1612,7 +1630,8 @@ def _splat_kernels(
         kernel [nd S, wo, ws, wf]; each window frame's sorted frame (fclip) and mean omega (om_fr), and first slow and
         fast pixel of the kernel at cell (0, 0) (i0, j0), [nd S, wo] each; which window frames are in the scan
         [nd S, wo]; captured and in_range [nd S], as render_peaks gives them; the light beyond each face of the
-        kernel's window and its decay [nd S, 6] (:func:`_faces`)
+        kernel's window and its decay [nd S, 6] (:func:`_faces`); whether the spot can be added factored [nd S]
+        (:func:`_flat_spot`)
     """
     wo = window[0]
     nfr = row["omega_sorted"].shape[0]
@@ -1632,12 +1651,12 @@ def _splat_kernels(
             captured = jnp.sum(jnp.where(real[:, None, None], frac, 0.0))
             kernel = jnp.where(real[:, None, None] & valid, frac * f2[h] * _peak_factors(ubi, hkl, etasign, g), 0.0)
             face = jnp.concatenate([f_o, jnp.sum(f_fr, 0)])
-            return kernel, fclip, om_fr, i0, j0, real, captured, in_range, face, decay
+            return kernel, fclip, om_fr, i0, j0, real, captured, in_range, face, decay, _flat_spot(ent, e, om_fr, fclip, g, r)
 
         return jax.vmap(one)(se, sh, sb, so)
 
     specs = (P("d"),) * 4 + (P(),) * 5
-    return shard_map(local, mesh=mesh, in_specs=specs, out_specs=(P("d"),) * 10)(
+    return shard_map(local, mesh=mesh, in_specs=specs, out_specs=(P("d"),) * 11)(
         spot_entry, spot_hkl, spot_branch, spot_origin, entries, hkls, F2, geom, row
     )
 
@@ -1648,11 +1667,11 @@ def _splat_tiles(shape: tuple, dtype: Any, mesh: Mesh) -> jax.Array:  # noqa: AN
     return jax.lax.with_sharding_constraint(jnp.zeros(shape, dtype), jax.sharding.NamedSharding(mesh, P("d")))
 
 
-@partial(jax.jit, static_argnames=("use_perm", "mesh"), donate_argnums=(0,))
+@partial(jax.jit, static_argnames=("use_perm", "flat", "mesh"), donate_argnums=(0,))
 def _splat_add(
     tiles: jax.Array, spot_hkl: jax.Array, spot_branch: jax.Array, spot_origin: jax.Array, fclip: jax.Array,
     om_fr: jax.Array, start: jax.Array, count: jax.Array, live: jax.Array, perm: jax.Array, entries: dict,
-    hkls: jax.Array, geom: dict, row: dict, use_perm: bool, mesh: Mesh,
+    hkls: jax.Array, geom: dict, row: dict, use_perm: bool, flat: bool, mesh: Mesh,
 ) -> jax.Array:  # fmt: skip
     """Add every voxel peak of the live spots onto their tiles: each voxel's weight per frame, on the 4 pixels around it.
 
@@ -1660,8 +1679,10 @@ def _splat_add(
     sorted by grain (``start``, ``count``; through ``perm`` [N] if ``use_perm``) and whether it is added (``live``).
     Each device numbers its live spots' voxel peaks 0, 1, ... (a cumulative sum of the counts, so at most 2^31 - 1:
     the caller splits larger batches) and works through them a chunk at a time in one loop on the device (_SPLAT_CHUNK;
-    on GPUs _SPLAT_CHUNK_GPU, or _SPLAT_CHUNK_GPU_FLAT on the factored path), so no
-    voxel peak is ever listed on the host. The other per-spot inputs are as from :func:`_splat_kernels`.
+    on GPUs _SPLAT_CHUNK_GPU, or _SPLAT_CHUNK_GPU_FLAT on the factored path), so no voxel peak is ever listed on the
+    host. With ``flat`` (static; the caller's promise that :func:`_splat_kernels` found every live spot flat), the
+    factored path, else every voxel's weight per frame: each compiled program holds one of the two loops. The other
+    per-spot inputs are as from :func:`_splat_kernels`.
     """
 
     def local(t: jax.Array, sh: jax.Array, sb: jax.Array, so: jax.Array, fc: jax.Array, om: jax.Array, st: jax.Array,
@@ -1720,26 +1741,12 @@ def _splat_add(
                     )
             return t
 
-        def full(t: jax.Array) -> jax.Array:
+        if not flat:
             return jax.lax.fori_loop(0, (total + chunk_full - 1) // chunk_full, body, t)
 
-        if "grain_lo" not in ent or "optical_depth" in ent:  # no boxes (not from to_device), or absorption per voxel
-            return full(t)
-
-        # A spot whose grain stays in the beam's flat top over its window: every voxel has the reference voxel's frame
-        # weights (the beam's weight is log-concave in the lab position, so if it is at its central value at the box's
-        # 8 corners in every frame, it is throughout the box), so each voxel adds its density once, on a single
-        # frame, and the frames are its weights times that (4 adds a voxel instead of 4 per frame)
-        corners = np.array(list(np.ndindex(2, 2, 2)), bool)
-
-        def flat_spot(e: jax.Array, o: jax.Array, f: jax.Array) -> jax.Array:
-            gi = ent["grain"][e]
-            pts = jnp.where(corners, ent["grain_hi"][gi], ent["grain_lo"][gi])  # [8, 3]
-            w = jax.vmap(lambda p: _frame_weights(p, o, f, r, g))(pts)  # [8, wo]
-            w_centre = _frame_weights(jnp.zeros(3, pts.dtype), o, f, r, g)  # on the beam's centre line: its maximum
-            return jnp.all(w >= w_centre * (1.0 - 1e-6))
-
-        flat = jax.vmap(flat_spot)(ref, om, fc) | ~lv
+        # Every live spot's grain stays in the beam's flat top over its window (_flat_spot): every voxel has the
+        # reference voxel's frame weights, so each voxel adds its density once, on a single frame, and the frames are
+        # its weights times that (4 adds a voxel instead of 4 per frame)
         w_ref = jax.vmap(lambda e, o, f: _frame_weights(ent["pos"][e], o, f, r, g))(ref, om, fc)  # [S, wo]
 
         def body_flat(i: jax.Array, t2: jax.Array) -> jax.Array:
@@ -1756,12 +1763,9 @@ def _splat_add(
                     t2 = t2.at[k, u0[:, 0] + a, u0[:, 1] + c].add(w * share, mode="drop")
             return t2
 
-        def factored(t: jax.Array) -> jax.Array:
-            n_flat = (total + chunk_flat - 1) // chunk_flat
-            t2 = jax.lax.fori_loop(0, n_flat, body_flat, jnp.zeros_like(t[:, 0]))  # from t: varying over devices
-            return t + t2[:, None] * w_ref[:, :, None, None].astype(t.dtype)
-
-        return jax.lax.cond(jnp.all(flat), factored, full, t)
+        n_flat = (total + chunk_flat - 1) // chunk_flat
+        t2 = jax.lax.fori_loop(0, n_flat, body_flat, jnp.zeros_like(t[:, 0]))  # from t: varying over devices
+        return t + t2[:, None] * w_ref[:, :, None, None].astype(t.dtype)
 
     specs = (P("d"),) * 9 + (P(),) * 5
     return shard_map(local, mesh=mesh, in_specs=specs, out_specs=P("d"))(
@@ -1901,7 +1905,7 @@ def _render_spots(
     use_perm = spots["perm"] is not None
     perm = jnp.asarray(spots["perm"]) if use_perm else jnp.zeros(1, jnp.int32)
     wo, ws, wf = window
-    kern = [[] for _ in range(10)]
+    kern = [[] for _ in range(11)]
     # GPUs: always the largest size, one shape per window class (a class with few spots in one call and many in the
     # next would compile again, for 10-30 s). CPUs: the smallest that holds the spots, padding costs there
     cpu = mesh.devices.flat[0].platform == "cpu"
@@ -1931,7 +1935,8 @@ def _render_spots(
             chunk = sel_t[start : start + per_device * nd]
             spot = np.pad(chunk, (0, per_device * nd - chunk.size))  # padding repeats spot 0, not live
             spot_live = np.arange(spot.size) < chunk.size
-            kernel, fclip, om_fr, i0, j0, real, cap, inr, face, decay = (x[place[spot]] for x in kern)
+            kernel, fclip, om_fr, i0, j0, real, cap, inr, face, decay, flat = (x[place[spot]] for x in kern)
+            flat = bool(np.all(flat | ~spot_live))  # the factored path's program, if every live spot allows it
             tiles = _splat_tiles((spot.size, wo, t, t), kernel.dtype, mesh)
             # the voxel peaks, numbered per device on the device: in groups of at most 2^30 per device (int32)
             n_c = np.where(spot_live, spots["count"][spot], 0).reshape(nd, per_device)
@@ -1939,7 +1944,8 @@ def _render_spots(
             for gr in range(int(group.max()) + 1):
                 tiles = _splat_add(tiles, h[spot], b[spot], origin[spot], fclip, om_fr,
                                    spots["start"][spot].astype(np.int32), spots["count"][spot].astype(np.int32),
-                                   spot_live & (group == gr), perm, entries, hkls, geom, row, use_perm, mesh)  # fmt: skip
+                                   spot_live & (group == gr), perm, entries, hkls, geom, row, use_perm, flat,
+                                   mesh)  # fmt: skip
             sink(*_splat_out(tiles, kernel, i0, j0, fclip, real, spot_live, row, det_shape, mesh, compact), per_shard)
             for k, v in (("captured", cap), ("in_range", inr), ("face_light", face), ("face_decay", decay)):
                 stats[k][chunk] = v[: chunk.size]
