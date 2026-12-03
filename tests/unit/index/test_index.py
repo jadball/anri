@@ -251,9 +251,9 @@ class TestOccupancy(unittest.TestCase):
         d = ix.occupancy.forward(jnp.asarray(f_true), jnp.asarray(cand_true), pred, ring_j, jnp.asarray(pos), scan,
                                  dims, n_cells, 8)  # fmt: skip
 
-        def fit(rounds: "int | None") -> tuple:
+        def fit(rounds: "int | None") -> tuple:  # noise-free data never meet a relative rule: each fit runs to 30
             lines = []
-            f, cand, mu = ix.occupancy.fit_occupancy(d, pred, ring_j, pos, scan, dims, k=2, n_iter=200, rtol=1e-6,
+            f, cand, mu = ix.occupancy.fit_occupancy(d, pred, ring_j, pos, scan, dims, k=2, n_iter=30, rtol=1e-6,
                                                      qc=8, block_bytes=1e5, price_rounds=rounds, return_model=True,
                                                      log=lines.append)  # fmt: skip
             return np.asarray(f), np.asarray(cand), float(ix.occupancy.deviance(d, jnp.asarray(mu), 0.0)), lines
