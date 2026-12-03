@@ -666,8 +666,16 @@ class TestGrainMap(unittest.TestCase):
         for splat in (False, True):
             a = render_row(self.grains, self.hkls, F2, self.geom, self.row, self.det_shape, splat=splat, **kw)
             b = render_row(ent, hkls, F2_j, self.geom, self.row, self.det_shape, splat=splat, **kw)
-            for x, y in zip(a[:3], b[:3]):
-                np.testing.assert_array_equal(x, y)
+            np.testing.assert_array_equal(a[0], b[0])
+            np.testing.assert_array_equal(a[1], b[1])
+            if not splat:
+                np.testing.assert_array_equal(a[2], b[2])
+                continue
+            # these grains sit in the beam's flat top, so on the device (grain boxes known) splat factors each spot's
+            # frames out of its voxels (_splat_add): the same sum per pixel, its terms grouped otherwise, so equal to
+            # eps x terms: at most a grain's voxels times the kernel's cells
+            terms = np.bincount(self.grains["grain"]).max() * kw["max_frames"] * kw["window"][1] * kw["window"][2]
+            np.testing.assert_allclose(b[2], a[2], rtol=terms * np.finfo(b[2].dtype).eps, atol=0)
         # a voxel map: padded with NaN UBIs, the same pixels
         ent, hkls, F2_j = to_device(self.voxels, self.hkls, F2)
         self.assertEqual(len(ent["ubi"]), _bucket(len(self.voxels["ubi"])))
@@ -805,6 +813,25 @@ class TestMerge(unittest.TestCase):
         # merging the device's output again on the host changes nothing (render_row does both on GPUs)
         again = _merge_host(fr[:count], px[:count], val[:count], npix)
         np.testing.assert_allclose(again[2], h_val, rtol=16 * EPS)
+
+    def test_merge_on_device(self):
+        """Batches merged on the device (splat on one GPU) give what all their entries give merged on the host."""
+        from anri.fwd.render import _merge_device
+
+        rng = np.random.default_rng(1)
+        npix, items, everything = 40, [], []
+        for n in (3000, 500, 4096):  # batches of different sizes, each merged (_merge) as a batch leaves the render
+            frame = rng.integers(-1, 6, n).astype(np.int32)
+            pixel = rng.integers(0, npix, n).astype(np.int32)
+            value = rng.exponential(1.0, n).astype(np.float32)
+            items.append(_merge(frame, pixel, value))
+            keep = (frame >= 0) & (value > 0)
+            everything.append((frame[keep], pixel[keep], value[keep]))
+        f, p, v, n = (np.asarray(x) for x in _merge_device(items))
+        h_fr, h_px, h_val = _merge_host(*(np.concatenate(x) for x in zip(*everything)), npix)
+        np.testing.assert_array_equal(f[:n], h_fr)
+        np.testing.assert_array_equal(p[:n], h_px)
+        np.testing.assert_allclose(v[:n], h_val, rtol=64 * np.finfo(np.float32).eps)  # float32 sums, another order
 
     def test_valid_from_shards_compiles_few_shapes(self):
         """The valid elements of each shard, sliced in a few bucketed lengths, not one per count (issue #35)."""
