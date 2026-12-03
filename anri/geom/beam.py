@@ -165,8 +165,8 @@ def chord_table(u_max: float, shape: tuple[int, int], voxel_size: float, sigma: 
 def chord_lookup(table: jax.Array, u_max: ArrayLike, u: ArrayLike, omega: ArrayLike) -> jax.Array:
     """:func:`chord_weight` read bilinearly from :func:`chord_table` (:eq:`idx-chord-table`).
 
-    The weight is even in u (:eq:`int-even`) and depends on omega through |cos omega| and |sin omega|: period 90
-    degrees, symmetric about 45. So u is read at -|u| (clipped to -u_max) and omega folded into [0, 45].
+    The weight is even in u (:eq:`int-even`) and depends on omega through ``|cos omega|`` and ``|sin omega|``: period 90
+    degrees, symmetric about 45. So u is read at ``-|u|`` (clipped to -u_max) and omega folded into [0, 45].
 
     Parameters
     ----------
@@ -197,7 +197,7 @@ def chord_lookup(table: jax.Array, u_max: ArrayLike, u: ArrayLike, omega: ArrayL
 def chord_table_error(
     u_max: float, shape: tuple[int, int], voxel_size: float, sigma: float, width: float
 ) -> tuple[float, float]:
-    """Bound on |chord_lookup - chord_weight| (:eq:`idx-chord-table`, without its Delta y / v^2), from each direction.
+    """Bound on ``|chord_lookup - chord_weight|`` (:eq:`idx-chord-table`, without its Delta y / v^2), from each direction.
 
     Parameters
     ----------
