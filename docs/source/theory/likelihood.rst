@@ -353,6 +353,73 @@ column approaching its optimum from above also falls at a steady rate, :math:`1 
 per update, so where :math:`\rho \to 1` the two look the same. A rule that zeroed such columns, tried on a small
 phantom, zeroed columns holding real occupancy; it is not used.
 
+**What a tolerance means.** ``tol`` above is in the deviance's units, and those are the data's. Scale every datum
+and occupancy by :math:`\alpha > 0` (another monitor normalisation, another gain), :math:`A` fixed:
+
+.. math::
+    :label: lik-scale
+
+    D_b(\alpha d_b;\, \alpha\mu_b) = \alpha\, D_b(d_b;\, \mu_b) \ \ \text{(recorded, and empty with } c = 0\text{)},
+    \qquad
+    f' \to \alpha f', \quad \delta \to \alpha\,\delta, \quad \rho \to \rho, \quad \hat{G} \to \alpha\,\hat{G}.
+
+MLEM's update is homogeneous of degree 1 in :math:`(d, f)` together, so every iterate, SQUAREM's point (a combination
+of updates with coefficients of degree 0) and :math:`\delta` scale with :math:`\alpha`. A fixed ``tol`` is therefore
+a different stopping point on every dataset, while :math:`\hat{G}/D` and :math:`F/D` (:math:`F` the deviance's fall
+over an iteration) do not depend on :math:`\alpha`. Censored and saturated bins break the scaling: their levels are
+counts, and :math:`-2\log P(n \le c)` is not homogeneous (:math:`c = 1, \mu = 1` against :math:`c = 2, \mu = 2`
+differ from a factor 2 by :math:`2\log\tfrac45`). A tolerance relative to :math:`D` is independent of the data's units
+only as far as their terms are a small part of :math:`D`; in general it depends on :math:`\alpha` through them.
+
+If the bins hold :math:`\kappa` times Poisson counts (:math:`\kappa` the unknown gain and normalisation), :math:`D =
+\kappa D_{\text{counts}}`, and for a model right up to the noise :math:`D^*_{\text{counts}}` is about the number
+:math:`N` of bins that carry information (each adds about 1 where it holds many counts, less where it holds few), so
+:math:`\hat\kappa = D^*/N` (the quasi-Poisson dispersion). Then
+:math:`\hat{G} \le r\,D` reads :math:`\hat{G}_{\text{counts}} \lesssim rN`: :math:`r` is the deviance still to fall
+per bin, in units of the data's own dispersion. Systematic misfit (background, a missing phase) inflates
+:math:`\hat\kappa`, and so loosens the rule where the model's own error is larger than what is left to fit.
+
+**Proof:** ``tests/theory/test_likelihood.py::test_deviance_scales`` (the recorded and plain empty terms, the update,
+:math:`\delta` and :math:`\hat{G}` symbolically; the censored counterexample exactly).
+
+:math:`\hat{G}` is a ratio near :math:`0/0` where the modes are slow. With :math:`s = \sqrt{\delta_1/\delta_0}`,
+
+.. math::
+    :label: lik-ghat-cond
+
+    \frac{\partial \ln\hat{G}}{\partial\ln\delta_1} = 1 + \frac{s}{2(1 - s)}, \qquad
+    \frac{\partial \ln\hat{G}}{\partial\ln\delta_0} = -\frac{s}{2(1 - s)}, \qquad
+    \left|\frac{\Delta\hat{G}}{\hat{G}}\right| \le \frac{\varepsilon_\delta}{1 - s},
+
+to first order, with :math:`\varepsilon_\delta` the relative error of each :math:`\delta`. :math:`\delta` is a sum of
+non-negative terms, so :math:`\varepsilon_\delta` is a few float32 roundings (measured :math:`3 \times 10^{-7}` on
+AP1_1, above); at AP1_1's :math:`s^2 = 0.9992` the bound is :math:`8 \times 10^{-4}`, and it reaches 1 only where
+:math:`1 - s` is down to :math:`\varepsilon_\delta`, where the code already returns :math:`\infty` for
+:math:`\delta_1 \ge \delta_0`.
+
+**Proof:** ``tests/theory/test_likelihood.py::test_remaining_deviance_condition``.
+
+The deviance's fall over one SQUAREM iteration, :math:`F`, is at least the fall of its two plain updates (the
+iteration ends no worse than :math:`f_2`). For one mode with gap :math:`G` at :math:`f`,
+
+.. math::
+    :label: lik-fall
+
+    \hat{G} = \rho^2 G, \qquad F \ge G\,(1 - \rho^4) = (1 - \rho)(1 + \rho)(1 + \rho^2)\, G, \qquad
+    \hat{G} \le \tau \ \Rightarrow\ \sum_m (1 - \rho_m)\,\rho_m^2\, G_m \le \tau\,(1 - \bar\rho),
+
+where :math:`(1 + \rho)(1 + \rho^2)` rises from 1 to 4 on :math:`[0, 1]` and :math:`\bar\rho^2` is the
+:math:`\delta`-weighted mean of the modes' :math:`\rho_m^2`. Both conditions bound :math:`(1 - \rho_m)G_m`, the rate at
+which a mode's gap falls, and neither bounds :math:`G_m` itself as :math:`\rho_m \to 1`: no rule from two updates can.
+They are not redundant: :math:`\hat{G}` is measured from plain updates at the extrapolated point, while :math:`F`
+includes what the extrapolation gained, which is what goes on when SQUAREM is still moving along slow modes and
+:math:`\hat{G}` under-reads them (AP1_1, above). The fall is a difference of two float32 deviances, resolved to a few
+ulps of :math:`D`; 8 ulps are at most :math:`8 \cdot 2^{-23} D = 2^{-20} D \approx 9.5 \times 10^{-7} D`, so a floor
+of 8 ulps on the fall binds only for a relative tolerance below :math:`2^{-20}`.
+
+**Proof:** ``tests/theory/test_likelihood.py::test_fall_against_remaining`` (one mode's :math:`\hat{G}`, plain fall
+and :math:`\delta_1`; the factor's range).
+
 **Anri's choice:** every MLEM has an iteration cap by default: 300 SQUAREM iterations for the global orientation fit
 and the refinement's rounds (the filter's ``--filter-iter``), 10 for each level of the voxel fit and each refit after
 pricing (the fit's ``--iter``). ``n_iter`` None runs until converged, which a boundary tail can make thousands of
