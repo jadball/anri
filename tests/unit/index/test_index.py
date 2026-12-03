@@ -267,6 +267,21 @@ class TestOccupancy(unittest.TestCase):
         weak = np.array([f_v[(c_v == 1) | (c_v == 5)].sum() for f_v, c_v in zip(f_p, cand_p)])
         np.testing.assert_allclose(weak / f_p.sum(1), 0.15 / 1.15, atol=0.01)  # the weak one, or its duplicate
 
+    def test_step_cap(self):
+        """SQUAREM's step cap does not go back to a length just refused: with the longest accepted step fixed, at most
+        one refusal in three iterations (the rule before refused every second), and the cap settles near it."""
+        for longest in (5.0, 7.0, 37.0):
+            cap, refused, taken_all, caps = float("inf"), float("inf"), [], []
+            for _ in range(36):
+                length = min(1000.0, cap)  # SQUAREM proposes a long step; the cap clips it
+                taken = length <= longest
+                taken_all.append(taken)
+                cap, refused = ix.occupancy._next_cap(cap, refused, length, taken)
+                caps.append(cap)
+            # after the cap's descent from the first step (a quarter per refusal), one refusal in three
+            self.assertEqual(sum(not t for t in taken_all[-27:]), 9)
+            self.assertGreater(min(caps[-6:]), longest / 4)  # never back down to plain MLEM's length
+
     def test_squarem(self):
         """mlem (SQUAREM): the deviance never rises, and it fits at least as well as plain MLEM with the same updates."""
         c, B, _ = iron()

@@ -755,6 +755,21 @@ def _squarem_point(f: jax.Array, f1: jax.Array, f2: jax.Array, step_max: float) 
     return jnp.maximum(f - 2.0 * a * (f1 - f) + a * a * (f2 - 2.0 * f1 + f), 1e-3 * f2), a
 
 
+def _next_cap(cap: float, refused: float, length: float, taken: bool) -> tuple[float, float]:
+    """SQUAREM's cap on the step length -a after a step of ``length``, and the refused length it remembers.
+
+    A refused step caps the next at a quarter of it, and is remembered. A step taken at the cap raises the cap 4 x, but
+    at most to the geometric mean of the cap and the remembered length, which doubles at each such step so that an old
+    refusal fades. Below the cap nothing changes. Raising the cap straight back 4 x went back to the length just refused,
+    every second iteration (theory page, likelihood: SQUAREM's safeguards).
+    """
+    if not taken:
+        return max(1.0, length / 4), length
+    if length >= cap * (1 - 1e-6):
+        return min(4 * cap, (cap * refused) ** 0.5), 2 * refused
+    return cap, refused
+
+
 def squarem(
     step: Callable, f: jax.Array, n_iter: int | None = None, log: Callable = print, label: str = "MLEM",
     callback: Callable | None = None, rtol: float = RTOL,
@@ -765,8 +780,8 @@ def squarem(
     from f; the point ``f - 2 a r + a^2 v`` with ``r = f1 - f``, ``v = f2 - 2 f1 + f`` and ``a = -norm(r) / norm(v)``
     (at most -1: never shorter than plain MLEM), kept above 1e-3 f2 (MLEM multiplies: an occupancy at 0 could never
     come back); and one more MLEM update from there. If the point fits worse than f1, f2 is kept instead, so the
-    deviance never rises. After a step is refused, the step length -a is capped: at a quarter of the refused step, 4 x
-    larger after a step taken at the cap, and lower again after another refusal. Uncapped, near convergence -a grew to
+    deviance never rises. After a step is refused, the step length -a is capped (:func:`_next_cap`): at a quarter of
+    the refused step, raised after a step taken at the cap but not straight back to the refused length. Uncapped, near convergence -a grew to
     50-60 (the point f + 100 r + 2500 v, wrecked by the clamp): every step was refused, a third of each iteration
     wasted, and the next proposed as long a step again (Renk_a of ihma936: iterations 6-10 of 10 all refused). An
     iteration costs 3 MLEM updates and goes about as far as 10 or more. It holds at most four copies of f at once. Used
@@ -814,7 +829,7 @@ def squarem(
        any EM algorithm. Scandinavian Journal of Statistics 35, 335–353.
        https://doi.org/10.1111/j.1467-9469.2007.00585.x
     """
-    step_max = float("inf")  # no cap until a step is refused
+    step_max, refused = float("inf"), float("inf")  # no cap until a step is refused
     remaining, it, below, dev, dev_prev = float("inf"), 0, 0, float("inf"), float("inf")
     while n_iter is None or it < n_iter:
         it += 1
@@ -843,10 +858,7 @@ def squarem(
         below = below + 1 if (remaining <= target and settled) else 0
         if below >= 2:
             break
-        if not taken:
-            step_max = max(1.0, length / 4)
-        elif length >= step_max * (1 - 1e-6):
-            step_max *= 4
+        step_max, refused = _next_cap(step_max, refused, length, taken)
     return f, {"iterations": it, "remaining": remaining, "deviance": dev, "converged": below >= 2}
 
 

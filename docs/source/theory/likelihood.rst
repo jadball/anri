@@ -75,9 +75,18 @@ and one more MLEM update from :math:`f'`.
 :math:`f' = f_2`); :math:`f'` is kept above :math:`10^{-3} f_2`, since MLEM multiplies and an occupancy at zero could
 never come back; and if :math:`f'` fits worse than :math:`f_1`, :math:`f_2` is kept instead of the update from
 :math:`f'`. Either way the next iterate's deviance is at most :math:`D(f_1) \le D(f)`, since an MLEM update never raises
-it. After a refused step, :math:`-a` is capped at a quarter of the refused step, the cap growing fourfold after a step
-taken at it: uncapped, near convergence :math:`-a` grew to 50-60 and every step was refused. One iteration costs three
-MLEM updates and goes about as far as ten or more.
+it. Uncapped, near convergence :math:`-a` grew to 50-60 and every step was refused, so after a step of length
+:math:`L` is refused, :math:`-a` is capped at :math:`c = L/4` and :math:`u = L` is remembered. A step taken at the cap
+raises it to :math:`\min(4c, \sqrt{c\,u})` and doubles :math:`u`, so an old refusal fades. Where the longest step the
+deviance accepts stays between :math:`L/4` and :math:`L`, the caps run :math:`L/4, L/2, L`: at most one refusal in three
+iterations. The rule before, the cap raised straight to :math:`4c`, went back to the length just refused, every second
+iteration. A refused iteration keeps its two plain updates, so a refusal costs one update of three, not the iteration.
+One iteration costs three MLEM updates and goes about as far as ten or more.
+
+**Measured:** on 32 voxels with 4 candidates each (Poisson counts, ``test_squarem``'s problem, 60 iterations), the
+rule before refused 16 steps, this rule 4. The deviance's excess over the best reached was 0.73 after 20 iterations
+against 2.01 before, and an excess of 0.06 took about 40 iterations against 50. Halving on a refusal and doubling at
+the cap refused 11; a memory fading by 1.25 instead of 2 refused 1, about as fast.
 
 **Proof** of what Anri adds: ``tests/theory/test_likelihood.py::test_squarem_unit_step_is_two_updates``,
 ``tests/theory/test_likelihood.py::test_squarem_code``.
@@ -195,11 +204,11 @@ The ratio and the deviance are exact for that observation; the level itself is t
 The global orientation fit and the likelihood ratio
 ---------------------------------------------------
 
-Before any voxel is fitted, the dty rows are summed and every orientation above chance completeness
-(:doc:`search`) gets one global occupancy :math:`g_q`, by the same MLEM with SQUAREM (300 iterations by default, below). Like the voxel fit it
-is intensity-aware and explains overlapping spots jointly. An orientation's occupancy grows with its grain's volume,
-so orientations are kept not by how much there is of them but by how much the fit needs them: the increase in
-deviance if that orientation alone were removed, the others fixed,
+Before any voxel is fitted, the dty rows are summed and every orientation above chance completeness (:doc:`search`)
+gets one global occupancy :math:`g_q`, by the same MLEM with SQUAREM (until converged, at most 1000 iterations by
+default: below). Like the voxel fit it is intensity-aware and explains overlapping spots jointly. An orientation's
+occupancy grows with its grain's volume, so orientations are kept not by how much there is of them but by how much the
+fit needs them: the increase in deviance if that orientation alone were removed, the others fixed,
 
 .. math::
     :label: lik-lr
