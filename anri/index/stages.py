@@ -982,7 +982,7 @@ def stage_fit(
     """
     from . import local
     from .data import coarsen_rows, coarsen_scan
-    from .occupancy import beam_rows, coarse_positions, fit_occupancy, inherit_candidates
+    from .occupancy import beam_rows, beam_table, coarse_positions, fit_occupancy, inherit_candidates
     from .search import predictions
 
     if levels < 0:
@@ -1043,7 +1043,11 @@ def stage_fit(
                 f"({(lost > 0.05).mean():.1%} of voxels over 5%: raise --cand)")  # fmt: skip
         log(f"level {k}: {len(pos_k)} voxels of {g * s['YSTEP']:.3g} x {len(U)} orientations")
         pred = predictions(U, s["B"], s["rings"], s["geom"], s["etacut"])
-        dims_k = s["dims"] if len(s["dims"]) < 5 else (*s["dims"][:4], beam_rows(scan_k))  # rows of this level's step
+        dims_k = s["dims"]
+        if len(dims_k) > 4:  # rows of this level's step, and its table of the beam's weights (idx-chord-table)
+            dims_k = (*dims_k[:4], beam_rows(scan_k))
+            if g > 1:  # the fine level's table is the setup's
+                scan_k = beam_table(scan_k, dims_k[4])
         f_m, cand_m, model = fit_occupancy(H_k, pred, ring_j, pos_k, scan_k, dims_k, cand, max_iter, block, log=log,
                                            return_model=True, censor=censor, callback=callback if last else None,
                                            absorb=s["absorb"], saturated=sat, given=given, rtol=rtol,
@@ -1074,7 +1078,7 @@ def _fit_setup(filter_file: str, y0: float | str | None, beam: float, mask: str 
     from .drift import offsets
     from .mask import disc_mask, load_mask, support_mask
     from .mask import seen as seen_fraction
-    from .occupancy import beam_rows
+    from .occupancy import beam_rows, beam_table
 
     search_file = upstream(filter_file, "search")
     hist_file = upstream(search_file, "histogram")
@@ -1120,7 +1124,9 @@ def _fit_setup(filter_file: str, y0: float | str | None, beam: float, mask: str 
     if beam > 0:  # the beam's profile across dty, over voxels of YSTEP; summed rows widen its flat top
         scan.update({"sig_beam": fwhm_to_sigma(beam), "width_beam": sc["width_beam"], "voxel": sc["voxel"]})
         dims = (*dims, beam_rows(scan))
-        log(f"beam: FWHM {beam:g} across dty, each voxel spread over {dims[4]} rows")
+        scan = beam_table(scan, dims[4])
+        table = f"a {'x'.join(map(str, scan['beam_table'].shape))} table" if "beam_table" in scan else "exactly"
+        log(f"beam: FWHM {beam:g} across dty, each voxel spread over {dims[4]} rows, weights read {table}")
     sel, rec = np.ones(NV, bool), None
     if mask:
         if mask == "disc":

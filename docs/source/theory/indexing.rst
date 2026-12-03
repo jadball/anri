@@ -114,6 +114,50 @@ rows it can reach (``tests/theory/test_indexing.py::test_system_code``,
 
 **Definition:** the weight of a point-like prediction; its factors are derived in :doc:`intensity` and :doc:`crystal`.
 
+Evaluating :eq:`int-chord` for every (voxel, candidate, prediction, row) on every pass costs tens of operations
+each. For one level of a fit it is a function of two variables only, the offset :math:`u` and the angle
+:math:`\theta = \omega - \psi`, the voxel :math:`v`, the beam's :math:`\sigma` and :math:`w` being fixed. It is even in
+:math:`u` (:eq:`int-even`) and depends on :math:`\theta` through :math:`|\cos\theta|` and :math:`|\sin\theta|`, so it
+has period 90° and is symmetric about 45°: a table over :math:`u \in [-U, 0]` and :math:`\theta \in [0°, 45°]` holds
+it, with :math:`U = (\lfloor n/2 \rfloor + \tfrac{1}{2})\Delta y` the furthest of the :math:`n` rows. Read bilinearly
+at :math:`(-|u|, \theta')`, with :math:`\theta'` the angle folded into :math:`[0°, 45°]`, on a grid of steps
+:math:`h_u` and :math:`h_\theta` (radians), the row weight is wrong by at most
+
+.. math::
+    :label: idx-chord-table
+
+    \frac{\Delta y}{v^2}\left[\frac{h_u^2}{8}\,\sqrt{2}\,v\,P_2 + \frac{h_\theta^2}{8}\left(\frac{v^3}{\sqrt{2}}\,P_2
+    + v^2 P_1\right)\right], \qquad
+    P_1 = \int|p'| \le \min\!\left(\frac{2\varphi(0)}{\sigma}, \frac{2}{w}\right), \quad
+    P_2 = \int|p''| \le \min\!\left(\frac{4\varphi(1)}{\sigma^2}, \frac{4\varphi(0)}{\sigma w}\right).
+
+Linear interpolation over a step :math:`h` is wrong by :math:`\int_0^h G(x, t)\, f''(t)\, dt`, with :math:`G \ge 0` the
+Green's function of :math:`-d^2/dx^2` on :math:`[0, h]`, whose integral :math:`x(h - x)/2` is at most :math:`h^2/8`.
+The bilinear reading is linear in :math:`u` of linear in :math:`\theta`, and :math:`f - I_u I_\theta f = (f - I_u f) +
+I_u (f - I_\theta f)`, with :math:`I_u` a convex combination, so the two directions' errors add. The weight is
+:math:`W = \int p(u + \hat{n}(\theta)\cdot\vec{r})\, d^2r` over the voxel, :math:`\hat n` the across-beam direction
+in the voxel's frame. So :math:`\partial_u^2 W` integrates :math:`p''` over the voxel, and :math:`\partial_\theta^2 W`
+integrates :math:`p''\,(\hat n'\cdot\vec r)^2 - p'\,(\hat n\cdot\vec r)` (:math:`\hat n'' = -\hat n`), with
+:math:`|\vec r| \le v/\sqrt 2`; and an integral over the voxel of a function of :math:`\hat n\cdot\vec r` is one along
+the chord, at most :math:`h = v/\max(|\cos\theta|, |\sin\theta|) \le \sqrt 2\, v` times its integral over the line. The
+flat top is a mean of Gaussians, so :math:`P_k` is at most the Gaussian's (:math:`\int|\varphi'| = 2\varphi(0)`,
+:math:`\int|\varphi''| = 4\varphi(1)`, scaled by :math:`\sigma^{-k}`); and :math:`p' = [\varphi_\sigma(u + w/2) -
+\varphi_\sigma(u - w/2)]/w`, which gives the bounds in :math:`w`.
+
+**Proof:** ``tests/theory/test_indexing.py::test_chord_table_bound`` (the Green's function and its integral; the
+bilinear split; the two second derivatives; the chord's maximum; the profile's integrals),
+``tests/theory/test_indexing.py::test_chord_table_bound_code``, ``tests/theory/test_indexing.py::test_chord_lookup_code``.
+
+**Code:** :func:`anri.geom.beam.chord_table`, :func:`anri.geom.beam.chord_lookup`,
+:func:`anri.geom.beam.chord_table_error`, :func:`anri.index.occupancy.beam_table`.
+
+**Anri's choice:** each of the table's two sizes is the smallest power of two in points that keeps its half of
+:eq:`idx-chord-table` below :math:`5 \times 10^{-6}`, so the whole below :math:`10^{-5}`; the rows' weights sum to about 1, so this is :math:`10^{-5}` of a
+prediction's weight, beside float32's rounding of the exact form (:math:`7 \times 10^{-7}` relative, :eq:`int-chord-mean`).
+A table that would need more than :math:`2^{24}` entries (a beam much narrower than a voxel) is not built, and the
+weight is evaluated exactly. The table is built once per level, the coarse levels' voxels and flat tops being
+larger (:func:`anri.index.data.coarsen_scan`). The 2-row model (no beam profile) is unchanged.
+
 Along each of :math:`\eta` and omega, a prediction at angle :math:`a`, in bins of width :math:`b` from :math:`a_0` (bin
 :math:`i` centred on :math:`a_0 + (i + \tfrac{1}{2})b`), goes to bins :math:`\lfloor x \rfloor` and
 :math:`\lfloor x \rfloor + 1` with weights

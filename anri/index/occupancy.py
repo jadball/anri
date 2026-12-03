@@ -21,7 +21,7 @@ import numpy as np
 from jax.scipy.special import gammainc, gammaincc, gammaln, xlogy
 from jax.typing import ArrayLike
 
-from anri.geom.beam import beam_basis, chord_weight
+from anri.geom.beam import beam_basis, chord_lookup, chord_table, chord_table_error, chord_weight
 from anri.geom.gonio import find_dty_for_beam_xy, wrap_omega
 from anri.geom.paths import edge_distances, ray_directions, transmission
 from anri.geom.scan import recon_positions
@@ -238,6 +238,10 @@ def censor_level(H: ArrayLike, pixels_in_spot: int = PIXELS_IN_SPOT) -> tuple[fl
     return pixels_in_spot * smallest, smallest
 
 
+def _chord_exact(voxel: float, sigma: float, width: float, u: jax.Array, omega: jax.Array) -> jax.Array:
+    return chord_weight(u, omega, voxel, sigma, width)
+
+
 def system(
     eta: jax.Array,
     om: jax.Array,
@@ -262,7 +266,8 @@ def system(
       integrated over the voxel's chord at that omega (as :func:`anri.geom.beam.beam_weight`, for a beam along lab x):
       a Gaussian of ``scan["sig_beam"]`` blurring a flat top of ``scan["width_beam"]``, over a square voxel of
       side ``scan["voxel"]``. The weights are scaled to sum to about 1 over the rows. Each weight is evaluated at
-      the prediction's omega, so a voxel off the rotation axis moves across the beam with omega.
+      the prediction's omega, so a voxel off the rotation axis moves across the beam with omega. With
+      ``scan["beam_table"]`` (:func:`beam_table`) the weight is read from that table (:eq:`idx-chord-table`).
 
     Parameters
     ----------
@@ -321,11 +326,14 @@ def system(
         k0 = jnp.round(fk).astype(jnp.int32) - n_beam // 2
         norm = scan["ystep"] / scan["voxel"] ** 2  # the chord weight integrates to voxel^2 over dty
         psi = jnp.degrees(jnp.arctan2(k_in[1], k_in[0]))  # the beam sees the voxel turned by omega - psi
-        rows = tuple(  # not below 0: in float32 the chord's four-term difference can cancel slightly below it
-            (dk, norm * jnp.maximum(chord_weight((k0 + dk - fk) * scan["ystep"], om - psi, scan["voxel"],
-                                                 scan["sig_beam"], scan["width_beam"]), 0.0))
-            for dk in range(n_beam)
-        )  # fmt: skip
+        if "beam_table" in scan:  # read from the level's table (idx-chord-table)
+            chord = partial(chord_lookup, scan["beam_table"], scan["beam_u_max"])
+        else:
+            chord = partial(_chord_exact, scan["voxel"], scan["sig_beam"], scan["width_beam"])
+        # not below 0: in float32 the chord's four-term difference can cancel slightly below it
+        rows = tuple(
+            (dk, norm * jnp.maximum(chord((k0 + dk - fk) * scan["ystep"], om - psi), 0.0)) for dk in range(n_beam)
+        )
     if "coverage" in scan:  # measured or not where the prediction lands (idx-coverage), once per prediction
         w = w * coverage_at(scan["coverage"], ring_j, eta)
     idx, wt = [], []
@@ -357,6 +365,47 @@ def beam_rows(scan: dict) -> int:
     """
     reach = 3.0 * scan["sig_beam"] + 0.5 * scan["width_beam"] + scan["voxel"] / np.sqrt(2.0)
     return 2 * int(np.ceil(reach / scan["ystep"])) + 1
+
+
+TABLE_TOL = 1e-5  # bound on a row weight's error from the table (idx-chord-table)
+TABLE_MAX = 2**24  # entries; beyond this the weight is evaluated exactly
+
+
+def beam_table(scan: dict, n_beam: int, tol: float = TABLE_TOL) -> dict:
+    """Return the scan with its beam profile tabulated for :func:`system` (:eq:`idx-chord-table`).
+
+    Each of the table's sizes is the smallest power of two in points that keeps its half of the bound on a row's
+    weight below ``tol / 2``. A table that would need more than ``TABLE_MAX`` entries is not built: the scan is
+    returned without one, and :func:`system` evaluates the weight exactly. Any table already in the scan (e.g. from
+    a finer level, :func:`anri.index.data.coarsen_scan`) is replaced.
+
+    Parameters
+    ----------
+    scan
+        "ystep", "sig_beam", "width_beam" and "voxel" (:func:`beam_rows`)
+    n_beam
+        Rows per prediction (:func:`beam_rows`)
+    tol
+        Bound on a row weight's error; the rows' weights sum to about 1
+
+    Returns
+    -------
+    dict
+        The scan with "beam_table" [n_u, n_omega] and "beam_u_max", or without them
+    """
+    out = {k: x for k, x in scan.items() if k not in ("beam_table", "beam_u_max")}
+    u_max = (n_beam // 2 + 0.5) * scan["ystep"]
+    args = (float(scan["voxel"]), float(scan["sig_beam"]), float(scan["width_beam"]))
+    norm = scan["ystep"] / args[0] ** 2
+    e_u, e_o = (norm * e for e in chord_table_error(u_max, (2, 2), *args))  # at one step over the range
+    # the error falls as the step squared: (n - 1)^2 >= e / (tol / 2)
+    shape = tuple(int(2 ** np.ceil(np.log2(1 + np.ceil(np.sqrt(e / (tol / 2)))))) for e in (e_u, e_o))
+    shape = tuple(max(n, 2) for n in shape)
+    if shape[0] * shape[1] > TABLE_MAX:
+        return out
+    out["beam_table"] = chord_table(u_max, shape, *args)
+    out["beam_u_max"] = u_max
+    return out
 
 
 def block_voxels(q: int, n_j: int, budget_bytes: float, n_corners: int = 8) -> int:

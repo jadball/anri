@@ -208,6 +208,29 @@ class TestOccupancy(unittest.TestCase):
             # every row 0.3 further along dty: the voxel is seen by rows whose nominal dty is 0.3 lower
             self.assertAlmostEqual(rows[1] - rows[0], -0.3, delta=0.02)
 
+    def test_beam_table(self):
+        """system reads the beam's weights from beam_table's table within idx-chord-table's bound of the exact ones
+        (plus float32 rounding of the exact form); the table is rebuilt for a coarse level and left out when too big.
+        """
+        scan = {"y0": 0.0, "dty0": -10.0, "ystep": 1.0, "n_rows": 21, "om0": -180.0, "sig_beam": 0.45,
+                "width_beam": 0.0, "voxel": 1.0}  # fmt: skip
+        n = ix.occupancy.beam_rows(scan)
+        tab = ix.occupancy.beam_table(scan, n)
+        bound = sum(anri.geom.beam.chord_table_error(tab["beam_u_max"], tab["beam_table"].shape, 1.0, 0.45, 0.0))
+        self.assertLess(bound, ix.occupancy.TABLE_TOL)
+        r = np.random.default_rng(0)
+        eta = jnp.asarray(r.uniform(-180, 180, (1, 50, 40)), jnp.float32)
+        om = jnp.asarray(r.uniform(-180, 180, (1, 50, 40)), jnp.float32)
+        one, pos = jnp.ones((1, 50, 40)), jnp.asarray(r.uniform(-5, 5, (30, 3)) * [1, 1, 0], jnp.float32)
+        got = [ix.occupancy.system(eta, om, one > 0, one, jnp.zeros(40, jnp.int32), pos, sc, 1.0, 1.0, 360, 360, n)
+               for sc in (scan, tab)]  # fmt: skip
+        np.testing.assert_array_equal(got[0][0], got[1][0])
+        np.testing.assert_allclose(got[1][1], got[0][1], rtol=0, atol=bound + 2e-6)  # 7e-7 rounding (int-chord-mean)
+        coarse = ix.occupancy.beam_table(ix.data.coarsen_scan(tab, 3), n)
+        self.assertGreater(coarse["beam_u_max"], tab["beam_u_max"])  # rows of the coarse step
+        narrow = ix.occupancy.beam_table({**scan, "sig_beam": 1e-4}, 3)  # a beam far narrower than a voxel
+        self.assertNotIn("beam_table", narrow)
+
     def test_exposure(self):
         """Frames binned by their own dty: bins without frames or with two rotations' worth, and system scaling by it."""
         n_rows, n_fr, ystep = 6, 360, 1.0
@@ -709,6 +732,13 @@ class TestFitStage(unittest.TestCase):
             plain = ix.stages.stage_fit(filt, os.path.join(tmp, "plain.h5"), cand=32, max_iter=3, refine_to=0, levels=0,
                                         log=quiet)  # fmt: skip
             self.assertEqual(anri.io.provenance.read_provenance(plain)["resolved"]["orientation_step"], 3.0)
+            # a beam profile, read from a table rebuilt for each level (idx-chord-table)
+            lines = []
+            beam = ix.stages.stage_fit(filt, os.path.join(tmp, "beam.h5"), cand=32, max_iter=3, refine_to=0, beam=1.0,
+                                       log=lines.append)  # fmt: skip
+            self.assertTrue(any("weights read a " in s and " table" in s for s in lines), msg="\n".join(lines))
+            with h5py.File(beam, "r") as h:
+                self.assertTrue(np.isfinite(h["f"][()]).all() and h["f"][()].sum() > 0)
         tot = f.sum(1)
         inside = sel & (np.abs(vox[:, 0]) <= 3.0) & (np.abs(vox[:, 1]) <= 3.0)
         near_axis = inside & (np.hypot(vox[:, 0], vox[:, 1]) < 1.5)
