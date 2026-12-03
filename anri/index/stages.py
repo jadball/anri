@@ -128,7 +128,7 @@ def _geometry(geo: dict, y0: float, ystep: float, pol_factor: float, intensity: 
 
     y0 does not enter the binning or the predictions (no parallax), only where a voxel is in the beam, which takes
     its y0 from the scan dict. The beam's spreads (wavelength, divergence) are zero: only the renderer uses them.
-    ``intensity`` sets the factors of the predicted intensities besides |F|^2 (as "lorentz" and "polarisation", 1 or
+    ``intensity`` sets the factors of the predicted intensities besides ``|F|^2`` (as "lorentz" and "polarisation", 1 or
     0: :func:`anri.index.search.predict`).
     """
     if intensity not in INTENSITY:
@@ -413,7 +413,7 @@ def stage_histogram(
         Degree of horizontal polarisation of the beam, for the predicted intensities of the later stages
         (:func:`anri.diffract.factors.polarisation`; default 1, a synchrotron's horizontally polarised beam)
     intensity
-        The predicted intensities' factors besides |F|^2, for the later stages: "lorentz_polarisation" (the
+        The predicted intensities' factors besides ``|F|^2``, for the later stages: "lorentz_polarisation" (the
         physics), "polarisation" or "none" (e.g. simulated data without a Lorentz factor)
     bins
         The lit histogram's bins (deg): eta, omega. 360 deg must be a whole number of them

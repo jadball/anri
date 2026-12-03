@@ -139,9 +139,9 @@ def cubic_grid_misorientation(step_deg: float) -> float:
 def _cubic_rodrigues_grid(step_deg: float) -> np.ndarray:
     """Rodrigues vectors on a regular grid inside the cubic fundamental zone (spacing ~step_deg near the origin).
 
-    The zone is the cube |r_i| <= tan(pi / 8) = sqrt(2) - 1 cut by the planes |r_1| + |r_2| + |r_3| <= 1: its corners
-    are (sqrt(2) - 1, sqrt(2) - 1, 3 - 2 sqrt(2)) and their permutations and sign changes (Roşca et al., 2014,
-    section 4.4).
+    The zone is the cube ``|r_i| <= tan(pi / 8) = sqrt(2) - 1`` cut by the planes ``|r_1| + |r_2| + |r_3| <= 1``: its
+    corners are (sqrt(2) - 1, sqrt(2) - 1, 3 - 2 sqrt(2)) and their permutations and sign changes (Roşca et al.,
+    2014, section 4.4).
     """
     dr = np.tan(np.radians(step_deg) / 2)
     lim = np.tan(np.pi / 8)
@@ -189,7 +189,7 @@ def _cube_to_ball(xyz: np.ndarray) -> np.ndarray:
 
 
 def _ball_to_quat(h: np.ndarray) -> np.ndarray:
-    """Map homochoric vectors to quaternions: |h| = (3/4 (w - sin w))^(1/3) for rotation angle w along h.
+    """Map homochoric vectors to quaternions: ``|h| = (3/4 (w - sin w))^(1/3)`` for rotation angle w along h.
 
     The homochoric vector of Roşca et al., 2014 (section 3.3) and Rowenhorst et al., 2015 (equation 13). The angle
     is found by bisection rather than their series fit (Roşca et al., 2014, equations 20 and 23).

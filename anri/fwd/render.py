@@ -1183,7 +1183,7 @@ def to_device(entries: dict, hkls: ArrayLike, F2: ArrayLike) -> tuple[dict, jax.
 
 
 def _phase_jax(entries: dict, hkls: ArrayLike, F2: ArrayLike) -> tuple[dict, jax.Array, jax.Array]:
-    """One phase's entries, hkls and |F|^2 as JAX arrays, in the dtype of the entries' UBIs (see :func:`_as_jax`)."""
+    """One phase's entries, hkls and ``|F|^2`` as JAX arrays, in the dtype of the entries' UBIs (see :func:`_as_jax`)."""
     if ("ubi" in entries) == ("grain" in entries) or ("grain" in entries) != ("grain_ubi" in entries):
         msg = 'give entries either "ubi" (one per entry) or "grain" and "grain_ubi" (one per grain), see render_row'
         raise ValueError(msg)
@@ -1299,7 +1299,7 @@ def _splat_kernels(
     hkls: jax.Array, F2: jax.Array, geom: dict, row: dict, window: tuple[int, int, int], det_shape: tuple[int, int],
     mesh: Mesh,
 ) -> tuple:  # fmt: skip
-    """Each spot's kernel: one peak's window cells, for a point at its tile's cell (0, 0), times |F|^2 and Lorentz x pol.
+    """Each spot's kernel: one peak's window cells, for a point at its tile's cell (0, 0), times ``|F|^2`` and Lorentz x pol.
 
     A peak's omega and covariance are the same for every voxel of a grain (to ~ voxel offset / detector distance), so
     one peak, the spot's reference voxel's, stands for all.
