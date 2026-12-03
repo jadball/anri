@@ -49,8 +49,46 @@ _SCAN = re.compile(r"^\d+\.1$")
 _ENTRY_KEYS = ("ubi", "grain", "grain_ubi", "pos", "density", "sig_rot")  # what a map's entries may hold
 
 
-def read_map(map_file: str) -> tuple[list[dict], float]:
+def map_layers(map_file: str) -> tuple[float, np.ndarray]:
+    """Return a map's voxel size and the sample height z of each of its layers, lowest first, without reading it.
+
+    A TensorMap's layer k of nz is at z = (k - (nz - 1) / 2) x its z step (:func:`anri.io.imaged11.entries_from_tensormap`);
+    a ``.npz`` map's layers are its entries' distinct heights.
+    """
+    if map_file.endswith(".npz"):
+        z = np.load(map_file)
+        voxel = float(z["voxel_size"])
+        heights = np.asarray(z["pos"])[:, 2]
+        return voxel, np.unique(np.round(heights / voxel)) * voxel
+    with h5py.File(map_file, "r") as h:
+        g = h["TensorMap"]
+        steps = g["step"][()]
+        nz = g["maps/phase_ids"].shape[0]
+    return float(steps[1]), (np.arange(nz) - (nz - 1) / 2) * float(steps[0])
+
+
+def _grains_from_labels(entries: dict) -> dict:
+    """Return the entries as a grain map if every grain label has one UBI and no spread; else as they are.
+
+    A grain map (:func:`anri.fwd.render.grain_entries`) renders grain by grain. The labels are dropped either way.
+    """
+    labels = entries.pop("labels", None)
+    if labels is None or "sig_rot" in entries or np.any(labels < 0):
+        return entries
+    _, first, grain = np.unique(labels, return_index=True, return_inverse=True)
+    ubi = entries["ubi"]
+    if not np.array_equal(ubi, ubi[first][grain.ravel()]):
+        return entries
+    return {"pos": entries["pos"], "density": entries["density"], "grain": grain.ravel().astype(np.int32),
+            "grain_ubi": ubi[first]}  # fmt: skip
+
+
+def read_map(map_file: str, z_range: tuple | None = None) -> tuple[list[dict], float]:
     """Read a map as one dict per phase: "name", "entries" (:func:`anri.fwd.render.render_row`), "lattice", "space_group".
+
+    A TensorMap may have several layers (z), each at its own height (:func:`map_layers`); only the layers in
+    ``z_range`` are read from the file. If it has grain labels and every grain has one UBI (as a DCT map or a grain
+    phantom does), the entries are a grain map, which renders grain by grain.
 
     Parameters
     ----------
@@ -58,6 +96,8 @@ def read_map(map_file: str) -> tuple[list[dict], float]:
         An ImageD11 TensorMap (``.h5``; every phase in it), or the entries the indexer writes (``_entries.npz``, one
         phase, with its voxel size, lattice, space group and name). A ``.npz`` grain map has "grain" and "grain_ubi"
         (:func:`anri.fwd.render.grain_entries`) instead of "ubi"
+    z_range
+        (lowest, highest) sample height of the voxel centres to keep (default: all)
 
     Returns
     -------
@@ -77,19 +117,39 @@ def read_map(map_file: str) -> tuple[list[dict], float]:
         entries = {k: np.asarray(z[k], float) for k in _ENTRY_KEYS if k in z}
         if "grain" in entries:
             entries["grain"] = entries["grain"].astype(np.int32)
+        if z_range is not None:
+            keep = (entries["pos"][:, 2] >= z_range[0]) & (entries["pos"][:, 2] <= z_range[1])
+            entries = {k: v if k == "grain_ubi" else v[keep] for k, v in entries.items()}
         phase = {"name": str(z["phase"]), "entries": entries, "lattice": [float(v) for v in z["lattice"]],
                  "space_group": int(z["space_group"])}  # fmt: skip
         return [phase], float(z["voxel_size"])
+    from ImageD11 import unitcell
     from ImageD11.sinograms.tensor_map import TensorMap
 
     from anri.io.imaged11 import entries_from_tensormap
 
-    tmap = TensorMap.from_h5(map_file)
+    _, heights = map_layers(map_file)
+    rows = np.flatnonzero((heights >= z_range[0]) & (heights <= z_range[1])) if z_range else np.arange(len(heights))
+    k0, k1 = (int(rows[0]), int(rows[-1]) + 1) if len(rows) else (0, 0)
+    with h5py.File(map_file, "r") as h:  # only the layers wanted, as TensorMap.from_h5 reads them all
+        g = h["TensorMap"]
+        maps = {k: g[f"maps/{k}"][k0:k1] for k in g["maps"]}
+        cells = {}
+        for pid in g.get("phases", []):
+            cells[int(pid)] = unitcell.cellfromstring(g[f"phases/{pid}"][()].decode("utf-8"))
+            cells[int(pid)].name = g[f"phases/{pid}"].attrs["phase_name"]
+        steps = g["step"][()]
+    tmap = TensorMap(maps=maps, phases=cells, steps=steps)
     phases = []
     for pid, cell in sorted(tmap.phases.items()):
-        entries = entries_from_tensormap(tmap, pid)
-        if len(entries["ubi"]) == 0:
+        layers = []
+        for k in range(k1 - k0):
+            e = entries_from_tensormap(tmap, pid, k)
+            e["pos"][:, 2] = heights[k0 + k]  # the layer's height in the whole map
+            layers.append(e)
+        if not layers or sum(len(e["ubi"]) for e in layers) == 0:
             continue
+        entries = _grains_from_labels({k: np.concatenate([e[k] for e in layers]) for k in layers[0]})
         try:
             sg = int(cell.symmetry)
         except (TypeError, ValueError):
@@ -97,7 +157,7 @@ def read_map(map_file: str) -> tuple[list[dict], float]:
             raise ValueError(msg) from None
         phases.append({"name": str(cell.name), "entries": entries,
                        "lattice": [float(v) for v in cell.lattice_parameters], "space_group": sg})  # fmt: skip
-    return phases, float(tmap.steps[1])
+    return phases, float(steps[1])
 
 
 def _cif_of(cif: str | dict | None, name: str, n_phases: int) -> str | None:
@@ -125,8 +185,8 @@ def stage_prepare(
     map_file: str, pars_file: str | None, out: str, *, dataset: str | None = None, remap: dict | None = None,
     cif: str | dict | None = None, optics: str = "al-crl", divergence: float | None = None,
     bandwidth: float = BANDWIDTH, beam: str = "pencil", beam_size: tuple | None = None,
-    beam_fwhm: float | None = None, psf: float = 0.5, psf_wing: tuple | None = None, sensor: tuple | None = None,
-    pol_factor: float = 1.0,
+    beam_fwhm: float | None = None, beam_z: float | None = None, layer: int | None = None, psf: float = 0.5,
+    psf_wing: tuple | None = None, sensor: tuple | None = None, pol_factor: float = 1.0,
     y0: float | None = None, omega_range: tuple = (0.0, 180.0), omega_step: float = 0.05,
     dty_step: float | None = None, margin: float = 3.0, density: float = 1.0, det_shape: tuple = EIGER_4M,
     tth_max: float | None = None, absorption: bool = True, mu: float | dict | None = None, mu_map: str | None = None,
@@ -170,6 +230,13 @@ def stage_prepare(
     beam_fwhm
         FWHM of the beam across dty (default: the dty step); for a box beam, of the blur of its edges (default: the
         voxel size)
+    beam_z
+        Box beam only: the sample height (z, in the map's frame: :func:`map_layers`) of the beam's centre, for a beam
+        lower than a 3D map (give beam_size): only the voxels it reaches, edges included, are kept, at heights from
+        the beam's centre. Default: the beam is centred on the map
+    layer
+        One layer of a 3D map (its index, lowest 0: :func:`map_layers`), rendered alone as a 2D map (columns at z = 0),
+        e.g. a slice of a 3D phantom in a scanning pencil beam. Default: every layer
     psf
         Standard deviation of the detector's point spread (pixels); with psf_wing, its core
     psf_wing
@@ -239,7 +306,8 @@ def stage_prepare(
         raise ValueError(msg)
     options = {"map": os.path.abspath(map_file), "pars": os.path.abspath(pars_file), "optics": optics,
                "divergence": divergence, "bandwidth": bandwidth, "beam": beam,
-               "beam_size": None if beam_size is None else list(beam_size), "beam_fwhm": beam_fwhm, "psf": psf,
+               "beam_size": None if beam_size is None else list(beam_size), "beam_fwhm": beam_fwhm,
+               "beam_z": beam_z, "layer": layer, "psf": psf,
                "psf_wing": None if psf_wing is None else list(psf_wing),
                "sensor": None if sensor is None else list(sensor),
                "pol_factor": pol_factor, "y0": y0, "omega_range": list(omega_range), "omega_step": omega_step,
@@ -255,9 +323,35 @@ def stage_prepare(
     if divergence is None and optics not in OPTICS:
         msg = f"optics must be one of {sorted(OPTICS)}, not {optics!r} (or give divergence)"
         raise ValueError(msg)
+    if beam_z is not None and (beam != "box" or beam_size is None or layer is not None):
+        msg = "beam_z is for a box beam lower than the map: give beam_size, and no layer"
+        raise ValueError(msg)
     pars = read_geometry(pars_file)
     wl = float(pars["wavelength"])
-    phases, voxel = read_map(map_file)
+    voxel, heights = map_layers(map_file)
+    z_range = None
+    if layer is not None:
+        if not 0 <= layer < len(heights):
+            msg = f"layer {layer}: the map has layers 0 to {len(heights) - 1}"
+            raise ValueError(msg)
+        z_range = (heights[layer] - voxel / 4, heights[layer] + voxel / 4)
+    elif beam_z is not None:  # the voxels the beam's flat top and its blurred edges reach
+        height = 0.0 if beam_size is None else beam_size[1]
+        reach = height / 2 + 3 * (voxel if beam_fwhm is None else beam_fwhm) + voxel / 2
+        z_range = (beam_z - reach, beam_z + reach)
+    phases, voxel = read_map(map_file, z_range)
+    if not any(len(p["entries"]["pos"]) for p in phases):
+        msg = f"no voxels of {map_file} in z {z_range}"
+        raise ValueError(msg)
+    for p in phases:  # heights from the beam's centre; a layer alone is a 2D map, at z = 0
+        if layer is not None:
+            p["entries"]["pos"][:, 2] = 0.0
+        elif beam_z is not None:
+            p["entries"]["pos"][:, 2] -= beam_z
+    if z_range is not None:
+        n_lit = sum(len(p["entries"]["pos"]) for p in phases)
+        what = f"layer {layer}" if layer is not None else f"the beam at z = {beam_z:g}"
+        log(f"{what}: {n_lit} voxels with z in [{z_range[0]:.4g}, {z_range[1]:.4g}] of the map's {len(heights)} layers")
     if dty_step is not None:
         ystep = dty_step
     else:

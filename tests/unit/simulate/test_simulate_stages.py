@@ -223,6 +223,62 @@ class TestBoxBeam(unittest.TestCase):
             self.assertEqual((args.beam, args.splat, args.frames_per_call), ("box", True, 50))
 
 
+class TestLayers(unittest.TestCase):
+    """A 3D TensorMap: read whole or in part, grain by grain when each label has one UBI; one layer, or a low beam."""
+
+    def phantom(self, folder, cells):
+        import anri.phantom
+
+        ph = anri.phantom.polycrystal(11, 2.0, 10.0, 6, nz=6, cell_size=4.0, cell_spread_deg=0.2 if cells else 0.0,
+                                      twin_grains=0, porosity=0.1, seed=1)  # fmt: skip
+        tm = anri.phantom.tensormap(ph, np.array([2.8665] * 3 + [90.0] * 3), 229, "Fe", 2.0, ipf=False)
+        path = os.path.join(folder, f"fe3d_{cells}.h5")
+        tm.to_h5(path)
+        return ph, path
+
+    def test_read_map(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ph, path = self.phantom(tmp, cells=False)
+            voxel, heights = sim.stages.map_layers(path)
+            self.assertEqual(voxel, 2.0)
+            np.testing.assert_array_equal(heights, (np.arange(6) - 2.5) * 2.0)
+            (p,), _ = sim.stages.read_map(path)
+            e = p["entries"]
+            self.assertIn("grain_ubi", e)  # one UBI per label: a grain map
+            self.assertEqual(len(e["pos"]), ph["inside"].sum())
+            np.testing.assert_array_equal(np.unique(e["pos"][:, 2]), heights)
+            (p,), _ = sim.stages.read_map(path, (heights[1], heights[2]))
+            self.assertEqual(len(p["entries"]["pos"]), ph["inside"][1:3].sum())
+            np.testing.assert_array_equal(np.unique(p["entries"]["pos"][:, 2]), heights[1:3])
+            _, path = self.phantom(tmp, cells=True)
+            (p,), _ = sim.stages.read_map(path)
+            self.assertIn("ubi", p["entries"])  # cells: UBIs vary inside a grain, voxel by voxel
+            self.assertNotIn("labels", p["entries"])
+
+    def test_layer_and_beam_z(self):
+        quiet = {"omega_step": 2.0, "dty_step": 4.0, "absorption": False, "log": lambda m: None}
+        with tempfile.TemporaryDirectory() as tmp:
+            parfile = os.path.join(tmp, "geometry.par")
+            anri.io.imaged11.write_par(parfile, PARS)
+            ph, path = self.phantom(tmp, cells=False)
+            one = sim.stages.load_prepare(sim.stages.stage_prepare(
+                path, parfile, os.path.join(tmp, "a_prepare.h5"), layer=4, **quiet))  # fmt: skip
+            e = one["phases"][0][0]
+            self.assertEqual(len(e["pos"]), ph["inside"][4].sum())
+            np.testing.assert_array_equal(e["pos"][:, 2], 0.0)
+            self.assertFalse(one["geom"]["voxel_3d"])
+            low = sim.stages.load_prepare(sim.stages.stage_prepare(
+                path, parfile, os.path.join(tmp, "b_prepare.h5"), beam="box", beam_size=(30.0, 2.0), beam_z=-3.0,
+                beam_fwhm=0.5, **quiet))  # fmt: skip
+            e = low["phases"][0][0]  # the beam [-4, -2] +- 3 x 0.5 + 1 reaches layers 0-2, at -5, -3 and -1
+            np.testing.assert_array_equal(np.unique(e["pos"][:, 2]), [-2.0, 0.0, 2.0])  # from the beam's centre
+            self.assertEqual(len(e["pos"]), ph["inside"][0:3].sum())
+            self.assertTrue(low["geom"]["voxel_3d"])
+            self.assertEqual(low["prov"]["options"]["beam_z"], -3.0)
+            with self.assertRaises(ValueError):
+                sim.stages.stage_prepare(path, parfile, os.path.join(tmp, "c_prepare.h5"), beam_z=0.0, **quiet)
+
+
 class TestAbsorption(unittest.TestCase):
     def test_mu_per_phase_and_map(self):
         """mu per phase (built from the map) or a mu map file: the same optical depths for the same sample; absorption

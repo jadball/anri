@@ -71,6 +71,10 @@ def _prepare_options(p: argparse.ArgumentParser) -> None:
                    help="box beam's flat top, horizontal and vertical (default: the sample, plus two voxels)")  # fmt: skip
     p.add_argument("--beam-fwhm", type=float, help="FWHM of the beam across dty (default: the dty step); for a box "
                    "beam, of its edges' blur (default: the voxel size)")  # fmt: skip
+    p.add_argument("--beam-z", type=float, help="box beam lower than a 3D map: the height (z) of its centre in the "
+                   "map; only the voxels it reaches are read (give --beam-size)")  # fmt: skip
+    p.add_argument("--layer", type=int, help="one layer of a 3D map (lowest 0), rendered alone as a 2D map, e.g. a "
+                   "slice of a 3D phantom in a pencil beam")  # fmt: skip
     p.add_argument("--psf", type=float, default=0.5, help="detector point spread, sigma in pixels (default 0.5); "
                    "with --psf-wing, its core")  # fmt: skip
     p.add_argument("--psf-wing", type=float, nargs=2, metavar=("F", "SD"), help="a wing of the point spread: a "
@@ -193,7 +197,8 @@ def main() -> None:
         source = sim.stages.stage_prepare(
             args.map, args.pars, out, dataset=args.input_dataset,
             remap=dict(v.split("=", 1) for v in args.remap) if args.remap else None, cif=_cif(args.cif), optics=args.optics, divergence=args.divergence,
-            bandwidth=args.bandwidth, beam=args.beam, beam_size=None if args.beam_size is None else tuple(args.beam_size), beam_fwhm=args.beam_fwhm, psf=args.psf,
+            bandwidth=args.bandwidth, beam=args.beam, beam_size=None if args.beam_size is None else tuple(args.beam_size), beam_fwhm=args.beam_fwhm,
+            beam_z=args.beam_z, layer=args.layer, psf=args.psf,
             psf_wing=None if args.psf_wing is None else tuple(args.psf_wing),
             sensor=None if args.sensor is None else tuple(args.sensor), pol_factor=args.pol_factor, y0=args.y0,
             omega_range=tuple(args.omega_range), omega_step=args.omega_step, dty_step=args.dty_step,
