@@ -253,7 +253,7 @@ class TestOccupancy(unittest.TestCase):
 
         def fit(rounds: "int | None") -> tuple:
             lines = []
-            f, cand, mu = ix.occupancy.fit_occupancy(d, pred, ring_j, pos, scan, dims, k=2, n_iter=200, tol=1e-2,
+            f, cand, mu = ix.occupancy.fit_occupancy(d, pred, ring_j, pos, scan, dims, k=2, n_iter=200, rtol=1e-6,
                                                      qc=8, block_bytes=1e5, price_rounds=rounds, return_model=True,
                                                      log=lines.append)  # fmt: skip
             return np.asarray(f), np.asarray(cand), float(ix.occupancy.deviance(d, jnp.asarray(mu), 0.0)), lines
@@ -284,20 +284,20 @@ class TestOccupancy(unittest.TestCase):
         f0 = jnp.ones((32, 4), jnp.float32)
         devs, msgs = [], []
         f, info = ix.occupancy.mlem(d, cand, pred, ring_j, pos, scan, dims, f0, 10, 8, log=msgs.append,
-                    callback=lambda it, f_, dev: devs.append(dev), tol=0.0)  # fmt: skip
+                    callback=lambda it, f_, dev: devs.append(dev), rtol=0.0)  # fmt: skip
         self.assertEqual(info["iterations"], 10)
-        self.assertEqual(info["converged"], info["remaining"] <= 0.0)
+        self.assertEqual(info["converged"], info["remaining"] <= 0.0)  # rtol 0: never, unless nothing is left
         # a tolerance every iteration meets stops after two (twice running), and says so
         _, info1 = ix.occupancy.mlem(d, cand, pred, ring_j, pos, scan, dims, f0, 10, 8, log=lambda m: None,
-                                      tol=float("inf"))  # fmt: skip
+                                      rtol=float("inf"))  # fmt: skip
         self.assertEqual(info1["iterations"], 2)  # twice running
         self.assertTrue(info1["converged"])
-        # no cap (n_iter None): until converged, past where a cap of 10 stops (11 iterations here)
+        # no cap (n_iter None): until converged, past where a cap of 10 stops
         _, info2 = ix.occupancy.mlem(d, cand, pred, ring_j, pos, scan, dims, f0, None, 8, log=lambda m: None,
-                                      tol=0.1)  # fmt: skip
+                                      rtol=1e-4)  # fmt: skip
         self.assertTrue(info2["converged"])
         self.assertGreater(info2["iterations"], 10)
-        self.assertLessEqual(info2["remaining"], 0.1)
+        self.assertLessEqual(info2["remaining"], 1e-4 * info2["deviance"])  # relative to the deviance (lik-scale)
         # the estimate of the deviance still to fall decreases as the fit converges, and is never negative
         rem = [float(m.split("~")[1].split(" ")[0]) for m in msgs]
         self.assertTrue(all(x >= 0 for x in rem))
@@ -741,7 +741,8 @@ class TestProvenance(unittest.TestCase):
                 source = path
             args = parse_args(shlex.split(ix.stages.run_command(source))[3:])
             # a filter with a cap gives that cap; one that recorded prune="likelihood" (now the only filter) the same
-            for name, opts in (("cap_filter", {"filter_iter": 50}), ("lr_filter", {"filter_iter": 50, "prune": "likelihood"})):
+            for name, opts in (("cap_filter", {"filter_iter": 50, "rtol": 1e-6}),
+                               ("lr_filter", {"filter_iter": 50, "rtol": 1e-6, "prune": "likelihood"})):
                 path = os.path.join(tmp, f"{name}.h5")
                 with h5py.File(path, "w") as h:
                     write_provenance(h, "filter", os.path.join(tmp, "x_search.h5"), opts, {"iterations": 50})

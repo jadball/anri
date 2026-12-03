@@ -19,6 +19,8 @@ from jax.typing import ArrayLike
 
 from .data import coverage_at, eta_omega_corners
 from .occupancy import (
+    MAX_ITER,
+    RTOL,
     add_cells,
     censored_below,
     censored_ratio,
@@ -133,12 +135,12 @@ def fit(
     geom: dict,
     bins: tuple,
     etacut: float = 0.2,
-    n_iter: int | None = 300,
+    n_iter: int | None = MAX_ITER,
     qc: int = 256,
     log: Callable = print,
     censor: float = 0.0,
     return_model: bool = False,
-    tol: float = 1.0,
+    rtol: float = RTOL,
 ) -> tuple:
     """Fit one occupancy per orientation to a row-summed histogram by MLEM, and score each orientation.
 
@@ -180,9 +182,9 @@ def fit(
         (:func:`anri.index.occupancy.censored_ratio`); 0: plain Poisson
     return_model
         Also return the fitted histogram, e.g. for its deviance (:func:`anri.index.occupancy.deviance`)
-    tol
-        Convergence: the estimated deviance still to fall (:func:`anri.index.occupancy.squarem`); how the fit ended
-        is logged
+    rtol
+        Convergence: the estimated deviance still to fall, relative to the deviance
+        (:func:`anri.index.occupancy.squarem`); how the fit ended is logged
 
     Returns
     -------
@@ -222,8 +224,8 @@ def fit(
         dev, dec = np.asarray(jnp.stack([deviance(d, mu, censor), step_decrease(g, g_new, norm)]))
         return g_new, float(dev), float(dec)
 
-    g, info = squarem(step, live, n_iter, log, label="orientation MLEM", tol=tol)
-    log(convergence_message("orientation MLEM", info, tol))
+    g, info = squarem(step, live, n_iter, log, label="orientation MLEM", rtol=rtol)
+    log(convergence_message("orientation MLEM", info, rtol))
     mu = _forward(g, Up, *args, bins, d.shape[0])
     lr = _likelihood_ratio(d, mu, g, Up, *args, bins, censor)
     if return_model:

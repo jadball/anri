@@ -224,7 +224,7 @@ class TestChain(unittest.TestCase):
                     if stage == "histogram":
                         write_provenance(h, stage, source, first, {"parfile": parfile})
                     elif stage == "filter":  # a filter records its fit's cap; a fit, its levels
-                        write_provenance(h, stage, source, {}, {"iterations": "until converged"})
+                        write_provenance(h, stage, source, {"rtol": 1e-6}, {"iterations": "until converged"})
                     else:
                         write_provenance(h, stage, source, {"levels": 0} if stage == "fit" else {}, {})
                 source = path

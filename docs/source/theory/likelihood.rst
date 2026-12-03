@@ -298,11 +298,11 @@ for the censored deviance; :math:`\delta` is the directional derivative), ``test
 
 Each SQUAREM iteration makes two plain updates, :math:`f \to f_1 \to f_2`, so each gives :math:`\rho^2 =
 \delta_1/\delta_0` and the remaining deviance :math:`\hat{G} = \delta_1 / (2(1 - \rho))` at :math:`f_1`, which the
-iteration's result improves on. The fit stops once :math:`\hat{G} \le` ``tol`` and the deviance itself fell by at most
-``tol`` (or eight float32 ulps of it, where that is larger) over the iteration, on two iterations running, by
-default 1: a log-likelihood
-ratio of 1/2 to the optimum, which no test can tell from it (:eq:`lik-lr`'s threshold is 25). The cost is one more
-reduction per update, brought to the host with the deviance in one transfer.
+iteration's result improves on. The fit stops once :math:`\hat{G} \le r D` and the deviance itself fell by at most
+:math:`r D` (or eight float32 ulps of :math:`D`, where that is larger) over the iteration, on two iterations running,
+with :math:`D` the deviance after the iteration and :math:`r` the relative tolerance ``rtol``, by default
+:math:`10^{-6}` (below: what a tolerance means, and why relative). The cost is one more reduction per update, brought
+to the host with the deviance in one transfer.
 
 **Anri's choice:** :math:`\hat{G}` is an estimate, not a bound. With several modes the measured :math:`\rho^2` is
 the modes' mean weighted by their :math:`\delta`, below the slowest's, so the slowest mode's remainder is
@@ -332,7 +332,7 @@ column, to first order in :math:`f_j`,
     \hat{G} = \frac{1 + \sqrt{1 - \epsilon_j}}{2}\,(D - D^*).
 
 So :math:`\hat{G}` reads a boundary mode to within a factor between 1/2 and 1, exactly as :math:`\epsilon_j \to 0`,
-but it falls only by :math:`1 - \epsilon_j` per update: about :math:`\ln(\hat{G} / \texttt{tol}) / \epsilon_j`
+but it falls only by :math:`1 - \epsilon_j` per update: about :math:`\ln(\hat{G} / r D) / \epsilon_j`
 updates to converge. An orientation nearly as good as those it borrows its light from (:math:`\epsilon_j \ll 1`)
 keeps the fit going long after everything else has converged. Wherever the optimum is sparse (the global fit's
 hundreds of thousands of orientations, a voxel's candidates) such columns are to be expected.
@@ -353,7 +353,8 @@ column approaching its optimum from above also falls at a steady rate, :math:`1 
 per update, so where :math:`\rho \to 1` the two look the same. A rule that zeroed such columns, tried on a small
 phantom, zeroed columns holding real occupancy; it is not used.
 
-**What a tolerance means.** ``tol`` above is in the deviance's units, and those are the data's. Scale every datum
+**What a tolerance means.** An absolute tolerance on :math:`\hat{G}` (``tol``, the rule before ``rtol``) is in the
+deviance's units, and those are the data's. Scale every datum
 and occupancy by :math:`\alpha > 0` (another monitor normalisation, another gain), :math:`A` fixed:
 
 .. math::
@@ -420,18 +421,25 @@ of 8 ulps on the fall binds only for a relative tolerance below :math:`2^{-20}`.
 **Proof:** ``tests/theory/test_likelihood.py::test_fall_against_remaining`` (one mode's :math:`\hat{G}`, plain fall
 and :math:`\delta_1`; the factor's range).
 
-**Anri's choice:** every MLEM has an iteration cap by default: 300 SQUAREM iterations for the global orientation fit
-and the refinement's rounds (the filter's ``--filter-iter``), 10 for each level of the voxel fit and each refit after
-pricing (the fit's ``--iter``). ``n_iter`` None runs until converged, which a boundary tail can make thousands of
-iterations: on AP1_1 the global fit's choice of orientations changed by 4 % from 20 to 300 iterations and 0.4 % from
-100 to 300, while :math:`\hat{G}` reached about 150 by 300; each level of the voxel fit costs about as much per
-iteration as the global fit does in total.
+**Anri's choice:** the relative rule above, :math:`r = 10^{-6}` (``--rtol``, shared by the filter and the fit),
+for every MLEM: the global orientation fit, the refinement's rounds, each level of the voxel fit and each refit after
+pricing. :math:`10^{-6}` is just above the fall's float32 floor (:eq:`lik-fall`), so the rule is as tight as the fall
+can be read. Read through the quasi-Poisson dispersion it leaves a deviance of about :math:`10^{-6} N` in counts to
+fall, :math:`N` the informative bins: below :eq:`lik-lr`'s threshold of 25 for one orientation up to
+:math:`N = 2.5 \times 10^7`, though spread over the whole map rather than on one orientation. It is
+provisional: what the kept orientations and the populations still gain from :math:`10^{-4}` to :math:`10^{-6}` is to
+be measured on experimental data. Every MLEM also has an iteration cap, 1000 SQUAREM iterations by default (the
+filter's ``--filter-iter``, also the refinement's rounds; the fit's ``--iter``, each level and each refit), a guard on
+cost only. ``n_iter`` None runs until converged, which a boundary tail can make thousands of iterations: on AP1_1 the
+global fit's choice of orientations changed by 4 % from 20 to 300 iterations and 0.4 % from 100 to 300, while
+:math:`\hat{G}` reached about 150 by 300; each level of the voxel fit costs about as much per iteration as the global
+fit does in total.
 
-**Filter:** a fit that reaches its iteration cap before :math:`\hat{G} \le` ``tol`` has stopped early. Early
-stopping keeps the well-determined part of the occupancies and leaves the rest near its start: an implicit spectral
-filter, as in emission tomography, where noise grows with iterations. Each fit logs whether it converged, in how
-many iterations and :math:`\hat{G}`; the log is in the stage's provenance. A cap is a guard on cost, not a choice
-of regularisation: raise it, never lower it, until every level converges.
+**Filter:** a fit that reaches its iteration cap before the rule holds has stopped early. Early stopping keeps the
+well-determined part of the occupancies and leaves the rest near its start: an implicit spectral filter, as in
+emission tomography, where noise grows with iterations. Each fit logs whether it converged, in how many iterations,
+:math:`\hat{G}` and :math:`\hat{G}/D`; the log is in the stage's provenance. A cap is a guard on cost, not a choice of
+regularisation: raise it, never lower it, until every level converges.
 
 What is left out
 ----------------
