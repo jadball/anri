@@ -24,7 +24,10 @@ optional_dependencies:
     - pip: pytest-sphinx
     - pip: pytest-cov
     - conda: numba  # ImageD11 needs numba, and there are more Numba/llvmlite builds for more platforms on conda than on pip.
-    - pip: ImageD11  # for testing
+    # ImageD11 master (28 Nov 2026) until its next release: anri.phantom needs unitcell.get_ipf_colour_from_ubi,
+    # which 2.1.3 lacks. Built from source (C, needs a compiler); a git pin cannot go to PyPI, so drop it before
+    # anri's first release.
+    - pip: ImageD11 @ git+https://github.com/FABLE-3DXRD/ImageD11@ad07736fe818838163b2977c08008e9d15695652  # for testing
     - pip: twine
     - pip: build
     - pip: setuptools
@@ -47,7 +50,7 @@ optional_dependencies:
     - pip: optax  # for some tutorial notebooks
   sandbox:
     - pip: matplotlib
-    - pip: ImageD11
+    - pip: ImageD11 @ git+https://github.com/FABLE-3DXRD/ImageD11@ad07736fe818838163b2977c08008e9d15695652  # as in dev
     - pip: ipykernel
     - pip: ipympl
     - pip: tqdm
