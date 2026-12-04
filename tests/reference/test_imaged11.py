@@ -653,7 +653,8 @@ class TestFindDtyForBeamXY(unittest.TestCase):
         from ImageD11.sinograms.geometry import dty_values_grain_in_beam
         dty_desired = dty_values_grain_in_beam(v_sample[0], v_sample[1], y0, omega)
         # fmt: on
-        dty_result = anri.geom.gonio.find_dty_for_beam_xy(v_sample, k_in_lab, omega, wedge, chi, y0)
+        frame = anri.geom.gonio.default_frame(wedge, chi, y0)
+        dty_result = anri.geom.gonio.find_dty_for_beam_xy(v_sample, k_in_lab, omega, frame)
         self.assertAlmostEqual(dty_desired, dty_result)
 
 
@@ -822,7 +823,7 @@ class TestGeomFromPars(unittest.TestCase):
             for etasign in (1.0, -1.0):
                 c, valid = get_centroid_scan(
                     jnp.asarray(ubi), jnp.zeros(3), jnp.asarray(hkl), etasign, geom["wavelength"], geom["k_in_lab"],
-                    0.0, 0.0, geom["wedge"], geom["chi"], geom["y0"],
+                    0.0, 0.0, anri.geom.gonio.default_frame(geom["wedge"], geom["chi"], geom["y0"]),
                     geom["s_step_lab"], geom["f_step_lab"], geom["det_origin_lab"],
                 )  # fmt: skip
                 if not valid or not (0 < c[0] < 2162 and 0 < c[1] < 2068):

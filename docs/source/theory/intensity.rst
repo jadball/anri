@@ -39,7 +39,8 @@ the integrated intensity of a rotation scan, varies from reflection to reflectio
 where the second form is ImageD11's ``refinegrains.lf`` [ImageD11]_. Kabsch writes the reciprocal as
 :math:`|\vec{S} \cdot (\vec{u} \times \vec{S}_0)| / (|\vec{S}||\vec{S}_0|)`, with :math:`\vec{u}` the axis and
 :math:`\vec{S}_0`, :math:`\vec{S}` the incoming and diffracted wave-vectors: the same triple product. :math:`\hat{n}` is
-the omega axis tilted by wedge and chi. :math:`L` diverges as :math:`\sin\eta \to 0`: reflections near the rotation axis
+the scanned axis in the lab, :math:`\matr{R}_L\hat{z}` (:eq:`frm-reduce`; the omega axis tilted by wedge and chi on
+the default stack). :math:`L` diverges as :math:`\sin\eta \to 0`: reflections near the rotation axis
 pass slowly through the Ewald sphere, which is also why their peaks are wide in omega (:ref:`theory_rotation_motion`).
 
 **Cited:** [Kabsch1988]_. **Proof:** ``tests/theory/test_intensity.py::test_lorentz_vertical`` (the triple product is
@@ -365,8 +366,8 @@ the map along each direction and summing it backwards. A ray leaving the plane a
 
 The backward sum is the trapezoid rule, exact for the map's linear interpolant whenever the ray's samples fall on the
 map's nodes (``tests/theory/test_intensity.py::test_edge_trapezoid``,
-``tests/theory/test_intensity.py::test_edge_distances_code``); the two directions are frm-stack inverted
-(``tests/theory/test_intensity.py::test_ray_directions_code``).
+``tests/theory/test_intensity.py::test_edge_distances_code``); the two directions are :eq:`frm-reduce` inverted,
+:math:`\matr{R}_A^T\matr{R}_z^T\matr{R}_L^T` (``tests/theory/test_intensity.py::test_ray_directions_code``).
 
 **Code:** :func:`anri.geom.paths.edge_distances`, :func:`anri.geom.paths.path_lengths`,
 :func:`anri.geom.paths.ray_directions`.

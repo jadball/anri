@@ -4,7 +4,7 @@ These functions conform mostly to the ImageD11 sinogram geometry found in :func:
 
 They are partially re-defined below:
 
-The lab frame and the sample frame have the same definitions as in :func:`anri.geom.gonio.sample_to_lab` for example.
+The lab frame and the sample frame have the same definitions as in :func:`anri.geom.gonio.scan_to_lab` for example.
 
 .. rubric:: Step space
 

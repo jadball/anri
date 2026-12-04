@@ -136,13 +136,14 @@ def probe_rows(p: dict, rows: list, cut: float = 1.0, window: tuple = (3, 7, 7),
     import jax.numpy as jnp
 
     from anri.fwd.render import _as_jax, _render_peaks, grain_voxels, make_row, render_phases, row_peaks
-    from anri.geom.gonio import find_dty_for_beam_xy
+    from anri.geom.gonio import default_frame, find_dty_for_beam_xy
     from anri.io.imaged11 import neighbourhoods, recorded_moments
 
     d0 = float(p["prov"]["options"]["density"])
     densities = d0 * np.logspace(-2, 3, 101) if densities is None else np.asarray(densities, float)
     factors = densities / d0
     step, y0 = p["prov"]["resolved"]["dty_step"], p["prov"]["options"]["y0"]
+    scan_fr = default_frame(p["geom"]["wedge"], p["geom"]["chi"], y0)
     npix = p["det_shape"][0] * p["det_shape"][1]
     _, ws, wf = window
     render = jax.jit(_render_peaks, static_argnums=(8, 9))  # as render_peaks, also giving each peak's in_range
@@ -193,7 +194,7 @@ def probe_rows(p: dict, rows: list, cut: float = 1.0, window: tuple = (3, 7, 7),
                     best = np.pad(fr[np.arange(n), np.argmax(v, 1)], (0, batch - n))  # fixed shapes: one compile
                     om = np.asarray(p["omega"][i])[np.maximum(best, 0)]
                     dty_v = np.asarray(find_dty_for_beam_xy(jnp.asarray(pos[e[idx]]), geom["k_in_lab"], jnp.asarray(om),
-                                                            geom["wedge"], geom["chi"], y0))[:n]  # fmt: skip
+                                                            scan_fr))[:n]  # fmt: skip
                     own = (np.abs(dty_v - float(np.mean(p["dty"][i]))) <= step / 2) & (total > 0)
                     own &= np.asarray(in_scan)[:n] >= 0.5  # peaks centred beyond the scan's ends: their mates count
                     if not own.any():

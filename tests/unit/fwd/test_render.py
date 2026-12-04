@@ -27,7 +27,7 @@ from anri.fwd.render import (
 )
 from anri.fwd.scan import get_centroid_scan
 from anri.geom.beam import beam_weight
-from anri.geom.gonio import sample_to_lab
+from anri.geom.gonio import default_frame, scan_to_lab
 
 jax.config.update("jax_enable_x64", True)
 
@@ -70,9 +70,10 @@ def _single_peak_setup():
     entries = {"ubi": np.repeat(ubi[None], 100, 0), "pos": pos, "density": np.ones(100)}
 
     # first {110} reflection, etasign +1, that lands well inside the detector with |sin(eta)| > 0.5
-    centroid_fn = jax.vmap(get_centroid_scan, in_axes=(None, None, 0) + (None,) * 11)
+    centroid_fn = jax.vmap(get_centroid_scan, in_axes=(None, None, 0) + (None,) * 9)
     hkls = np.array([h for h in np.ndindex(3, 3, 3) if sorted(np.abs(np.array(h) - 1)) == [0, 1, 1]]) - 1
-    args = (1.0, geom["wavelength"], geom["k_in_lab"], 0.0, 0.0, 0.0, 0.0, 0.0, s_step_lab, f_step_lab, det_origin_lab)
+    args = (1.0, geom["wavelength"], geom["k_in_lab"], 0.0, 0.0, default_frame(0.0, 0.0, 0.0), s_step_lab, f_step_lab,
+            det_origin_lab)  # fmt: skip
     cen, valid = centroid_fn(ubi, jnp.zeros(3), jnp.asarray(hkls, float), *args)
     xyz = jax.vmap(anri.geom.detector.det_to_lab, in_axes=(0, 0, None, None, None))(
         cen[:, 0], cen[:, 1], det_trans, shift, xshift
@@ -129,7 +130,7 @@ class TestSinglePeak(unittest.TestCase):
                                                      0.0, 0.0, dty, g)[0]
             )  # fmt: skip
             om = centroids[0, 2]  # one orientation: every voxel diffracts at the same omega
-            lab = jax.vmap(sample_to_lab, in_axes=(0,) + (None,) * 5)(pos, om, 0.0, 0.0, dty, g["y0"])
+            lab = jax.vmap(scan_to_lab, in_axes=(0, None, None, None))(pos, default_frame(0.0, 0.0, g["y0"]), om, dty)
             w = np.asarray(jax.vmap(beam_weight, in_axes=(0, None, None))(lab, om, g))
             lab = np.asarray(lab)
             if w.sum() < 0.5 * geom["voxel_size"] ** 2:
@@ -435,7 +436,7 @@ class TestAbsorption(unittest.TestCase):
         np.testing.assert_array_equal(a[0], b[0])
         np.testing.assert_array_equal(a[1], b[1])
         _, k_out, _, _ = hkl_to_k_omega(jnp.asarray(base["ubi"][0]), jnp.asarray(hkl), 1.0, geom["wavelength"],
-                                        geom["k_in_lab"], 0.0, 0.0, 0.0, 0.0)  # fmt: skip
+                                        geom["k_in_lab"], 0.0, 0.0, default_frame(0.0, 0.0, 0.0))  # fmt: skip
         k_out = np.asarray(k_out) / np.linalg.norm(k_out)
         expected = np.exp(-mu * r * (1 + 1 / np.hypot(k_out[0], k_out[1])))
         np.testing.assert_allclose(b[2] / a[2], expected, rtol=0.02)
@@ -463,7 +464,7 @@ class TestExtinction(unittest.TestCase):
         np.testing.assert_array_equal(a[0], b[0])
         np.testing.assert_array_equal(a[1], b[1])
         k_in, k_out, _, _ = hkl_to_k_omega(jnp.asarray(base["ubi"][0]), jnp.asarray(hkl), 1.0, geom["wavelength"],
-                                           geom["k_in_lab"], 0.0, 0.0, 0.0, 0.0)  # fmt: skip
+                                           geom["k_in_lab"], 0.0, 0.0, default_frame(0.0, 0.0, 0.0))  # fmt: skip
         p = float(polarisation(k_in, k_out, geom["pol_factor"]))
         q = float(polarisation_extinction(k_in, k_out, geom["pol_factor"], 0.8, 1.5, True))
         # the same pixels times one factor: the ratio to rounding (two quotients of the factors)
@@ -952,7 +953,7 @@ class TestBoxBeam(unittest.TestCase):
         self.assertGreater(stats["captured"].min(), 0.999)
 
         # every voxel is lit by the same fraction of the beam: its volume over the beam's cross-section
-        lab = jax.vmap(sample_to_lab, in_axes=(0,) + (None,) * 5)(jnp.asarray(pos), c[2], 0.0, 0.0, 0.0, 0.0)
+        lab = jax.vmap(scan_to_lab, in_axes=(0, None, None, None))(jnp.asarray(pos), default_frame(0.0, 0.0, 0.0), c[2], 0.0)
         w = jax.vmap(beam_weight, in_axes=(0, None, None))(lab, c[2], g)
         np.testing.assert_allclose(w, 1.0 / 1000.0**2, rtol=1e-9)
 

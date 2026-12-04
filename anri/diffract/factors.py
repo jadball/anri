@@ -8,7 +8,6 @@ import numpy as np
 from jax.typing import ArrayLike
 
 from anri.geom.beam import beam_basis
-from anri.geom.gonio import sample_to_lab
 
 
 def lorentz(k_in: jax.Array, k_out: jax.Array, rot_axis: jax.Array) -> jax.Array:
@@ -217,25 +216,26 @@ def polarisation_extinction(
 
 
 def lorentz_polarisation(
-    k_in: jax.Array, k_out: jax.Array, wedge: ArrayLike, chi: ArrayLike, pol_factor: ArrayLike,
+    k_in: jax.Array, k_out: jax.Array, frame: dict, pol_factor: ArrayLike,
     ext: tuple | None = None,
 ) -> jax.Array:  # fmt: skip
-    """Lorentz x polarisation factor of a reflection, for rotation about the omega axis tilted by wedge and chi.
+    """Lorentz x polarisation factor of a reflection, for rotation about the scanned axis in the lab, ``R_L @ z``.
 
     Parameters
     ----------
     k_in, k_out
         [3] Incoming and outgoing wave-vectors in the lab frame (any length), e.g. from
         :func:`anri.fwd.peak.hkl_to_k_omega`
-    wedge, chi
-        Wedge and chi motor values (degrees): they tilt the rotation axis
+    frame
+        The scan's frame (:func:`anri.geom.gonio.scan_frame`, :func:`anri.geom.gonio.default_frame`): ``R_L`` tilts
+        the rotation axis
     pol_factor
         Degree of horizontal polarisation, see :func:`polarisation`
     ext
         Optional ``(x, X, gaussian)`` of this reflection (:func:`extinction_parameters`): the polarisation factor is
         then :func:`polarisation_extinction`
     """
-    rot_axis = sample_to_lab(jnp.array([0.0, 0.0, 1.0], k_in.dtype), 0.0, wedge, chi, 0.0, 0.0)
+    rot_axis = jnp.asarray(frame["R_L"], k_in.dtype)[:, 2]
     if ext is None:
         return lorentz(k_in, k_out, rot_axis) * polarisation(k_in, k_out, pol_factor)
     return lorentz(k_in, k_out, rot_axis) * polarisation_extinction(k_in, k_out, pol_factor, *ext)

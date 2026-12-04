@@ -34,7 +34,7 @@ import numpy as np
 from anri.diffract.scatter import k_to_q_lab, peak_lab_to_k_out, scale_norm_k
 from anri.fwd.peak import get_centroid
 from anri.geom.detector import det_to_lab, detector_basis_vectors_lab, detector_transforms
-from anri.geom.gonio import lab_to_sample, origin_lab
+from anri.geom.gonio import default_frame, origin_lab, scan_rotation, scan_to_sample
 from anri.maths.rotation import rod_to_mat
 from anri.maths.utils import float64
 
@@ -65,10 +65,11 @@ def _g_sample(sc: jax.Array, fc: jax.Array, omega: jax.Array, dty: jax.Array, or
               det: tuple) -> jax.Array:  # fmt: skip
     """Scattering vector (sample frame, 1 / angstrom) of a peak at (sc, fc, omega) scattered from origin (sample)."""
     k_in = jnp.asarray(_K_IN, det[0].dtype)
-    org = origin_lab(origin, k_in, omega, p["wedge"], p["chi"], dty, p["y0"])
+    frame = default_frame(p["wedge"], p["chi"], p["y0"])
+    org = origin_lab(origin, k_in, omega, frame, dty)
     k_out = peak_lab_to_k_out(det_to_lab(sc, fc, *det), org, p["wavelength"])
     q = k_to_q_lab(scale_norm_k(k_in, p["wavelength"]), k_out)
-    return lab_to_sample(q, omega, p["wedge"], p["chi"], 0.0, 0.0)
+    return scan_rotation(frame, omega).T @ q
 
 
 @partial(jax.jit, static_argnames=("n_grid", "n_t"))
@@ -77,11 +78,12 @@ def _match_chunk(pk: jax.Array, ubis: jax.Array, grid_o: jax.Array, grid_w: jax.
     """Match a chunk of peaks [C, 4] (sc, fc, omega, dty): see :func:`match`."""
     det = _detector(p)
     t = (jnp.arange(n_t) - n_t // 2) * step  # sample points along the beam's centre line (lab x)
+    frame = default_frame(p["wedge"], p["chi"], p["y0"])
 
     def one(q: jax.Array) -> tuple:
         sc, fc, om, dy = q[0], q[1], q[2], q[3]
         lab = jnp.stack([t, jnp.zeros_like(t), jnp.zeros_like(t)], 1)
-        v = jax.vmap(lambda a: lab_to_sample(a, om, p["wedge"], p["chi"], dy, p["y0"]))(lab)
+        v = jax.vmap(lambda a: scan_to_sample(a, frame, om, dy))(lab)
         v = v.at[:, 2].set(0.0)  # columns: the map is one layer
         ri = jnp.round(v[:, 0] / step).astype(jnp.int32) + n_grid // 2  # anri.geom.scan.recon_to_sample, inverted
         rj = jnp.round(-v[:, 1] / step).astype(jnp.int32) + n_grid // 2
@@ -163,8 +165,8 @@ def _residual(x: jax.Array, a: jax.Array, ubi: jax.Array, obs: jax.Array, hkl: j
     p = _pars(x, base, free)
     s_step, f_step, det_origin = detector_basis_vectors_lab(*_detector(p))
     c, _ = get_centroid(p["lattice"] * _deform(ubi, a), origin, hkl, 1.0 - 2.0 * branch, p["wavelength"],
-                        jnp.asarray(_K_IN, x.dtype), 0.0, 0.0, p["wedge"], p["chi"], obs[3], p["y0"], s_step, f_step,
-                        det_origin)  # fmt: skip
+                        jnp.asarray(_K_IN, x.dtype), 0.0, 0.0, default_frame(p["wedge"], p["chi"], p["y0"]), obs[3],
+                        s_step, f_step, det_origin)  # fmt: skip
     d = obs[:3] - c
     d = d.at[2].set((d[2] + 180.0) % 360.0 - 180.0)
     return d / sig
@@ -312,10 +314,10 @@ def _predict(ubi: jax.Array, origin: jax.Array, hkl: jax.Array, dty: jax.Array, 
     """Both branches' (sc, fc, omega) of peaks [P] of orientations ubi [P, 3, 3], and their validity."""
     s_step, f_step, det_origin = detector_basis_vectors_lab(*_detector(p))
     k_in = jnp.asarray(_K_IN, ubi.dtype)
+    frame = default_frame(p["wedge"], p["chi"], p["y0"])
 
     def one(u: jax.Array, o: jax.Array, h: jax.Array, y: jax.Array, etasign: jax.Array) -> tuple:
-        return get_centroid(u, o, h, etasign, p["wavelength"], k_in, 0.0, 0.0, p["wedge"], p["chi"], y, p["y0"], s_step,
-                            f_step, det_origin)  # fmt: skip
+        return get_centroid(u, o, h, etasign, p["wavelength"], k_in, 0.0, 0.0, frame, y, s_step, f_step, det_origin)
 
     both = jax.vmap(one, in_axes=(None, None, None, None, 0))
     c, valid = jax.vmap(both, in_axes=(0, 0, 0, 0, None))(ubi, origin, hkl, dty, jnp.array([1.0, -1.0], ubi.dtype))

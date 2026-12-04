@@ -53,27 +53,26 @@ Solving for omega
 -----------------
 
 A scan turns one rotation stage while the others hold still: ω in a rotation scan, a tilt in a rocking scan. As it
-turns, :math:`\vec{g}` sweeps a cone and meets the Ewald condition at up to two angles per turn. Split the stack
-(:eq:`frm-gonio`) at the scanned stage, of axis :math:`\hat{a}` in the zero configuration: the stages below turn
-directions by :math:`\matr{R}_L`, those above by :math:`\matr{R}_A`, so
-:math:`\vec{g}_{\text{lab}} = \matr{R}_L \matr{R}(\hat{a}, q) \matr{R}_A \vec{g}_s`. Take any rotation :math:`\matr{P}`
-with :math:`\matr{P}\hat{z} = \hat{a}`; by :eq:`frm-carry`, :math:`\matr{R}(\hat{a}, q) = \matr{P}\matr{R}_z(q)\matr{P}^T`.
-So work in the frame of the scanned stage, in which its axis is :math:`\hat{z}` and
+turns, :math:`\vec{g}` sweeps a cone and meets the Ewald condition at up to two angles per turn. Whatever the stack,
+a reflection is in the lab at :math:`\vec{g}_{\text{lab}} = \matr{R}_L \matr{R}_z(q) \matr{R}_A \vec{g}_s`
+(:eq:`frm-reduce`, whose :math:`\matr{R}_L` and :math:`\matr{R}_A` take in the rotation :math:`\matr{P}` that turns
+:math:`\hat{z}` onto the scanned axis). So work in the frame of the turntable's top, in which the scanned axis is
+:math:`\hat{z}` and
 
 .. math::
     :label: dif-scan-frame
 
-    \tilde{\vec{k}} = \matr{P}^T \matr{R}_L^T\, \vec{k}_{\text{in}}, \qquad
-    \vec{g} = \matr{P}^T \matr{R}_A\, \vec{g}_s, \qquad
+    \tilde{\vec{k}} = \matr{R}_L^T\, \vec{k}_{\text{in}}, \qquad
+    \vec{g} = \matr{R}_A\, \vec{g}_s, \qquad
     \vec{k}_{\text{in}} \cdot \vec{g}_{\text{lab}} = \tilde{\vec{k}} \cdot \matr{R}_z(q)\, \vec{g}.
 
-**Proof:** ``tests/theory/test_diffraction.py::test_scan_frame`` (for any :math:`\matr{R}_L`, :math:`\matr{R}_A` and
-:math:`\matr{P}`).
+**Proof:** ``tests/theory/test_diffraction.py::test_scan_frame`` (for any :math:`\matr{R}_L` and :math:`\matr{R}_A`,
+and that a turn about :math:`\matr{P}\hat{z}` is :math:`\matr{P}\matr{R}_z\matr{P}^T`).
 
 The angle :math:`q` that solves the Ewald condition is the same whichever :math:`\matr{P}` is taken. For ω in Anri's
-default stack (:eq:`frm-stack`), :math:`\hat{a} = \hat{z}`, :math:`\matr{P} = \matr{R}_A = \matr{I}` and
-:math:`\matr{R}_L = \matr{W}\matr{C}`: the beam is :math:`\tilde{\vec{k}} = (\matr{W}\matr{C})^T \vec{k}_{\text{in}}`
-and :math:`\vec{g} = \vec{g}_s` (:eq:`frm-g`), and the rest of this page writes ω for :math:`q`. Split :math:`\vec{g}`
+default stack (:eq:`frm-stack`), :math:`\matr{P} = \matr{R}_A = \matr{I}` and :math:`\matr{R}_L = \matr{W}\matr{C}`:
+the beam is :math:`\tilde{\vec{k}} = (\matr{W}\matr{C})^T \vec{k}_{\text{in}}` and :math:`\vec{g} = \vec{g}_s`
+(:eq:`frm-g`), and the rest of this page writes ω for :math:`q`. Split :math:`\vec{g}`
 into parts along and across the axis, :math:`\vec{g}_\parallel = (\vec{g} \cdot \hat{z})\hat{z}` and
 :math:`\vec{g}_\perp = \vec{g} - \vec{g}_\parallel`. Rotating by :math:`\omega` turns only :math:`\vec{g}_\perp`, so
 :eq:`dif-ewald` becomes
@@ -161,8 +160,8 @@ grain in that reflection. Its angle is solved for the wedge (rocked at each ω, 
 The diffracted ray, 2θ and η
 ----------------------------
 
-At the solution, :math:`\vec{k}_{\text{out}} = \matr{W}\matr{C}\matr{R}(\omega)\vec{g}_s + \vec{k}_{\text{in}}` in the
-lab.
+At the solution, :math:`\vec{k}_{\text{out}} = \matr{R}_L\matr{R}_z(\omega)\matr{R}_A\vec{g}_s + \vec{k}_{\text{in}}` in
+the lab (:eq:`frm-reduce`; on the default stack :math:`\matr{W}\matr{C}\matr{R}(\omega)\vec{g}_s + \vec{k}_{\text{in}}`).
 
 **Code:** :func:`anri.fwd.peak.hkl_to_k_omega`.
 
@@ -190,7 +189,8 @@ Where the voxel scatters from
 -----------------------------
 
 The ray starts at the voxel, not at the rotation axis, so its position matters (parallax). At the solution's omega,
-and the frame's dty, the voxel centre is at :eq:`frm-stack`. Anri has two kinds of voxel:
+and the frame's dty, the voxel centre is at :eq:`frm-reduce` (on the default stack, :eq:`frm-stack`). Anri has two
+kinds of voxel:
 
 - a **column** (2D maps): the voxel extends through the whole beam height and scatters at the height where the beam
   crosses it. For a beam tilted out of the horizontal plane that height rises with distance along the beam.
@@ -198,7 +198,7 @@ and the frame's dty, the voxel centre is at :eq:`frm-stack`. Anri has two kinds 
 
 For a column, the beam (direction :math:`\hat{k}`, tilted by :math:`a` out of the horizontal plane, at azimuth
 :math:`\psi`) is taken to cross the rotation axis at the voxel's own height, so the voxel at :math:`\vec{v}_{\text{lab}}`
-of :eq:`frm-stack` scatters from
+of :eq:`frm-reduce` scatters from
 
 .. math::
     :label: dif-column
@@ -212,24 +212,31 @@ the beam's rise over the voxel's horizontal distance along it.
 **Code:** :func:`anri.geom.gonio.origin_lab`.
 
 **Scanning 3DXRD.** A pencil beam lights a voxel only when dty brings it onto the beam's centre line. The beam's
-horizontal line is :math:`y = (k_y/k_x)\,x` through the lab origin, and dty moves the sample along :math:`y`, so
+horizontal line is :math:`k_x y = k_y x` through the lab origin, and dty moves the sample along :math:`\hat{d}`
+(:eq:`frm-reduce`), from :math:`\vec{o}`, the voxel's lab position at a dty reading of zero, so
 
 .. math::
     :label: dif-dty
 
-    \text{dty} = y_0 + \frac{k_y}{k_x}\, x_{\text{lab}} - y_{\text{lab}},
-    \qquad (x_{\text{lab}}, y_{\text{lab}}, \cdot) = \matr{W}\matr{C}\matr{R}(\omega)\, \vec{v}_s.
+    \text{dty} = \frac{k_y o_x - k_x o_y}{k_x d_y - k_y d_x},
+    \qquad \vec{o} = \matr{R}_L \matr{R}_z(\omega) \big(\matr{R}_A \vec{v}_s + \vec{t}_A\big) + \vec{t}_L.
 
-For a beam along :math:`x` and no tilts that is :math:`\text{dty} = y_0 - (x_s \sin\omega + y_s \cos\omega)`: each voxel
-traces a sinusoid in (omega, dty), the sinogram.
+The denominator vanishes only if dty moved the sample along the beam. On the default stack (:eq:`frm-stack`,
+:math:`\hat{d} = \hat{y}_l`) it is :math:`\text{dty} = y_0 + (k_y/k_x)\, x_{\text{lab}} - y_{\text{lab}}` with
+:math:`(x_{\text{lab}}, y_{\text{lab}}, \cdot) = \matr{W}\matr{C}\matr{R}(\omega)\, \vec{v}_s`, and for a beam along
+:math:`x` and no tilts :math:`\text{dty} = y_0 - (x_s \sin\omega + y_s \cos\omega)`: each voxel traces a sinusoid in
+(omega, dty), the sinogram.
 
-**Proof:** ``tests/theory/test_diffraction.py::test_dty``, ``tests/theory/test_diffraction.py::test_dty_code``,
+**Proof:** ``tests/theory/test_diffraction.py::test_dty`` (and its default-stack form),
+``tests/theory/test_diffraction.py::test_dty_code`` (a general frame, and the default stack),
 ``tests/theory/test_diffraction.py::test_dty_and_origin_code`` (with :eq:`dif-column`'s origin at that dty).
 
 **Code:** :func:`anri.geom.gonio.find_dty_for_beam_xy`, :func:`anri.geom.gonio.dty_and_origin_lab`,
 :func:`anri.fwd.scan.get_centroid_scan`.
 
-In a box beam the whole sample is lit at dty = :math:`y_0`.
+In a box beam the whole sample is lit at the scan's one dty: the centroid is :func:`anri.fwd.peak.get_centroid` at a
+dty reading of zero, with the frame built for the scan's dty (on the default stack, :math:`y_0 = 0` puts the rotation
+axis in the beam).
 
 **Code:** :func:`anri.fwd.box.get_centroid_box`.
 
