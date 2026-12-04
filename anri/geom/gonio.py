@@ -6,11 +6,113 @@ from typing import Any
 
 import jax
 import jax.numpy as jnp
+import numpy as np
 from jax.typing import ArrayLike
 
-from anri.maths.rotation import rot_x, rot_y, rot_z
+from anri.maths.rotation import rmat_from_axis_angle, rot_x, rot_y
 
 from .beam import beam_offsets
+
+# Anri's default stack (frames.rst, frm-stack), from the floor up: dty (a translation along y), wedge (about y), chi
+# (about x), omega (about z), all pivots at the origin. Its coordinates are (dty - y0, wedge, chi, omega).
+DEFAULT_AXES = np.array([[0.0, 1.0, 0.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]])
+DEFAULT_PIVOTS = np.zeros((4, 3))
+DEFAULT_ROTATION = np.array([False, True, True, True])
+
+
+@jax.jit
+def stack_motion(axes: jax.Array, pivots: jax.Array, rotation: jax.Array, q: jax.Array) -> tuple[jax.Array, jax.Array]:
+    r"""Return the rigid motion of a goniometer stack at given stage coordinates (:eq:`frm-gonio`).
+
+    See :ref:`theory_frames` for the stack: stages from the floor up, each a rotation about an axis through a pivot or
+    a translation along a direction, all given in the lab frame with every stage at zero.
+
+    Parameters
+    ----------
+    axes
+        [n, 3] Unit axis of each rotation stage, unit direction of each translation stage
+    pivots
+        [n, 3] Pivot of each rotation stage (ignored for translations), same units as the translations
+    rotation
+        [n] True for a rotation stage, False for a translation
+    q
+        [n] Stage coordinates: degrees for rotations, length for translations. Vectorise over frames with
+        ``jax.vmap``.
+
+    Returns
+    -------
+    R: jax.Array
+        [3, 3] The stack's rotation, :math:`\matr{R}_1 \cdots \matr{R}_n`, which turns directions
+    t: jax.Array
+        [3] Its translation: a point moves to ``R @ v + t``
+
+    Notes
+    -----
+    Each stage is :math:`M_k(q_k)\vec{v} = \vec{p}_k + \matr{R}(\hat{a}_k, q_k)(\vec{v} - \vec{p}_k)` or
+    :math:`\vec{v} + q_k\hat{a}_k` (:eq:`frm-stage`), and the stack is :math:`M_1 \cdots M_n`. The number of stages
+    is static: the product is unrolled, and compiles once per stack length.
+    """
+    q = jnp.asarray(q)
+    dt = jnp.result_type(q, 1.0)
+    axes, pivots = jnp.asarray(axes, dt), jnp.asarray(pivots, dt)
+    eye = jnp.eye(3, dtype=dt)
+    turn = jnp.asarray(rotation, bool)
+    R_k = jnp.where(turn[:, None, None], rmat_from_axis_angle(axes, q), eye)
+    t_k = jnp.where(turn[:, None], pivots - jnp.einsum("kij,kj->ki", R_k, pivots), q[:, None] * axes)
+    R, t = eye, jnp.zeros(3, dt)
+    for k in range(axes.shape[0]):  # M_1 ... M_n: the stage below acts last
+        R, t = R @ R_k[k], R @ t_k[k] + t
+    return R, t
+
+
+@jax.jit
+def stack_to_lab(
+    v_sample: jax.Array, axes: jax.Array, pivots: jax.Array, rotation: jax.Array, q: jax.Array
+) -> jax.Array:
+    """Place a point of the sample frame in the lab: :eq:`frm-gonio`, ``R @ v_sample + t`` of :func:`stack_motion`.
+
+    Parameters
+    ----------
+    v_sample
+        [3] Point in sample coordinates
+    axes, pivots, rotation, q
+        The stack and its coordinates, as :func:`stack_motion`
+
+    Returns
+    -------
+    v_lab: jax.Array
+        [3] The point in lab coordinates
+    """
+    R, t = stack_motion(axes, pivots, rotation, q)
+    return R @ v_sample + t
+
+
+@jax.jit
+def stack_to_sample(
+    v_lab: jax.Array, axes: jax.Array, pivots: jax.Array, rotation: jax.Array, q: jax.Array
+) -> jax.Array:
+    """Invert :func:`stack_to_lab`: ``R.T @ (v_lab - t)`` of :func:`stack_motion`.
+
+    Parameters
+    ----------
+    v_lab
+        [3] Point in lab coordinates
+    axes, pivots, rotation, q
+        The stack and its coordinates, as :func:`stack_motion`
+
+    Returns
+    -------
+    v_sample: jax.Array
+        [3] The point in sample coordinates
+    """
+    R, t = stack_motion(axes, pivots, rotation, q)
+    return R.T @ (v_lab - t)
+
+
+def _default_q(v: jax.Array, omega: float, wedge: float, chi: float, dty: float, y0: float) -> jax.Array:
+    """Return the default stack's coordinates (dty - y0, wedge, chi, omega), in the dtype the inputs promote to."""
+    dt = jnp.result_type(v, omega, wedge, chi, dty, y0, 1.0)
+    return jnp.stack([jnp.asarray(x, dt) for x in (dty - y0, wedge, chi, omega)])
 
 
 @jax.jit
@@ -46,20 +148,12 @@ def sample_to_lab(v_sample: jax.Array, omega: float, wedge: float, chi: float, d
 
     $$\matr{M} \cdot \vec{v_{\text{sample}}} = \vec{v_{\text{lab}}}$$
 
-    Then we get:
+    Then we get (the default stack of :func:`stack_to_lab`):
 
     $$\vec{v_{\text{lab}}} = \left(0, \text{dty} - y_0, 0\right) + \matr{W} \cdot \matr{C} \cdot \matr{R} \cdot \vec{v_{\text{sample}}}$$
     """
-    v_dty = jnp.array([0.0, dty - y0, 0.0], dtype=jnp.result_type(v_sample, 1.0))
-
-    C = rot_x(chi)
-    W = rot_y(wedge)
-    R = rot_z(omega)
-
-    # Parenthesised right to left so every step is a matrix-vector product.
-    v_lab = v_dty + W @ (C @ (R @ v_sample))
-
-    return v_lab
+    q = _default_q(v_sample, omega, wedge, chi, dty, y0)
+    return stack_to_lab(v_sample, DEFAULT_AXES, DEFAULT_PIVOTS, DEFAULT_ROTATION, q)
 
 
 @jax.jit
@@ -95,20 +189,12 @@ def lab_to_sample(v_lab: jax.Array, omega: float, wedge: float, chi: float, dty:
 
     $$\matr{M} \cdot \vec{v_{\text{sample}}} = \vec{v_{\text{lab}}}$$
 
-    Then we get:
+    Then we get (the default stack of :func:`stack_to_sample`):
 
     $$\vec{v_{\text{sample}}} = \matr{R^T} \cdot \matr{C^T} \cdot \matr{W^T} \cdot \left(\vec{v_{\text{lab}}} - \left(0, \text{dty} - y_0, 0\right)\right)$$
     """
-    v_dty = jnp.array([0.0, dty - y0, 0.0], dtype=jnp.result_type(v_lab, 1.0))
-
-    C = rot_x(chi)
-    W = rot_y(wedge)
-    R = rot_z(omega)
-
-    # Parenthesised right to left so every step is a matrix-vector product.
-    v_sample = R.T @ (C.T @ (W.T @ (v_lab - v_dty)))
-
-    return v_sample
+    q = _default_q(v_lab, omega, wedge, chi, dty, y0)
+    return stack_to_sample(v_lab, DEFAULT_AXES, DEFAULT_PIVOTS, DEFAULT_ROTATION, q)
 
 
 def wrap_omega(omega: Any, om0: Any) -> Any:  # noqa: ANN401 (NumPy or JAX)

@@ -178,7 +178,11 @@ and a direction (a reflection :math:`\vec{g}_s`, a wave-vector) is turned by the
 \matr{I}` for a translation. The inverse is :math:`\vec{v}_s = M_n(-q_n) \cdots M_1(-q_1)\, \vec{v}_{\text{lab}}`. The
 sample frame is the lab frame in the zero configuration.
 
-**Definition:** the goniometer stack.
+**Definition:** the goniometer stack. **Proof:** ``tests/theory/test_frames.py::test_gonio_code`` (the code
+against it, for a stack with pivots and translations).
+
+**Code:** :func:`anri.geom.gonio.stack_motion`, :func:`anri.geom.gonio.stack_to_lab`,
+:func:`anri.geom.gonio.stack_to_sample`.
 
 **Why a product.** Each stage is defined in the zero configuration, but turns about its axis where the stages below
 have carried it. A rigid motion :math:`G` (:math:`\vec{v} \mapsto \matr{R}_G \vec{v} + \vec{t}`) carries a stage to the
@@ -227,7 +231,8 @@ with :math:`\matr{W}`, :math:`\matr{C}`, :math:`\matr{R}` right-handed rotations
 **Proof:** ``tests/theory/test_frames.py::test_stack_reduces`` (:eq:`frm-gonio` with these four stages),
 ``tests/theory/test_frames.py::test_stack_inverse``, ``tests/theory/test_frames.py::test_stack_code``.
 
-**Code:** :func:`anri.geom.gonio.sample_to_lab`, :func:`anri.geom.gonio.lab_to_sample`.
+**Code:** :func:`anri.geom.gonio.sample_to_lab`, :func:`anri.geom.gonio.lab_to_sample` (:eq:`frm-gonio`'s code,
+with the four stages in ``anri.geom.gonio.DEFAULT_AXES``, ``DEFAULT_PIVOTS`` and ``DEFAULT_ROTATION``).
 
 .. figure:: figures/frames_gonio.svg
     :width: 100%

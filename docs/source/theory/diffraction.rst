@@ -52,11 +52,30 @@ The scattering angle follows from the length alone, Bragg's law in reciprocal fo
 Solving for omega
 -----------------
 
-The sample turns about its omega axis, so :math:`\vec{g}` sweeps a cone and meets the Ewald condition at up to two omegas
-per turn. Work in the frame that turns with omega, in which the rotation axis is :math:`\hat{z}` and the beam is
-:math:`\tilde{\vec{k}} = (\matr{W}\matr{C})^T \vec{k}_{\text{in}}` (:eq:`frm-stack`). Split :math:`\vec{g}_s` (:eq:`frm-g`) into
-parts along and across the axis, :math:`\vec{g}_\parallel = (\vec{g}_s \cdot \hat{z})\hat{z}` and
-:math:`\vec{g}_\perp = \vec{g}_s - \vec{g}_\parallel`. Rotating by :math:`\omega` turns only :math:`\vec{g}_\perp`, so
+A scan turns one rotation stage while the others hold still: ω in a rotation scan, a tilt in a rocking scan. As it
+turns, :math:`\vec{g}` sweeps a cone and meets the Ewald condition at up to two angles per turn. Split the stack
+(:eq:`frm-gonio`) at the scanned stage, of axis :math:`\hat{a}` in the zero configuration: the stages below turn
+directions by :math:`\matr{R}_L`, those above by :math:`\matr{R}_A`, so
+:math:`\vec{g}_{\text{lab}} = \matr{R}_L \matr{R}(\hat{a}, q) \matr{R}_A \vec{g}_s`. Take any rotation :math:`\matr{P}`
+with :math:`\matr{P}\hat{z} = \hat{a}`; by :eq:`frm-carry`, :math:`\matr{R}(\hat{a}, q) = \matr{P}\matr{R}_z(q)\matr{P}^T`.
+So work in the frame of the scanned stage, in which its axis is :math:`\hat{z}` and
+
+.. math::
+    :label: dif-scan-frame
+
+    \tilde{\vec{k}} = \matr{P}^T \matr{R}_L^T\, \vec{k}_{\text{in}}, \qquad
+    \vec{g} = \matr{P}^T \matr{R}_A\, \vec{g}_s, \qquad
+    \vec{k}_{\text{in}} \cdot \vec{g}_{\text{lab}} = \tilde{\vec{k}} \cdot \matr{R}_z(q)\, \vec{g}.
+
+**Proof:** ``tests/theory/test_diffraction.py::test_scan_frame`` (for any :math:`\matr{R}_L`, :math:`\matr{R}_A` and
+:math:`\matr{P}`).
+
+The angle :math:`q` that solves the Ewald condition is the same whichever :math:`\matr{P}` is taken. For ω in Anri's
+default stack (:eq:`frm-stack`), :math:`\hat{a} = \hat{z}`, :math:`\matr{P} = \matr{R}_A = \matr{I}` and
+:math:`\matr{R}_L = \matr{W}\matr{C}`: the beam is :math:`\tilde{\vec{k}} = (\matr{W}\matr{C})^T \vec{k}_{\text{in}}`
+and :math:`\vec{g} = \vec{g}_s` (:eq:`frm-g`), and the rest of this page writes ω for :math:`q`. Split :math:`\vec{g}`
+into parts along and across the axis, :math:`\vec{g}_\parallel = (\vec{g} \cdot \hat{z})\hat{z}` and
+:math:`\vec{g}_\perp = \vec{g} - \vec{g}_\parallel`. Rotating by :math:`\omega` turns only :math:`\vec{g}_\perp`, so
 :eq:`dif-ewald` becomes
 
 .. math::
@@ -66,7 +85,7 @@ parts along and across the axis, :math:`\vec{g}_\parallel = (\vec{g}_s \cdot \ha
     \qquad
     \alpha = \tilde{\vec{k}} \cdot \vec{g}_\perp,\quad
     \beta = \tilde{\vec{k}} \cdot (\hat{z} \times \vec{g}_\perp),\quad
-    \delta = -\frac{|\vec{g}_s|^2}{2} - \tilde{\vec{k}} \cdot \vec{g}_\parallel.
+    \delta = -\frac{|\vec{g}|^2}{2} - \tilde{\vec{k}} \cdot \vec{g}_\parallel.
 
 **Proof:** ``tests/theory/test_diffraction.py::test_omega_harmonic``.
 
@@ -105,6 +124,39 @@ price is at that edge: where :math:`|\delta/R| > 1 - 10^{-6}` the omega returned
 branches share everything but the last line: a vmap over :math:`\pm 1` gives both.
 
 **Code:** :func:`anri.fwd.peak.hkl_to_k_omega`.
+
+**Where the solution fails.** The amplitude of :eq:`dif-omega-harmonic` is
+
+.. math::
+    :label: dif-omega-amplitude
+
+    R = \sqrt{\alpha^2 + \beta^2} = |\vec{g}_\perp|\, |\tilde{\vec{k}}_\perp|,
+
+with :math:`\tilde{\vec{k}}_\perp` the beam's part across the axis.
+
+**Proof:** ``tests/theory/test_diffraction.py::test_omega_amplitude``.
+
+An error :math:`\Delta\delta` moves the solution by :math:`\Delta\omega = \Delta\delta / (R\cos(\omega + \phi))`. So
+the angle is ill-determined, and the arcsine of :eq:`dif-omega` singular, when :math:`R \to 0`: the reflection lies
+along the scanned axis (or the beam does). Such a reflection is then in the Bragg condition at every angle of the
+scan, or at none, and its angle cannot be solved for. A scan that turns two stages (a 2D scan) must solve each
+reflection for the stage whose axis it is not along.
+
+**Topotomography** holds one reflection along the ω axis on purpose. The sample tilts above ω (FABLE's
+:math:`\matr{S}`, :eq:`frm-gauge`) turn :math:`\vec{g}_s` onto :math:`\hat{z}`, and a wedge :math:`w` below ω tilts
+the axis until the reflection diffracts. For a beam along :math:`\hat{x}_l`, no chi and
+:math:`\vec{g}_s = |\vec{g}|\hat{z}`, :math:`\alpha = \beta = 0` and
+
+.. math::
+    :label: dif-topotomo
+
+    \delta = 0 \iff \sin w = -\frac{\lambda |\vec{g}|}{2} = -\sin\theta,
+
+so with :math:`w = -\theta` the reflection diffracts at every ω (:eq:`dif-bragg`), and each ω is one projection of the
+grain in that reflection. Its angle is solved for the wedge (rocked at each ω, about an axis across
+:math:`\vec{g}`), never for ω.
+
+**Proof:** ``tests/theory/test_diffraction.py::test_topotomo``.
 
 The diffracted ray, 2θ and η
 ----------------------------

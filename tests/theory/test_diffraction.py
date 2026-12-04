@@ -120,6 +120,55 @@ def test_omega_harmonic():
     assert is_zero(ewald - (alpha * sp.cos(om) + beta * sp.sin(om) - delta))
 
 
+def _rz(c: sp.Expr, s: sp.Expr) -> sp.Matrix:
+    return sp.Matrix([[c, -s, 0], [s, c, 0], [0, 0, 1]])
+
+
+def test_scan_frame():
+    """dif-scan-frame: for any rotation P, the rotation about a = P z is P R_z P^T (frm-carry, here with cos and sin
+    free, so for every angle), and then k . R_L R(a, q) R_A g_s = (P^T R_L^T k) . R_z(q) (P^T R_A g_s) for any
+    matrices R_L, R_A, P."""
+    c, s = sp.symbols("c s", real=True)
+    P = cayley(vec("p"))
+    a = P * Z
+    K = skew(a)
+    assert is_zero(sp.eye(3) + s * K + (1 - c) * K * K - P * _rz(c, s) * P.T)
+    RL, RA, Q = (sp.Matrix(3, 3, sp.symbols(f"{n}:9", real=True)) for n in ("l", "m", "q"))
+    k, g = vec("k"), vec("g")
+    lhs = k.T * RL * (Q * _rz(c, s) * Q.T) * RA * g
+    rhs = (Q.T * RL.T * k).T * _rz(c, s) * (Q.T * RA * g)
+    assert sp.expand(lhs[0] - rhs[0]) == 0
+
+
+def test_omega_amplitude():
+    """dif-omega-amplitude: alpha^2 + beta^2 = |g_perp|^2 |k_perp|^2, the parts across the axis z."""
+    g, k = vec("g"), vec("k")
+    g_perp = g - g.dot(Z) * Z
+    k_perp = k - k.dot(Z) * Z
+    alpha, beta = k.dot(g_perp), k.dot(Z.cross(g_perp))
+    assert is_zero(alpha**2 + beta**2 - g_perp.dot(g_perp) * k_perp.dot(k_perp))
+
+
+def test_topotomo():
+    """dif-topotomo: for g_s = |g| z under a wedge w (beam along x, no chi), alpha = beta = 0 and delta = 0 exactly
+    when sin w = -lambda |g| / 2, which is -sin(theta) by Bragg's law (lambda |g| = 2 sin theta); then the Ewald
+    condition holds at every omega."""
+    w, om = sp.symbols("w omega", real=True)
+    lam, G, th = sp.symbols("lambda G theta", positive=True)
+    k = X / lam
+    g = G * Z
+    kt = ry(w).T * k  # dif-scan-frame with R_L = W, P = R_A = I
+    g_par = g.dot(Z) * Z
+    g_perp = g - g_par
+    assert is_zero(kt.dot(g_perp)) and is_zero(kt.dot(Z.cross(g_perp)))
+    delta = -g.dot(g) / 2 - kt.dot(g_par)
+    assert is_zero(delta - (-G / 2) * (G + 2 * sp.sin(w) / lam))  # zero iff sin w = -lambda G / 2
+    bragg = {G: 2 * sp.sin(th) / lam}
+    assert is_zero(delta.subs(w, -th).subs(bragg))
+    g_lab = ry(-th) * rz(om) * g
+    assert is_zero((k.dot(g_lab) + g_lab.dot(g_lab) / 2).subs(bragg))
+
+
 def omega_solutions() -> tuple:
     al, be, de = sp.symbols("alpha beta delta", real=True)
     R, phi = sp.sqrt(al**2 + be**2), sp.atan2(al, be)

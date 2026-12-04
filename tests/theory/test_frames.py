@@ -238,6 +238,47 @@ def test_stage():
     assert is_identity(compose(trans_stage(vec("b"), q), trans_stage(vec("b"), -q)))
 
 
+def test_gonio_code():
+    """frm-gonio: stack_motion, stack_to_lab and stack_to_sample against compose, for a stack of five stages (three
+    rotations with pivots off the origin, two translations), exact axes, at a few coordinates."""
+    r = rng(5)
+    kinds = (True, False, True, True, False)
+    axes = []
+    for _ in kinds:  # exact unit vectors: rationals over the square root of their sum of squares
+        a = sp.Matrix([sp.Rational(int(x), 7) for x in r.integers(-7, 8, 3)])
+        a = a if a.norm() != 0 else sp.Matrix([0, 0, 1])
+        axes.append(a / a.norm())
+    pivots = [sp.Matrix([sp.Rational(int(x), 3) for x in r.integers(-300, 300, 3)]) for _ in kinds]
+    A = np.array([[float(x) for x in a] for a in axes])
+    P = np.array([[float(x) for x in p] for p in pivots])
+    for _ in range(3):
+        qv = r.uniform(-180, 180, len(kinds))
+        qv[~np.array(kinds)] = r.normal(size=(~np.array(kinds)).sum()) * 100
+        qs = [sp.Float(float(x), 30) for x in qv]
+        stages = [
+            rot_stage(a, p, sp.cos(sp.rad(q)), sp.sin(sp.rad(q))) if turn else trans_stage(a, q)
+            for a, p, q, turn in zip(axes, pivots, qs, kinds)
+        ]
+        R, t = compose(*stages)
+        v = r.normal(size=3) * 100
+        lab = evaluate(R * sp.Matrix(v) + t, {}).reshape(-1)
+        # each stage adds a Rodrigues matrix (a few ulps of its unit entries) and a 3 x 3 product (3 ulps), so k stages
+        # err by at most 16 k ulps of the largest term: |v| plus 2 |p| per rotation and |q| per translation
+        scale = np.abs(v).max() + 2 * np.abs(P[list(kinds)]).max() * 3 + np.abs(qv[~np.array(kinds)]).sum()
+        t_ = tol(scale, 16 * len(kinds))
+        agree(
+            evaluate(R, {}),
+            lambda *x: gonio.stack_motion(*x)[0],
+            A,
+            P,
+            np.array(kinds),
+            qv,
+            **tol(1.0, 16 * len(kinds)),
+        )
+        agree(lab, gonio.stack_to_lab, v, A, P, np.array(kinds), qv, **t_)
+        agree(v, gonio.stack_to_sample, lab, A, P, np.array(kinds), qv, **t_)
+
+
 def test_stage_carried():
     """frm-carry: a rigid motion G carries a stage to the same stage about the carried axis, through the carried
     pivot: G M(a, p, q) G^-1 = M(R_G a, G p, q), and G T(a, q) G^-1 = T(R_G a, q), for any axis a."""
@@ -474,4 +515,3 @@ def test_quaternion_code():
     # mat_to_quat: Shepperd's best-conditioned root (its component >= 1/2) and quotients by it: a few ulps; w >= 0
     want = np.array([q * (1 if q[0] >= 0 else -1) for q in qv])
     agree(want, rotation.mat_to_quat, R, **tol(4.0))
-
