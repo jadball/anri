@@ -19,7 +19,7 @@ import numpy as np
 from jax.typing import ArrayLike
 
 from anri.diffract.factors import lorentz, polarisation
-from anri.geom.gonio import sample_to_lab
+from anri.geom.gonio import default_frame, sample_to_lab
 
 from .data import omega_bin, pixel_angles
 from .mask import voxel_rows
@@ -219,10 +219,11 @@ def project(rho: jax.Array, pos: jax.Array, om: jax.Array, ddty: jax.Array, geo:
         [n_p, n_o, n_k]
     """
     k_in, wedge, chi, y0, dty0, ystep = geo
+    frame = default_frame(wedge, chi, y0)
 
     def step(_: None, od: tuple) -> tuple:
         o, d = od
-        k0, t = voxel_rows(pos, k_in, o, d, wedge, chi, y0, dty0, ystep, n_k)
+        k0, t = voxel_rows(pos, k_in, o, d, frame, dty0, ystep, n_k)
         acc = jnp.zeros((rho.shape[0], n_k + 1), rho.dtype)
         for dk, wk in ((0, 1.0 - t), (1, t)):
             k = k0 + dk
@@ -237,10 +238,11 @@ def project(rho: jax.Array, pos: jax.Array, om: jax.Array, ddty: jax.Array, geo:
 def backproject(r: jax.Array, pos: jax.Array, om: jax.Array, ddty: jax.Array, geo: tuple, n_k: int) -> jax.Array:
     """Back-project onto voxels, the adjoint of :func:`project`: [n_p, n_o, n_k] -> [n_p, Nv]."""
     k_in, wedge, chi, y0, dty0, ystep = geo
+    frame = default_frame(wedge, chi, y0)
 
     def step(acc: jax.Array, rod: tuple) -> tuple:
         ro, o, d = rod
-        k0, t = voxel_rows(pos, k_in, o, d, wedge, chi, y0, dty0, ystep, n_k)
+        k0, t = voxel_rows(pos, k_in, o, d, frame, dty0, ystep, n_k)
 
         def at(k: jax.Array) -> jax.Array:
             return jnp.where((k >= 0) & (k < n_k), ro[:, jnp.clip(k, 0, n_k - 1)], 0.0)

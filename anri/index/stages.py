@@ -774,12 +774,14 @@ PHASE_MIN_COVERAGE = 0.05  # rings recorded over less than this share (mean_cove
 
 
 def stage_phases(
-    analysisroot: str, sample: str, dataset: str, out: str | None = None, *, phases: list[str],
-    cifs: dict | None = None, parfile: str | None = None, monitor: str | None = None, dty_source: str = "dataset",
+    analysisroot: str, sample: str, dataset: str, out: str | None = None, *, phases: list[str] | None = None,
+    cifs: list[str] | dict | None = None, parfile: str | None = None, monitor: str | None = None,
+    dty_source: str = "dataset",
     detector_mask: str | None = None, tth_tol: float | None = None, tth_max: float | None = None,
     ring_merge: float = 1e-4, pol_factor: float = 1.0, intensity: str = INTENSITY[0], omega_bin: float | None = None,
     y0: float | None = None, grid_pad: float = 0.0, mask: str | None = None, max_iter: int | None = MAX_ITER,
-    rtol: float = RTOL, check: bool = False, command: str | None = None, log: Callable = print,
+    rtol: float = RTOL, check: bool = False, command: str | None = None, origin: dict | None = None,
+    log: Callable = print,
 ) -> str:  # fmt: skip
     """Map each phase's volume in every voxel without orientations, from its rings (theory page, phases).
 
@@ -798,10 +800,11 @@ def stage_phases(
     out
         Output file (default ``<sample>_<dataset>_phases.h5`` in the working directory)
     phases
-        Phase names in pars.json, the main phase first (its rings set the windows' widths)
+        Phase names in pars.json, the main phase first (its rings set the windows' widths); required. On the command
+        line comma-separated (``--phases Ni,TiN``)
     cifs
-        ``{phase: CIF}`` for each phase's ``|F|^2``; a phase without one takes ``|F|^2 = 1`` per reflection, which
-        makes its volume meaningless beside the others' (logged)
+        Each phase's CIF, for its ``|F|^2``, as PHASE=CIF strings (``--cifs Ni=Ni.cif,TiN=TiN.cif``) or a dict; a phase
+        without one takes ``|F|^2 = 1`` per reflection, which makes its volume meaningless beside the others' (logged)
     parfile, monitor, dty_source, detector_mask, ring_merge, pol_factor, intensity
         As :func:`stage_histogram`
     tth_tol
@@ -849,13 +852,21 @@ def stage_phases(
     from .occupancy import convergence_message
 
     log, lines = recorder(log)
+    phases = [phases] if isinstance(phases, str) else phases  # one phase, from the command line
     # HDF5 attributes hold lists, not dicts: the CIFs as PHASE=CIF strings, as the command line takes them
-    options = {"analysisroot": analysisroot, "sample": sample, "dataset": dataset, "phases": phases,
-               "cifs": [f"{k}={v}" for k, v in cifs.items()] if cifs else None,
-               "parfile": parfile, "monitor": monitor, "dty_source": dty_source, "detector_mask": detector_mask,
-               "tth_tol": tth_tol, "tth_max": tth_max, "ring_merge": ring_merge, "pol_factor": pol_factor,
-               "intensity": intensity, "omega_bin": omega_bin, "y0": y0, "grid_pad": grid_pad, "mask": mask,
-               "max_iter": max_iter, "rtol": rtol}  # fmt: skip
+    if isinstance(cifs, str):
+        cifs = [cifs]
+    if isinstance(cifs, dict):
+        cifs = [f"{k}={v}" for k, v in cifs.items()]
+    options, sources, parameter_file = record(stage_phases, locals(), origin, skip=())
+    cif_of = {}
+    for item in cifs or []:
+        name, sep, path = item.partition("=")
+        if not sep:
+            msg = f"cifs: {item!r} is not PHASE=CIF"
+            raise ValueError(msg)
+        cif_of[name] = path
+    cifs = cif_of
     if not phases:
         msg = "phases: give the phase names in pars.json, the main phase first"
         raise ValueError(msg)
@@ -968,7 +979,7 @@ def stage_phases(
                 "converged": bool(info["converged"]), "detector_mask": mask_file}  # fmt: skip
     check_out(out, [d["dsfile"], d["sparsefile"], d["parfile"], mask_file, mask, *cifs.values()])
     with h5py.File(out, "w") as h:
-        write_provenance(h, "phases", None, options, resolved, command)
+        write_provenance(h, "phases", None, options, resolved, command, sources, parameter_file)
         write_attrs(h.create_group("geometry"), d["geo"])
         h["window_lo"], h["window_hi"], h["M"] = lo, hi, M
         for t in table:

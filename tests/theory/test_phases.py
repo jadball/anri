@@ -222,7 +222,7 @@ def test_project_code():
     """project: sum_v a_ok(v) rho_v, with row floor(f) taking 1 - (f - floor f) and the next row the rest, f the
     voxel's fractional row from find_dty_for_beam_xy; and backproject is its adjoint. Sums of at most 2 Nv terms of
     two operations each: 4 Nv + 8 ulps of the largest sum."""
-    from anri.geom.gonio import find_dty_for_beam_xy
+    from anri.geom.gonio import default_frame, find_dty_for_beam_xy
     from anri.index.phases import backproject, project
 
     g = rng(73)
@@ -237,7 +237,10 @@ def test_project_code():
     with float64():
         for o in range(n_o):
             f = (
-                np.asarray(find_dty_for_beam_xy(jnp.asarray(pos), jnp.asarray(k_in), om[o], 0.0, 0.0, 0.1)) + 2.5
+                np.asarray(
+                    find_dty_for_beam_xy(jnp.asarray(pos), jnp.asarray(k_in), om[o], default_frame(0.0, 0.0, 0.1))
+                )
+                + 2.5
             ) / 1.0
             for v in range(nv):
                 k0 = int(np.floor(f[v]))

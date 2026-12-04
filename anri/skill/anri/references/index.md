@@ -138,7 +138,7 @@ part of the turn (reflections at the other directions never recorded for it).
 
 ## phases: a map of each phase without orientations (a check, not a stage of the indexer)
 
-`python -m anri.index phases <analysisroot> <sample> <dataset> --phases Ni Ni3Nb --cif Ni=Ni.cif --cif Ni3Nb=Ni3Nb.cif`
+`python -m anri.index phases <analysisroot> <sample> <dataset> --phases Ni,Ni3Nb --cifs Ni=Ni.cif,Ni3Nb=Ni3Nb.cif`
 maps each phase's volume per voxel from its rings summed over eta and the turn, with no orientation (theory page:
 phases). Use it when the fit leaves light unexplained, to tell grains the indexer missed from another phase.
 
