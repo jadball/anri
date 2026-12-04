@@ -43,8 +43,8 @@ def positions(masterfile: str, scan: str, inst: dict) -> dict:
     with h5py.File(masterfile, "r") as h:
         group = h[scan]["instrument/positioners_start"]
         for s in inst["stages"]:
-            m = s["motor"]
-            if m is None or s["name"] in (inst["omega"], inst["dty"]):
+            m = s["name"]
+            if not s["motor"] or m in (inst["omega"], inst["dty"]):
                 continue
             if m not in group:
                 if s["optional"]:

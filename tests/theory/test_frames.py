@@ -1,9 +1,6 @@
 """Proofs of docs/source/theory/frames.rst: rotations, lattice metrics and B, the UBI, the goniometer stack, the beam
 frame, eta and the detector."""
 
-import json
-import os
-
 import numpy as np
 import sympy as sp
 
@@ -380,13 +377,6 @@ def test_stack_reduces():
     assert is_zero(dty * e[:, 1] + ry(w) * rx(ch) * rz(om) * v - y0 * e[:, 1] - stack(v, om, w, ch, dty, y0))
 
 
-def _instrument_file(name: str) -> dict:
-    """An ID11 instrument file, as written (not through anri's reader)."""
-    path = os.path.join(os.path.dirname(gonio.__file__), "instruments", instrument.INSTRUMENTS[name])
-    with open(path) as f:
-        return json.load(f)
-
-
 def _instrument_motion(inst: dict, coords: dict) -> tuple:
     """frm-gonio for an instrument file's stages, exactly: each at coords[name] (radians; 0 if absent)."""
     stages = []
@@ -407,7 +397,7 @@ def test_instruments():
     v = vec("v")
     om, w, ch, dty, y0 = sp.symbols("omega w chi dty y0", real=True)
     for name in instrument.INSTRUMENTS:
-        inst = _instrument_file(name)
+        inst = instrument.load(name)
         R, t = _instrument_motion(inst, {inst["omega"]: om, inst["wedge"]: w, inst["chi"]: ch, inst["dty"]: dty - y0})
         assert is_zero(R * v + t - stack(v, om, w, ch, dty, y0)), name
 
@@ -421,7 +411,7 @@ def test_instruments_code():
     r = rng(12)
     for name in instrument.INSTRUMENTS:
         inst = instrument.load(name)
-        zeros = {s["motor"]: 0.0 for s in inst["stages"] if s["motor"] is not None}
+        zeros = {s["name"]: 0.0 for s in inst["stages"] if s["motor"]}
         for positions in (None, zeros):
             vals = dict(zip(v, r.normal(size=3) * 100))
             vals.update({om: r.uniform(-180, 180), w: r.uniform(-2, 2), ch: r.uniform(-2, 2), dty: r.normal() * 10,

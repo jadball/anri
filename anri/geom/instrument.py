@@ -1,27 +1,26 @@
-"""Instruments: a goniometer stack with its motors, read from a JSON file (:ref:`theory_frames`, :eq:`frm-gonio`).
+"""Instruments: a goniometer stack with its motors, read from a TOML file (:ref:`theory_frames`, :eq:`frm-gonio`).
 
-An instrument file lists the stages from the floor up, each a dict with
+An instrument file (e.g. ``anri/geom/instruments/id11_tdxrd.toml``) has the keys
 
-- ``name``, and ``kind``: ``"rotation"`` or ``"translation"``;
-- ``axis``: its unit axis (or direction) in the lab frame with every stage at zero. A left-handed motor has a negated
-  axis;
-- ``pivot``: a rotation's pivot in micrometres (default the origin);
-- ``motor``: the motor's name in the data files (default ``name``), or null for a stage with no motor, whose reading
-  is zero (a tilt fixed by calibration, such as NSCOPE's wedge and chi);
-- ``unit``: the motor's unit (``deg``, ``um``, ``mm``, ...); readings are converted to degrees and micrometres;
-- ``optional``: true if a data file may lack the motor (its reading is then zero).
+- ``name``, ``description``: free text;
+- ``omega``, ``dty``, ``wedge``, ``chi``: the stages that play anri's roles (left out for none): omega is scanned, dty
+  stepped between rows, and the wedge and chi stages' offsets hold the rotation axis's tilt;
+- ``[[stage]]``, once per stage from the floor up, with ``name`` (its motor's name in the data files), ``kind``
+  (``"rotation"`` or ``"translation"``), ``axis`` (a unit vector; a left-handed motor has a negated axis) and
+  optionally ``pivot`` (a rotation's, in micrometres; default the origin), ``unit`` (the motor's: ``"deg"``,
+  ``"um"``, ``"mm"`` ...; default degrees or micrometres), ``motor = false`` (a stage with no motor, which reads
+  zero: a tilt fixed by calibration, such as NSCOPE's wedge and chi) and ``optional = true`` (a data file may lack
+  the motor; it then reads zero). Axes and pivots are in the lab frame with every stage at zero.
 
-and names the stages that play anri's roles: ``omega`` (the rotation scanned), ``dty`` (the translation stepped
-between rows), and ``wedge`` and ``chi`` (the stages whose zero offsets hold the rotation axis's tilt).
-
-A stage's coordinate is its reading, converted, plus a calibration offset (degrees or micrometres): the dty stage's
-offset is :math:`-y_0`, and the wedge and chi stages' offsets are anri's wedge and chi.
+In Python an instrument is a dict of those keys, "stages" a list of dicts. A stage's coordinate is its reading,
+converted to degrees or micrometres, plus a calibration offset: the dty stage's offset is :math:`-y_0`, and the wedge
+and chi stages' offsets are anri's wedge and chi.
 """
 
 from __future__ import annotations
 
-import json
 import os
+import sys
 
 import jax.numpy as jnp
 import numpy as np
@@ -29,8 +28,14 @@ from jax.typing import ArrayLike
 
 from .gonio import scan_frame
 
+if sys.version_info >= (3, 11):
+    import tomllib
+else:  # Python 3.9, 3.10: the tomli package, which tomllib came from
+    import tomli as tomllib  # ty: ignore[import-not-found]
+
 _DIR = os.path.join(os.path.dirname(__file__), "instruments")
-INSTRUMENTS = {"NSCOPE": "id11_nscope.json", "TDXRD": "id11_tdxrd.json"}
+INSTRUMENTS = {"NSCOPE": "id11_nscope.toml", "TDXRD": "id11_tdxrd.toml"}
+ROLES = ("omega", "dty", "wedge", "chi")
 
 # A unit's size in anri's internal units: degrees for angles, micrometres for lengths
 _ANGLE = {"deg": 1.0, "degree": 1.0, "degrees": 1.0, "rad": float(np.degrees(1.0)), "mrad": float(np.degrees(1e-3))}
@@ -38,6 +43,16 @@ _LENGTH = {"um": 1.0, "µm": 1.0, "micron": 1.0, "microns": 1.0, "nm": 1e-3, "mm
 
 # The motor that steps dty on each ID11 station: an old stage file holds only the motor's name (ImageD11's dtymotor)
 DTY_MOTORS = {"dty": "NSCOPE", "diffty": "TDXRD"}
+
+
+def parse(text: str) -> dict:
+    """Read an instrument from the text of its TOML file, checked (:func:`check`); see the module's docstring."""
+    d = tomllib.loads(text)
+    unknown = set(d) - {"name", "description", "stage", *ROLES}
+    if unknown:
+        msg = f"unknown keys in an instrument: {sorted(unknown)}"
+        raise ValueError(msg)
+    return check({**{k: v for k, v in d.items() if k != "stage"}, "stages": d.get("stage", [])})
 
 
 def load(name: str) -> dict:
@@ -51,12 +66,13 @@ def load(name: str) -> dict:
     Returns
     -------
     instrument: dict
-        The file's contents, each stage completed with its defaults (``pivot``, ``motor``, ``unit``, ``optional``)
+        Its keys, "stages" each completed with its defaults (:func:`check`), and "text": the file as written (for a
+        stage file's provenance)
     """
     path = os.path.join(_DIR, INSTRUMENTS[name]) if name in INSTRUMENTS else name
-    with open(path) as f:
-        inst = json.load(f)
-    return check(inst)
+    with open(path, encoding="utf-8") as f:
+        text = f.read()
+    return {**parse(text), "text": text}
 
 
 def check(inst: dict) -> dict:
@@ -70,30 +86,40 @@ def check(inst: dict) -> dict:
     Returns
     -------
     instrument: dict
-        A copy, each stage with "name", "kind", "axis", "pivot", "motor", "unit" and "optional"
+        A copy, each stage with "name", "kind", "axis", "pivot", "unit", "motor" (bool) and "optional" (bool)
     """
     stages = []
     for s in inst["stages"]:
-        rotation = {"rotation": True, "translation": False}[s["kind"]]
+        extra = set(s) - {"name", "kind", "axis", "pivot", "unit", "motor", "optional"}
+        if extra:
+            msg = f"stage {s.get('name')}: unknown keys {sorted(extra)}"
+            raise ValueError(msg)
+        if s["kind"] not in ("rotation", "translation"):
+            msg = f"stage {s['name']}: kind is rotation or translation, not {s['kind']!r}"
+            raise ValueError(msg)
+        rotation = s["kind"] == "rotation"
         a = np.asarray(s["axis"], float)
         if a.shape != (3,) or abs(np.linalg.norm(a) - 1.0) > 1e-12:
             msg = f"stage {s['name']}: the axis {s['axis']} is not a unit 3-vector"
             raise ValueError(msg)
-        motor = s.get("motor", s["name"])
+        motor = s.get("motor", True)
         unit = s.get("unit", "deg" if rotation else "um")
         if unit not in (_ANGLE if rotation else _LENGTH):
             msg = f"stage {s['name']}: unknown {'angle' if rotation else 'length'} unit {unit!r}"
             raise ValueError(msg)
-        stages.append({"name": s["name"], "kind": s["kind"], "axis": a.tolist(),
-                       "pivot": list(map(float, s.get("pivot", (0.0, 0.0, 0.0)))), "motor": motor, "unit": unit,
-                       "optional": bool(s.get("optional", False))})  # fmt: skip
+        pivot = [float(x) for x in s.get("pivot", (0.0, 0.0, 0.0))]
+        if len(pivot) != 3 or (not rotation and any(pivot)):
+            msg = f"stage {s['name']}: the pivot {pivot} is not 3 numbers, or is not 0 0 0 for a translation"
+            raise ValueError(msg)
+        stages.append({"name": s["name"], "kind": s["kind"], "axis": a.tolist(), "pivot": pivot, "unit": unit,
+                       "motor": bool(motor), "optional": bool(s.get("optional", False))})  # fmt: skip
     names = [s["name"] for s in stages]
     if len(set(names)) != len(names):
         msg = f"stage names repeat: {names}"
         raise ValueError(msg)
     out = {**inst, "stages": stages}
     kinds = dict(zip(names, (s["kind"] for s in stages)))
-    for role, kind in (("omega", "rotation"), ("dty", "translation"), ("wedge", "rotation"), ("chi", "rotation")):
+    for role, kind in zip(ROLES, ("rotation", "translation", "rotation", "rotation")):
         out.setdefault(role, None)
         if (out[role] is not None or role == "omega") and kinds.get(out[role]) != kind:
             msg = f"the {role} stage {out[role]!r} is not a {kind} of the stack"
@@ -146,14 +172,14 @@ def readings(inst: dict, positions: dict, skip: tuple = ()) -> np.ndarray:
     """
     q = np.zeros(len(inst["stages"]))
     for k, s in enumerate(inst["stages"]):
-        if s["motor"] is None or s["name"] in skip:
+        if not s["motor"] or s["name"] in skip:
             continue
-        if s["motor"] not in positions:
+        if s["name"] not in positions:
             if s["optional"]:
                 continue
-            msg = f"no reading of the motor {s['motor']} (stage {s['name']} of {inst.get('name', 'the instrument')})"
+            msg = f"no reading of the motor {s['name']} of {inst.get('name', 'the instrument')}"
             raise KeyError(msg)
-        q[k] = to_internal(positions[s["motor"]], s["unit"], s["kind"] == "rotation")
+        q[k] = to_internal(positions[s["name"]], s["unit"], s["kind"] == "rotation")
     return q
 
 

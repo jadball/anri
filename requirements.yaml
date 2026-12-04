@@ -8,6 +8,7 @@ dependencies:
   - pip: h5py
   - pip: fabio  # detector distortion maps (e2dx/e2dy EDF files) for anri.io.read_spatial
   - pip: psutil  # free host memory, for anri.fwd.guess_batch_size
+  - pip: tomli  # instrument files (anri.geom.instrument) on Python < 3.11, which has no tomllib
   - pip: jax
   - conda: jax  # [osx]
   # there are more builds for jax on Conda than on pip (better OS/python support)

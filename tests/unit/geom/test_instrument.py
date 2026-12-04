@@ -1,4 +1,3 @@
-import json
 import os
 import tempfile
 import unittest
@@ -25,17 +24,42 @@ class TestInstrument(unittest.TestCase):
             instrument.for_dty_motor("samty")
 
     def test_load_path(self):
-        inst = {"name": "one", "stages": [{"name": "y", "kind": "translation", "axis": [0, 1, 0]},
-                                          {"name": "om", "kind": "rotation", "axis": [0, 0, -1]}],
-                "omega": "om", "dty": "y"}  # fmt: skip
+        text = """
+            name = "one"  # a comment
+            omega = "om"
+            dty = "y"
+
+            [[stage]]
+            name = "y"
+            kind = "translation"
+            axis = [0, 1, 0]
+            unit = "mm"
+
+            [[stage]]
+            name = "om"
+            kind = "rotation"
+            axis = [0, 0, -1]
+            motor = false
+            optional = true
+        """
         with tempfile.TemporaryDirectory() as d:
-            path = os.path.join(d, "one.json")
+            path = os.path.join(d, "one.toml")
             with open(path, "w") as f:
-                json.dump(inst, f)
+                f.write(text)
             got = instrument.load(path)
+        self.assertEqual(got["text"], text)
+        self.assertEqual(got["name"], "one")
+        self.assertEqual(got["stages"][0]["unit"], "mm")
         self.assertEqual(got["stages"][1]["pivot"], [0.0, 0.0, 0.0])
-        self.assertEqual(got["stages"][0]["unit"], "um")
+        self.assertFalse(got["stages"][1]["motor"])
+        self.assertTrue(got["stages"][1]["optional"])
         self.assertIsNone(got["wedge"])
+        for bad in (
+            'colour = "blue"',
+            text + "\n[[stage]]\nname = 'x'\nkind = 'rotation'\naxis = [1, 0, 0]\nmotr = 1\n",
+        ):
+            with self.assertRaises(ValueError):  # unknown keys, at the top or in a stage
+                instrument.parse(bad)
 
     def test_check_refuses(self):
         base = {"name": "x", "omega": "om", "dty": "y"}
@@ -47,6 +71,8 @@ class TestInstrument(unittest.TestCase):
             [y, om, {**y}],  # a repeated name
             [om, y],  # dty above omega
             [y, {**om, "kind": "translation"}],  # omega a translation
+            [{**y, "pivot": [1, 0, 0]}, om],  # a translation with a pivot
+            [{**y, "kind": "screw"}, om],  # an unknown kind
         ):
             with self.assertRaises(ValueError):
                 instrument.check({**base, "stages": stages})
@@ -82,7 +108,7 @@ class TestInstrument(unittest.TestCase):
     def test_frame_moves(self):
         """Readings of stages a scan does not move enter the frame; the omega and dty readings do not."""
         inst = instrument.load("TDXRD")
-        pos = {s["motor"]: 0.0 for s in inst["stages"] if s["motor"] is not None}
+        pos = {s["name"]: 0.0 for s in inst["stages"] if s["motor"]}
         f0 = instrument.frame(inst, pos)
         f1 = instrument.frame(inst, {**pos, "diffrz": 40.0, "diffty": 1.0})
         for k in f0:

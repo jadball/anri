@@ -32,9 +32,10 @@ def instrument(path: str, beamline: str, endstation: str | None = None) -> dict:
     Returns
     -------
     instrument: dict
-        As :func:`anri.geom.instrument.load`: the rotations of ``rotation_sequence`` (degrees; DCT's names, the
-        motors from ``motor_aliases``), then ``samtx``, ``samty``, ``samtz`` (mm). Roles: omega is ``rotation``, the
-        wedge stage ``basetilt`` where there is one; no dty and no chi stage.
+        As :func:`anri.geom.instrument.load`: the rotations of ``rotation_sequence`` (degrees), then ``samtx``,
+        ``samty``, ``samtz`` (mm), each named after its motor in ``motor_aliases`` (DCT's name, and no motor, where it
+        has none). Roles: omega is DCT's ``rotation``, the wedge stage its ``basetilt`` where there is one; no dty and
+        no chi stage.
     """
     with open(path) as f:
         d = json.load(f)[beamline]
@@ -45,11 +46,13 @@ def instrument(path: str, beamline: str, endstation: str | None = None) -> dict:
         name = f"{beamline} {endstation}"
     aliases = d.get("motor_aliases", {})
     pivots = d.get("origin_offsets", {})
-    stages = [{"name": s, "kind": "rotation", "axis": d["motor_axis"][s],
-               "pivot": [1e3 * float(x) for x in pivots.get(s, (0.0, 0.0, 0.0))],
-               "motor": aliases.get(s), "unit": "deg"} for s in d["rotation_sequence"]]  # fmt: skip
+    stages = [{"name": aliases.get(s, s), "kind": "rotation", "axis": d["motor_axis"][s],
+               "pivot": [1e3 * float(x) for x in pivots.get(s, (0.0, 0.0, 0.0))], "unit": "deg",
+               "motor": s in aliases} for s in d["rotation_sequence"]]  # fmt: skip
     for s, axis in (("samtx", [1, 0, 0]), ("samty", [0, 1, 0]), ("samtz", [0, 0, 1])):
-        stages.append({"name": s, "kind": "translation", "axis": axis, "motor": aliases.get(s), "unit": "mm"})
+        stages.append({"name": aliases.get(s, s), "kind": "translation", "axis": axis, "unit": "mm",
+                       "motor": s in aliases})  # fmt: skip
     seq = d["rotation_sequence"]
-    return _instrument.check({"name": f"DCT {name}", "stages": stages, "omega": "rotation", "dty": None,
-                              "wedge": "basetilt" if "basetilt" in seq else None, "chi": None})  # fmt: skip
+    return _instrument.check({"name": f"DCT {name}", "stages": stages, "omega": aliases.get("rotation", "rotation"),
+                              "dty": None, "wedge": aliases.get("basetilt", "basetilt") if "basetilt" in seq else None,
+                              "chi": None})  # fmt: skip

@@ -41,7 +41,7 @@ exclude = [
 include-package-data = true
 
 [tool.setuptools.package-data]
-anri = ["py.typed", "skill/anri/*.md", "skill/anri/references/*.md", "geom/instruments/*.json"]
+anri = ["py.typed", "skill/anri/*.md", "skill/anri/references/*.md", "geom/instruments/*.toml"]
 
 [tool.setuptools.dynamic]
 version = {attr = "anri.version.VERSION"}

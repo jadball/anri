@@ -1,0 +1,73 @@
+# An anri instrument (anri.geom.instrument): the goniometer stack of ESRF ID11's 3DXRD station.
+#
+# Stages from the floor up, one [[stage]] each. A stage is named after its motor; motor = false for a stage with no
+# motor, which reads zero (a tilt fitted in calibration). Axes and pivots are in the lab frame (x along the beam, z up)
+# with every stage at zero; a left-handed motor has a negated axis. Pivots are in micrometres (default the origin).
+# unit is the motor's (default deg or um); readings are converted to degrees and micrometres. optional = true: a data
+# file may lack the motor (it then reads zero).
+#
+# omega, dty, wedge and chi name the stages that play anri's roles: omega is scanned, dty stepped between rows (its
+# offset is -y0), and the offsets of the wedge and chi stages are anri's wedge and chi.
+
+name = "ID11 TDXRD"
+description = "ESRF ID11, 3DXRD station. All motors right-handed; the pivots of samry and samrx are nominal."
+omega = "diffrz"
+dty = "diffty"
+wedge = "diffry"
+chi = "chi"
+
+[[stage]]
+name = "difftz"
+kind = "translation"
+axis = [0, 0, 1]
+unit = "mm"
+
+[[stage]]
+name = "diffty"
+kind = "translation"
+axis = [0, 1, 0]
+unit = "mm"
+
+[[stage]]
+name = "diffry"
+kind = "rotation"
+axis = [0, 1, 0]
+
+[[stage]]
+name = "chi"
+kind = "rotation"
+axis = [1, 0, 0]
+motor = false
+
+[[stage]]
+name = "diffrz"
+kind = "rotation"
+axis = [0, 0, 1]
+
+[[stage]]
+name = "samry"
+kind = "rotation"
+axis = [0, 1, 0]
+
+[[stage]]
+name = "samrx"
+kind = "rotation"
+axis = [1, 0, 0]
+
+[[stage]]
+name = "samtx"
+kind = "translation"
+axis = [1, 0, 0]
+unit = "mm"
+
+[[stage]]
+name = "samty"
+kind = "translation"
+axis = [0, 1, 0]
+unit = "mm"
+
+[[stage]]
+name = "samtz"
+kind = "translation"
+axis = [0, 0, 1]
+unit = "mm"
