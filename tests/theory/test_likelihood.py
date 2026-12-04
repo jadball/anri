@@ -571,3 +571,44 @@ def test_fall_against_remaining():
     w = (1 + rho) * (1 + rho**2)
     assert sp.solveset(sp.diff(w, rho) <= 0, rho, sp.Interval(0, 1)) == sp.S.EmptySet  # increasing: w(0)=1, w(1)=4
     assert w.subs(rho, 0) == 1 and w.subs(rho, 1) == 4
+
+
+def test_background_em():
+    """lik-background: with mu = A f + b, the counts split multinomially, E[n_bj | d_b] = d_b a_bj f_j / mu_b; the
+    complete-data likelihood sum n_bj log(a_bj g_j) - a_bj g_j is stationary (and concave) at g = the update; the update
+    is f + f grad(l) / A^T 1 (fixed points: KKT); and the signal's total after it is sum_b d_b (A f)_b / mu_b."""
+    bg = sp.Matrix(sp.symbols("b0:3", positive=True))
+    m = A * f + bg
+    share = [[A[b, j] * f[j] / m[b] for j in range(2)] + [bg[b] / m[b]] for b in range(3)]
+    assert all(is_zero(sp.together(sum(row)) - 1) for row in share)
+    back = A.T * sp.Matrix([d[b] / m[b] for b in range(3)])
+    norm = A.T * sp.ones(3, 1)
+    update = [f[j] * back[j] / norm[j] for j in range(2)]
+    for j in range(2):  # dQ/dg_j = sum_b E[n_bj] / g_j - sum_b a_bj: zero at the update; d2Q/dg_j2 < 0
+        En_j = sum(d[b] * share[b][j] for b in range(3))
+        assert is_zero(sp.together(En_j / update[j] - norm[j]))
+    ll = sum(d[b] * sp.log(m[b]) - m[b] for b in range(3))
+    for j in range(2):
+        assert is_zero(sp.together(update[j] - f[j] - f[j] * sp.diff(ll, f[j]) / norm[j]))
+    signal = A * f
+    total = sum(A[b, 0] * update[0] + A[b, 1] * update[1] for b in range(3))
+    assert is_zero(sp.together(total - sum(d[b] * signal[b] / m[b] for b in range(3))))
+
+
+def test_candidates_scale():
+    """lik-candidates-background: from f = c 1 the first update does not depend on c without background (exactly,
+    symbolically), and does with one (two candidates' scores change ratio with c, at rational values)."""
+    c = sp.Symbol("c", positive=True)
+
+    def first(a: sp.Matrix, dd: sp.Matrix, bg: sp.Matrix) -> list:
+        m = a * sp.Matrix([c, c]) + bg
+        back = a.T * sp.Matrix([dd[b] / m[b] for b in range(3)])
+        nrm = a.T * sp.ones(3, 1)
+        return [c * back[j] / nrm[j] for j in range(2)]
+
+    assert all(is_zero(sp.diff(sp.together(x), c)) for x in first(A, d, sp.zeros(3, 1)))
+    a = sp.Matrix(3, 2, [sp.Rational(k + 1, 4) for k in (0, 5, 2, 1, 4, 3)])
+    dd = sp.Matrix([5, 2, 7])
+    bg = sp.Matrix([1, 3, sp.Rational(1, 2)])
+    f1 = first(a, dd, bg)
+    assert sp.simplify(sp.diff(f1[0] / f1[1], c)).subs(c, 1) != 0
