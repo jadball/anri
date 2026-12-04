@@ -151,7 +151,7 @@ class TestRawStage(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             frames, flux, tth, lam, sat_px = _write_raw(tmp)
             out = ix.stages.stage_histogram(tmp, "fe", "raw", os.path.join(tmp, "h.h5"), rings=3, tth_tol=0.15,
-                                            source="raw", monitor="mon", saturation=65535, workers=2,
+                                            data="raw", monitor="mon", saturation=65535, workers=2,
                                             log=quiet)  # fmt: skip
             d = ix.stages.load_histogram(out)
             sc, n_r, n_k = d["scan"], d["n_rings"], d["scan"]["n_rows"]

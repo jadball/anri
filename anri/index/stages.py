@@ -416,7 +416,7 @@ def stage_histogram(
     tth_tol: float | None = None,
     monitor: str | None = None, dty_source: str = "dataset", frame_dty: bool = True, gridstep: int = 1,
     grid_pad: float = 0.0, saturation: float | None = None, detector_mask: str | None = None, pol_factor: float = 1.0,
-    intensity: str = INTENSITY[0], bins: tuple = (B_E, B_O), fit_factor: tuple = (R_E, R_O), source: str = "sparse",
+    intensity: str = INTENSITY[0], bins: tuple = (B_E, B_O), fit_factor: tuple = (R_E, R_O), data: str = "sparse",
     bg_knot: float = 2.0, workers: int = 8, check: bool = False, command: str | None = None,
     origin: dict | None = None, log: Callable = print,
 ) -> str:  # fmt: skip
@@ -471,7 +471,7 @@ def stage_histogram(
         The lit histogram's bins (deg): eta, omega. 360 deg must be a whole number of them
     fit_factor
         The fit's bins as multiples of the lit bins: eta, omega (default 2 x 4: 1 x 1 deg)
-    source
+    data
         "sparse" (the segmented pixels) or "raw": the raw frames of the DataSet's master file, exact Poisson counts
         with nothing cut, and their background measured from the frames, a known offset for the later stages
         ("H_bg"; :doc:`/theory/raw`, :func:`anri.index.raw.raw_histograms`). With a monitor, raw counts stay counts
@@ -512,12 +512,12 @@ def stage_histogram(
 
     log, lines = recorder(log)
     options, sources, parameter_file = record(stage_histogram, locals(), origin, skip=())
-    if source not in ("sparse", "raw"):
-        msg = f"source {source!r}: 'sparse' or 'raw'"
+    if data not in ("sparse", "raw"):
+        msg = f"data {data!r}: 'sparse' or 'raw'"
         raise ValueError(msg)
     d = open_dataset(analysisroot, sample, dataset, phase=phase, parfile=parfile, monitor=monitor,
                      dty_source=dty_source, gridstep=gridstep, saturation=saturation, pol_factor=pol_factor,
-                     intensity=intensity, bins=bins, fit_factor=fit_factor, source=source, log=log)  # fmt: skip
+                     intensity=intensity, bins=bins, fit_factor=fit_factor, source=data, log=log)  # fmt: skip
     sc, geom, stream, ds = d["scan"], d["geom"], d["stream"], d["ds"]
     structure = None
     if cif:
@@ -553,7 +553,7 @@ def stage_histogram(
     o_s = max(float(sc["omega_step"]), SINO_MIN_STEP)
     n_os = max(1, round(n_o * b_o / o_s))
     raw = None
-    if source == "raw":  # both passes over the raw frames (theory page raw)
+    if data == "raw":  # both passes over the raw frames (theory page raw)
         from .raw import raw_histograms
 
         if good is None:

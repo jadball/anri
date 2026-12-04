@@ -355,7 +355,7 @@ def raw_histograms(
 
     Returns the ring tolerances, the measured pixels (dead ones removed), the histograms (lit, fit, sinogram), their
     background, the flank estimate, the saturated bins, each (row, omega bin)'s exposure and the background fits'
-    record. See :func:`anri.index.stages.stage_histogram` (``source="raw"``).
+    record. See :func:`anri.index.stages.stage_histogram` (``data="raw"``).
     """
     import h5py
 
