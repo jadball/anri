@@ -38,7 +38,13 @@ from jax.typing import ArrayLike
 try:
     from jax import shard_map
 except ImportError:  # JAX < 0.6, e.g. 0.4.30, the last release for Python 3.9
-    from jax.experimental.shard_map import shard_map
+    from functools import partial
+
+    from jax.experimental.shard_map import shard_map as _shard_map
+
+    # Old JAX has no replication rule for while loops (the splat's fori_loop over a traced count). Every out_spec
+    # here is split over "d", none replicated, so the check has nothing to verify.
+    shard_map = partial(_shard_map, check_rep=False)
 
 import anri.utils
 from anri.diffract.factors import lorentz_polarisation
