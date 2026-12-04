@@ -186,6 +186,124 @@ def test_stack_code():
         agree(vs, gonio.lab_to_sample, lv, *args, **t)
 
 
+# The general stack (frm-stage, frm-gonio): a rigid motion is a pair (R, t), v -> R v + t.
+
+
+def rod(a: sp.Matrix, c: sp.Expr, s: sp.Expr) -> sp.Matrix:
+    """frm-stage's rotation about a by an angle of cosine c and sine s (Rodrigues; a rotation when a is a unit)."""
+    K = skew(a)
+    return sp.eye(3) + s * K + (1 - c) * K * K
+
+
+def rot_stage(a: sp.Matrix, p: sp.Matrix, c: sp.Expr, s: sp.Expr) -> tuple:
+    """frm-stage, rotation: v -> p + R (v - p)."""
+    R = rod(a, c, s)
+    return R, p - R * p
+
+
+def trans_stage(a: sp.Matrix, q: sp.Expr) -> tuple:
+    """frm-stage, translation: v -> v + q a."""
+    return sp.eye(3), q * a
+
+
+def compose(*motions: tuple) -> tuple:
+    """frm-gonio: the product M_1 M_2 ... M_n, bottom stage first (M_n acts first)."""
+    R, t = sp.eye(3), sp.zeros(3, 1)
+    for Rk, tk in motions:
+        R, t = R * Rk, R * tk + t
+    return R, t
+
+
+def is_identity(m: tuple) -> bool:
+    return is_zero(m[0] - sp.eye(3)) and is_zero(m[1])
+
+
+def unit(k: sp.Matrix) -> sp.Matrix:
+    """A general unit vector, rational in k: a rotation (cayley) of z."""
+    return cayley(k) * sp.Matrix([0, 0, 1])
+
+
+def test_stage():
+    """frm-stage: on the lab axes a rotation stage is rot_x, rot_y, rot_z (right-handed); about a unit axis it is a
+    proper rotation; a negated axis is the opposite angle; q and -q undo each other (the inverse)."""
+    q = sp.Symbol("q", real=True)
+    c, s = sp.cos(q), sp.sin(q)
+    for i, r in enumerate((rx, ry, rz)):
+        assert is_zero(rod(sp.eye(3)[:, i], c, s) - r(q))
+    a, p = unit(vec("k")), vec("p")
+    R = rod(a, c, s)
+    assert is_zero(R.T * R - sp.eye(3))
+    assert is_zero(rod(-a, c, s) - rod(a, c, -s))
+    assert is_identity(compose(rot_stage(a, p, c, s), rot_stage(a, p, c, -s)))
+    assert is_identity(compose(trans_stage(vec("b"), q), trans_stage(vec("b"), -q)))
+
+
+def test_stage_carried():
+    """frm-carry: a rigid motion G carries a stage to the same stage about the carried axis, through the carried
+    pivot: G M(a, p, q) G^-1 = M(R_G a, G p, q), and G T(a, q) G^-1 = T(R_G a, q), for any axis a."""
+    a, p, t = vec("a"), vec("p"), vec("t")
+    c, s, q = sp.symbols("c s q", real=True)
+    Rg = cayley(vec("k"))
+    G, G_inv = (Rg, t), (Rg.T, -Rg.T * t)  # cayley(k) is orthogonal, so its transpose is its inverse
+    for m, carried in (
+        (rot_stage(a, p, c, s), rot_stage(Rg * a, Rg * p + t, c, s)),
+        (trans_stage(a, q), trans_stage(Rg * a, q)),
+    ):
+        lhs = compose(G, m, G_inv)
+        assert is_zero(lhs[0] - carried[0]) and is_zero(lhs[1] - carried[1])
+
+
+def test_stack_reduces():
+    """frm-stack is frm-gonio with four stages from the floor up: dty (a translation along y, zero offset y0),
+    wedge (about y), chi (about x) and omega (about z), all pivots at the origin."""
+    v = vec("v")
+    om, w, ch, dty, y0 = sp.symbols("omega w chi dty y0", real=True)
+    o, e = sp.zeros(3, 1), sp.eye(3)
+    R, t = compose(
+        trans_stage(e[:, 1], dty - y0),
+        rot_stage(e[:, 1], o, sp.cos(w), sp.sin(w)),
+        rot_stage(e[:, 0], o, sp.cos(ch), sp.sin(ch)),
+        rot_stage(e[:, 2], o, sp.cos(om), sp.sin(om)),
+    )
+    assert is_zero(R * v + t - stack(v, om, w, ch, dty, y0))
+
+
+def test_pivot():
+    """frm-pivot: a rotation about a pivot p is the rotation about the origin, then the constant translation
+    (I - R) p, which is perpendicular to the axis."""
+    a, p = unit(vec("k")), vec("p")
+    q = sp.Symbol("q", real=True)
+    c, s = sp.cos(q), sp.sin(q)
+    R = rod(a, c, s)
+    lhs, rhs = rot_stage(a, p, c, s), compose(trans_stage((sp.eye(3) - R) * p, 1), rot_stage(a, sp.zeros(3, 1), c, s))
+    assert is_zero(lhs[0] - rhs[0]) and is_zero(lhs[1] - rhs[1])
+    assert is_zero(a.T * (sp.eye(3) - R) * p)
+
+
+def test_gauge_above_omega():
+    """frm-gauge: with constant stages A above omega, a grain (U, x) gives the same lab reflections and positions as
+    (R_A U, A x) on a stack without them; an omega zero offset o moves into A as a rotation by -o about z."""
+    om, w, ch, dty, y0, o = sp.symbols("omega w chi dty y0 o", real=True)
+    e, z0 = sp.eye(3), sp.zeros(3, 1)
+
+    def below(omega: sp.Expr) -> tuple:
+        return compose(
+            trans_stage(e[:, 1], dty - y0),
+            rot_stage(e[:, 1], z0, sp.cos(w), sp.sin(w)),
+            rot_stage(e[:, 0], z0, sp.cos(ch), sp.sin(ch)),
+            rot_stage(e[:, 2], z0, sp.cos(omega), sp.sin(omega)),
+        )
+
+    A = (cayley(vec("k")), vec("t"))  # any constant rigid motion: the stages above omega, at fixed motors
+    U, b, x = cayley(vec("u")), vec("b"), vec("x")  # b = B h, the reflection in the crystal Cartesian frame
+    full, plain = compose(below(om), A), below(om)
+    assert is_zero(full[0] * U * b - plain[0] * (A[0] * U) * b)
+    assert is_zero(full[0] * x + full[1] - (plain[0] * (A[0] * x + A[1]) + plain[1]))
+    shifted = compose(below(om - o), A)
+    moved = compose(below(om), rot_stage(e[:, 2], z0, sp.cos(o), -sp.sin(o)), A)
+    assert is_zero(shifted[0] - moved[0]) and is_zero(shifted[1] - moved[1])
+
+
 def test_beam_frame():
     """The beam frame: k, e_h, e_v are orthonormal and right-handed (e_h x e_v = k), e_h is horizontal, and for a
     beam along x they are y and z."""
