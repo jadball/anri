@@ -1429,11 +1429,15 @@ class TestPhases(unittest.TestCase):
                                                  omega, dty, (2162, 2068), window=(5, 9, 9), pixels_in_spot=1)  # fmt: skip
             parfile = anri.io.imaged11.write_pars(os.path.join(tmp, "pars"), PARS, cells)
             anri.io.imaged11.write_dataset(sparse, tmp, "fe", "full", y0=0.0, parfile=parfile)
+            cif = os.path.join(os.path.dirname(__file__), "..", "..", "data", "cif", "Fe.cif")
             out = ix.stages.stage_phases(tmp, "fe", "full", os.path.join(tmp, "p.h5"), phases=["Fe", "Cu"],
+                                         cifs={"Fe": cif},
                                          tth_max=12.0, log=lambda m: None)  # fmt: skip
             # the powder stage reads the detector the same way (the shared helper), check only
             self.assertEqual(ix.stages.stage_powder(tmp, "fe", "full", phase="Fe", check=True, log=lambda m: None), "")
-            res = anri.io.provenance.read_provenance(out)["results"]
+            prov = anri.io.provenance.read_provenance(out)
+            self.assertEqual(prov["options"]["cifs"], [f"Fe={cif}"])
+            res = prov["results"]
             self.assertGreater(res["share_Fe"], 0.95)
             maps = ix.diagnostics.phase_maps(out)
             self.assertEqual(maps["names"], ["Fe", "Cu"])

@@ -845,7 +845,9 @@ def stage_phases(
     from .occupancy import convergence_message
 
     log, lines = recorder(log)
-    options = {"analysisroot": analysisroot, "sample": sample, "dataset": dataset, "phases": phases, "cifs": cifs,
+    # HDF5 attributes hold lists, not dicts: the CIFs as PHASE=CIF strings, as the command line takes them
+    options = {"analysisroot": analysisroot, "sample": sample, "dataset": dataset, "phases": phases,
+               "cifs": [f"{k}={v}" for k, v in cifs.items()] if cifs else None,
                "parfile": parfile, "monitor": monitor, "dty_source": dty_source, "detector_mask": detector_mask,
                "tth_tol": tth_tol, "tth_max": tth_max, "ring_merge": ring_merge, "pol_factor": pol_factor,
                "intensity": intensity, "omega_bin": omega_bin, "y0": y0, "grid_pad": grid_pad, "max_iter": max_iter,
