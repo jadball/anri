@@ -67,7 +67,7 @@ def laguerre(pos: ArrayLike, seeds: ArrayLike, weights: ArrayLike | None = None,
 
     pos, seeds = np.asarray(pos, float), np.asarray(seeds, float)
     w = np.zeros(len(seeds)) if weights is None else np.asarray(weights, float)
-    top = float(w.max())
+    top = float(np.max(w))
     tree = KDTree(np.column_stack([seeds, np.sqrt(top - w)]))
     label = np.empty(len(pos), np.int64)
     power = np.empty(len(pos))

@@ -809,8 +809,10 @@ def _merge(
 def _append(buf_f: jax.Array, buf_p: jax.Array, buf_v: jax.Array, off: jax.Array, frame: jax.Array,
             pixel: jax.Array, value: jax.Array) -> tuple[jax.Array, jax.Array, jax.Array]:  # fmt: skip
     """Copy a batch's sparse pixels into the buffers at off (all of them: the next batch overwrites past its count)."""
-    return tuple(jax.lax.dynamic_update_slice(b, x.ravel().astype(b.dtype), (off,))
-                 for b, x in ((buf_f, frame), (buf_p, pixel), (buf_v, value)))  # fmt: skip
+    f = jax.lax.dynamic_update_slice(buf_f, frame.ravel().astype(buf_f.dtype), (off,))
+    p = jax.lax.dynamic_update_slice(buf_p, pixel.ravel().astype(buf_p.dtype), (off,))
+    v = jax.lax.dynamic_update_slice(buf_v, value.ravel().astype(buf_v.dtype), (off,))
+    return f, p, v
 
 
 @partial(jax.jit, static_argnames=("npix",))
@@ -965,8 +967,9 @@ def grain_entries(
     flat = labels.ndim == 2
     if flat:
         labels = labels[:, :, None]
-    if origin is None:
-        origin = [-(n - 1) / 2 * step for n in labels.shape[:2]] + [0.0 if flat else -(labels.shape[2] - 1) / 2 * step]
+    if origin is None:  # the volume centred on the rotation axis
+        centre = [-(n - 1) / 2 * step for n in labels.shape[:2]] + [0.0 if flat else -(labels.shape[2] - 1) / 2 * step]
+        origin = np.array(centre)
     out = {"labels": labels, "origin": np.asarray(origin, float), "step": float(step), "grain_ubi": grain_ubi}
     if density is not None:
         d = np.asarray(density, float)
