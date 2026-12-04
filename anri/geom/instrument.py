@@ -24,7 +24,7 @@ import numpy as np
 if sys.version_info >= (3, 11):
     import tomllib
 else:  # Python 3.9, 3.10: the tomli package, which tomllib came from
-    import tomli as tomllib  # ty: ignore[import-not-found]
+    import tomli as tomllib
 
 _DIR = os.path.join(os.path.dirname(__file__), "instruments")
 INSTRUMENTS = {"NSCOPE": "id11_nscope.toml", "TDXRD": "id11_tdxrd.toml", "ID03": "id03.toml"}

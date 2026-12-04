@@ -25,7 +25,7 @@ from functools import partial
 if sys.version_info >= (3, 11):
     import tomllib
 else:  # Python 3.9, 3.10: the tomli package, which tomllib came from
-    import tomli as tomllib  # ty: ignore[import-not-found]
+    import tomli as tomllib
 
 # parameters of a stage function that are not options: where it writes, and how it reports
 NOT_OPTIONS = ("out", "command", "log", "callback", "origin", "check")
