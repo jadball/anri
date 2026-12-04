@@ -14,8 +14,9 @@
 # ID03, Nov 2026: the hexapod's object_cs and user_cs both zero, machine and user positions equal). Bliss's
 # pseudomotors are not used. On that sample's ascans of chi and phi (+-5 deg), chi is shexarx and phi shexary (to
 # 1e-4 deg), and both turn about one fixed point of the hexapod frame, (0.159, -0.148, 40.487) mm, to 0.1 um rms; at
-# zero tilt ux, uy, uz are shexatx, shexaty, shexatz less (0.4458, -0.4154, -0.2386) mm. The order of the rotations is
-# not yet checked (it needs chi and phi both non-zero).
+# zero tilt ux, uy, uz are shexatx, shexaty, shexatz less (0.4458, -0.4154, -0.2386) mm. On fscan2d's of chi at phi
+# -1.617 deg (an Al1050 sample, scans 1.1 and 2.1), the poses turn about a fixed point (z 38.95 mm: it is set per
+# experiment) to 0.007 um rms with shexarx acting first, then shexary, and to 0.3 um with the opposite order.
 
 name = "ID03"
 description = "ESRF ID03. mu and omega from DCT's esrf_id03 definition, difftz and diffty below mu, and the hexapod by its real axes."
@@ -64,10 +65,10 @@ kind = "translation"
 axis = [0, 0, 1]
 unit = "mm"
 
-[[stage]]  # the order of shexarx, shexary, shexarz is not yet checked against the controller's convention
-motor = "shexarx"
+[[stage]]  # R = R_z R_y R_x: shexarx acts first on the sample, then shexary (measured); shexarz last (not checked)
+motor = "shexarz"
 kind = "rotation"
-axis = [1, 0, 0]
+axis = [0, 0, 1]
 
 [[stage]]
 motor = "shexary"
@@ -75,6 +76,6 @@ kind = "rotation"
 axis = [0, 1, 0]
 
 [[stage]]
-motor = "shexarz"
+motor = "shexarx"
 kind = "rotation"
-axis = [0, 0, 1]
+axis = [1, 0, 0]

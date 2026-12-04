@@ -317,8 +317,9 @@ below it between rows (dty; its offset is :math:`-y_0`); a box-beam or DCT scan 
 - **TDXRD:** difftz (z, mm), diffty (dty, y, mm), diffry (about y), a tilt about x (no motor), diffrz (ω, about z),
   samry (about y), samrx (about x), samtx, samty, samtz (mm).
 - **ID03:** difftz (z, mm), diffty (dty, y, mm), mu (about :math:`-\hat{y}_l`), a tilt about x (no motor), omega
-  (ω, about z), then a Symetrie hexapod by its real axes: shexatx, shexaty, shexatz (mm) below shexarx, shexary,
-  shexarz (about x, y, z), as its pose maps a point to :math:`\vec{t} + \matr{R}\vec{v}`. Its Bliss pseudomotors (ux,
+  (ω, about z), then a Symetrie hexapod by its real axes: shexatx, shexaty, shexatz (mm) below shexarz, shexary,
+  shexarx (about z, y, x), as its pose maps a point to :math:`\vec{t} + \matr{R}\vec{v}` with :math:`\matr{R} =
+  \matr{R}_z\matr{R}_y\matr{R}_x`. Its Bliss pseudomotors (ux,
   uy, uz, chi, phi) are not used: chi and phi turn about a fixed centre :math:`\vec{c}` of the hexapod's frame,
   whatever the translations, so :math:`\vec{t} = \vec{c} + \matr{R}\vec{s}(\vec{u})`, and if ux, uy, uz also moved
   along fixed axes at any tilt, :math:`\partial\vec{t}/\partial\vec{u} = \matr{I}` would force :math:`\matr{R} =
