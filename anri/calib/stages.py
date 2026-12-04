@@ -342,7 +342,7 @@ def stage_rings(
     if is_ds:
         chunks = io.prefetch(io.stream_sparse(ds["sparsefile"], ds["ybinedges"], ds["omegamotor"], ds["dtymotor"],
                                               1 << 22, groups, dataset_dty=ds["dty"], scans=ds["scans"],
-                                              dataset_omega=ds["omega"]))  # fmt: skip
+                                              dataset_omega=ds["omega"], dty_factor=ds["dty_scale"]))  # fmt: skip
         image = rings.sum_frames(chunks, shape)
         log(f"summed {len(groups)} scans of {ds['sparsefile']}")
     px = rings.lit_pixels(image, good, dmaps, threshold)

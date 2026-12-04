@@ -30,6 +30,29 @@ _SPACE_GROUP_KEY = "cell_lattice_[P,A,B,C,I,F,R]"
 PIXELS_IN_SPOT = 3  # ImageD11's segmentation default (lima_segmenter): the fewest kept pixels of a recorded group
 
 
+def dty_scale(dtymotor: str, dty_unit: str | None = None) -> float:
+    """Return the micrometres in one unit of a dty motor's readings: ImageD11 keeps a motor's readings as recorded.
+
+    Parameters
+    ----------
+    dtymotor
+        The motor's name (a DataSet's ``dtymotor``): its unit is that of the dty stage of its instrument
+        (:func:`anri.geom.instrument.for_dty_motor`: ``dty`` in µm on NSCOPE, ``diffty`` in mm on TDXRD)
+    dty_unit
+        The readings' unit (``"um"``, ``"mm"``, ...), for a motor no instrument names; overrides the instrument's
+
+    Returns
+    -------
+    float
+        Micrometres per reading unit: a reading times this is in anri's units
+    """
+    unit = dty_unit
+    if unit is None:
+        inst = anri.geom.instrument.load(anri.geom.instrument.for_dty_motor(dtymotor))
+        unit = str(next(s["unit"] for s in inst["stages"] if s["name"] == inst["dty"]))
+    return anri.geom.instrument.to_internal(1.0, unit, False)
+
+
 def detector_from_pars(pars: dict) -> dict:
     """Detector geometry from ImageD11 parameters, for mapping between detector pixels and the lab frame.
 
@@ -203,6 +226,9 @@ def write_par(path: str, pars: dict) -> None:
 def read_par(path: str) -> dict:
     """Read an ImageD11 ``.par`` file of ``key value`` lines (numbers as floats, other values as strings).
 
+    ImageD11 names no unit for its lengths (``distance``, ``y_size``, ``z_size``, ``t_x`` ...); anri takes them as
+    micrometres, its unit (:ref:`theory_conventions`), as ID11's files give them.
+
     Parameters
     ----------
     path
@@ -246,8 +272,11 @@ def cell_from_lattice(lattice: ArrayLike, space_group: int) -> dict:
     return {**{k: float(v) for k, v in zip(_CELL_KEYS, np.ravel(lattice))}, _SPACE_GROUP_KEY: int(space_group)}
 
 
-def read_dataset(dsfile: str, remap: dict | None = None) -> dict:
-    """Read the scan layout of an ImageD11 DataSet file, without ImageD11.
+def read_dataset(dsfile: str, remap: dict | None = None, dty_unit: str | None = None) -> dict:
+    """Read the scan layout of an ImageD11 DataSet file, without ImageD11, its dty in micrometres.
+
+    ImageD11 keeps dty in the motor's unit (mm for TDXRD's diffty). Here it is converted to micrometres, anri's unit,
+    by :func:`dty_scale`: from the instrument of the DataSet's ``dtymotor``, or ``dty_unit``.
 
     Parameters
     ----------
@@ -256,6 +285,8 @@ def read_dataset(dsfile: str, remap: dict | None = None) -> dict:
     remap
         ``{old prefix: new prefix}`` for the paths the DataSet records, e.g. when the data were moved or are mounted
         elsewhere on this machine
+    dty_unit
+        The unit of the DataSet's dty, for a dty motor no instrument names (:func:`dty_scale`)
 
     Returns
     -------
@@ -264,7 +295,9 @@ def read_dataset(dsfile: str, remap: dict | None = None) -> dict:
         "sparsefile", "pksfile" (the peaks table, "" if absent), "masterfile", the detector distortion files "e2dxfile", "e2dyfile", "detectorh5" and
         "splinefile", and the segmenter's detector mask "maskfile" (made absolute: a relative path is relative to the DataSet's folder; "" if absent), "detector"; "dty" and "omega" [scans, frames] (None if absent): each frame's motor positions as ImageD11 has binned
         them, the sinogram's rows; and "scans" (None if absent): each row's sparse group, or slice of one
-        ("1.1::[0:1440]")
+        ("1.1::[0:1440]"). y0, "ybincens", "ybinedges" and "dty" are in micrometres; "dty_scale" is the micrometres per
+        unit of the motor's readings, for readings taken from the files later (:func:`read_frame_dty`,
+        :func:`stream_sparse`).
     """
     with h5py.File(dsfile, "r") as h:
         attrs = dict(h.attrs)
@@ -304,6 +337,12 @@ def read_dataset(dsfile: str, remap: dict | None = None) -> dict:
         dtymotor=str(attrs["dtymotor"]),
         omegamotor=str(attrs["omegamotor"]),
     )
+    scale = dty_scale(out["dtymotor"], dty_unit)
+    for k in ("ybincens", "ybinedges", "dty"):
+        if out[k] is not None:
+            out[k] = np.asarray(out[k], float) * scale
+    out["y0"] = None if out["y0"] is None else out["y0"] * scale
+    out["dty_scale"] = scale
     return out
 
 
@@ -541,13 +580,13 @@ def _scan_slices(scans: list) -> dict:
 
 
 def _frame_positions(
-    gr: h5py.Group, name: str, motor: str, values: np.ndarray | list | None, slices: dict, path: str
+    gr: h5py.Group, name: str, motor: str, values: np.ndarray | list | None, slices: dict, path: str, scale: float = 1.0
 ) -> np.ndarray:
     """[n_frames] positions of one motor for sparse group gr: the DataSet's, where it covers the frame, else the group's.
 
     ``values`` holds the DataSet's positions [scans, frames] (e.g. its ``dty`` or ``omega``) and ``slices`` which of
     its scans hold which frames of which group (:func:`_scan_slices`). Frames of a group the DataSet slices but does not
-    cover get NaN.
+    cover get NaN. The group's own readings are multiplied by ``scale`` (to anri's units: the DataSet's already are).
     """
     n = len(gr["nnz"])
     if name in slices and values is not None:
@@ -558,7 +597,7 @@ def _frame_positions(
             out[a : a + len(v)] = v
         return out
     if motor in gr["measurement"]:
-        return np.broadcast_to(np.asarray(gr[f"measurement/{motor}"][()], float), (n,)).copy()
+        return np.broadcast_to(np.asarray(gr[f"measurement/{motor}"][()], float) * scale, (n,)).copy()
     msg = f"{path}:{name} has no {motor}, and the DataSet has no positions for it; pass the DataSet's and its scans"
     raise KeyError(msg)
 
@@ -635,7 +674,7 @@ def read_frame_dty(ds: dict, sparsefile: str | None = None) -> np.ndarray:
     Parameters
     ----------
     ds
-        From :func:`read_dataset`: "dty", "scans", "dtymotor" and "sparsefile"
+        From :func:`read_dataset`: "dty", "scans", "dtymotor", "dty_scale" and "sparsefile"
     sparsefile
         The sparse pixels file (default: the DataSet's)
 
@@ -652,7 +691,7 @@ def read_frame_dty(ds: dict, sparsefile: str | None = None) -> np.ndarray:
             meas = h[name].get("measurement")
             if meas is None or ds["dtymotor"] not in meas or np.ndim(meas[ds["dtymotor"]]) == 0:
                 continue
-            raw = np.asarray(meas[ds["dtymotor"]][()], float)
+            raw = np.asarray(meas[ds["dtymotor"]][()], float) * ds["dty_scale"]  # in micrometres
             for i, a, b in parts:
                 n = dty.shape[1]
                 r = raw[a : (len(raw) if b is None else b)][:n]
@@ -680,6 +719,7 @@ def stream_sparse(
     dataset_omega: np.ndarray | None = None,
     spatial: tuple | None = None,
     saturation: float | None = None,
+    dty_factor: float | None = None,
 ) -> Iterator[tuple]:
     """Read sparse pixels a chunk at a time, with each frame's dty row.
 
@@ -696,9 +736,9 @@ def stream_sparse(
     sparsefile
         ImageD11 sparse pixels file, one group per scan
     ybinedges
-        [n_rows + 1] dty bin edges
+        [n_rows + 1] dty bin edges, in micrometres (:func:`read_dataset`'s)
     omega_motor, dty_motor
-        Motor names in each group's ``measurement``
+        Motor names in each group's ``measurement``. The dty readings are converted to micrometres by ``dty_factor``
     chunk
         Pixels per chunk at most
     groups
@@ -706,7 +746,7 @@ def stream_sparse(
     gridstep
         Rows summed in groups of this
     dataset_dty, scans
-        [scans, frames] dty and scan names from the DataSet (:func:`read_dataset`). A DataSet scan is a sparse group
+        [scans, frames] dty (micrometres) and scan names from the DataSet (:func:`read_dataset`). A DataSet scan is a sparse group
         ("1.1") or a slice of one ("1.1::[0:1440]": a fly scan split into its rotations)
     monitor
         Name of a counter in each group's ``measurement``, e.g. "fpico6"; None (default) for no normalisation.
@@ -723,6 +763,9 @@ def stream_sparse(
     saturation
         Detector counts at which a pixel saturated (e.g. 65535): each chunk then also holds whether each pixel's
         raw value reached it, before any normalisation. None (default): 5-tuples, no flag
+    dty_factor
+        Micrometres per unit of the dty readings: the DataSet's "dty_scale" (:func:`read_dataset`); default
+        :func:`dty_scale` of ``dty_motor``
 
     Yields
     ------
@@ -731,6 +774,7 @@ def stream_sparse(
         ``chunk`` pixels
     """
     ybinedges = np.asarray(ybinedges)
+    dscale = dty_scale(dty_motor) if dty_factor is None else dty_factor
     if groups is None:
         with h5py.File(sparsefile, "r") as h:
             groups = list(h.keys())
@@ -743,7 +787,7 @@ def stream_sparse(
             gr = h[name]
             nnz = gr["nnz"][()]
             om_f = _frame_positions(gr, name, omega_motor, dataset_omega, slices, sparsefile)
-            dty_f = _frame_positions(gr, name, dty_motor, dataset_dty, slices, sparsefile)
+            dty_f = _frame_positions(gr, name, dty_motor, dataset_dty, slices, sparsefile, dscale)
             ok = np.isfinite(om_f) & np.isfinite(dty_f)
             k_f = np.where(ok, anri.geom.scan.dty_to_row(dty_f, ybinedges, gridstep), -1).astype(np.int32)
             om_f = np.where(ok, om_f, 0.0).astype(np.float32)
@@ -1119,6 +1163,7 @@ def write_scan(
     det_shape: tuple[int, int],
     omega_motor: str = "rot_center",
     dty_motor: str = "dty",
+    dty_unit: str | None = None,
 ) -> int:
     """Write one dty row of recorded pixels as an ImageD11 scan group.
 
@@ -1134,11 +1179,14 @@ def write_scan(
     frame, pixel, counts
         Sparse pixels: frame index within the row, pixel = slow * n_fast + fast, and photon count
     omega, dty
-        [n_frames] motor positions of the row
+        [n_frames] motor positions of the row: omega in degrees, dty in micrometres
     det_shape
         (n_slow, n_fast)
     omega_motor, dty_motor
-        Motor names, which must match the DataSet's ``omegamotor`` and ``dtymotor``
+        Motor names, which must match the DataSet's ``omegamotor`` and ``dtymotor``. dty is written in its motor's
+        unit (:func:`dty_scale`), as ImageD11 keeps it
+    dty_unit
+        That unit, for a dty motor no instrument names
 
     Returns
     -------
@@ -1162,8 +1210,9 @@ def write_scan(
     g.create_dataset("col", data=(pixel % det_shape[1]).astype(np.uint16), **opts)
     g.create_dataset("intensity", data=counts.astype(np.uint32), **opts)
     g.create_dataset(f"measurement/{omega_motor}", data=np.asarray(omega, dtype=float))
-    g.create_dataset(f"measurement/{dty_motor}", data=np.asarray(dty, dtype=float))
-    g.create_dataset(f"instrument/positioners/{dty_motor}", data=np.asarray(dty, dtype=float))
+    dty = np.asarray(dty, dtype=float) / dty_scale(dty_motor, dty_unit)  # in the motor's unit
+    g.create_dataset(f"measurement/{dty_motor}", data=dty)
+    g.create_dataset(f"instrument/positioners/{dty_motor}", data=dty)
     return int(counts.size)
 
 
@@ -1178,6 +1227,7 @@ def write_dataset(
     e2dyfile: str | None = None,
     omega_motor: str = "rot_center",
     dty_motor: str = "dty",
+    dty_unit: str | None = None,
 ) -> str:
     """Write an ImageD11 DataSet file for a sparse pixels file, ready for the S3DXRD pipeline.
 
@@ -1192,7 +1242,7 @@ def write_dataset(
     analysisroot, sample, dset
         Where the DataSet goes, and its name
     y0
-        dty at which the rotation axis is in the beam
+        dty at which the rotation axis is in the beam, in micrometres (written in the dty motor's unit)
     parfile
         Parameter file for the pipeline, e.g. the ``pars.json`` from :func:`write_pars`
     e2dxfile, e2dyfile
@@ -1200,6 +1250,8 @@ def write_dataset(
         correction to give the 2D peaks their corrected ``sc`` and ``fc`` columns.
     omega_motor, dty_motor
         Motor names used in the sparse file
+    dty_unit
+        The dty motor's unit, for a motor no instrument names (:func:`dty_scale`)
 
     Returns
     -------
@@ -1221,7 +1273,7 @@ def write_dataset(
     ds.save(dsfile)
     # older ImageD11 releases don't save y0 themselves
     with h5py.File(dsfile, "a") as f:
-        f.attrs["y0"] = y0
+        f.attrs["y0"] = y0 / dty_scale(dty_motor, dty_unit)
     return dsfile
 
 

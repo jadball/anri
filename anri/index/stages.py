@@ -319,7 +319,7 @@ def open_dataset(
     def stream(groups_: list) -> Iterator[tuple]:  # read the next chunk while this one is binned
         return anri.io.imaged11.prefetch(anri.io.imaged11.stream_sparse(
             sparsefile, yedge, ds["omegamotor"], ds["dtymotor"], chunk, groups_, gridstep, bin_dty, ds["scans"],
-            monitor, monitor_ref, ds["masterfile"], ds["omega"], spatial, saturation,
+            monitor, monitor_ref, ds["masterfile"], ds["omega"], spatial, saturation, ds["dty_scale"],
         ))  # fmt: skip
 
     log(f"dataset {dsfile}; sparse pixels {sparsefile}")

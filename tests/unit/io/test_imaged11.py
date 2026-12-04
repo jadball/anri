@@ -316,6 +316,51 @@ class TestPrefetch(unittest.TestCase):
                 break
 
 
+class TestDtyUnits(unittest.TestCase):
+    """dty is in micrometres in anri, in its motor's unit in ImageD11's files: mm for TDXRD's diffty."""
+
+    def _dataset(self, path: str, motor: str) -> None:
+        with h5py.File(path, "w") as h:
+            h.attrs.update({"dtymotor": motor, "omegamotor": "diffrz", "y0": 0.5})
+            h["ybincens"], h["ybinedges"], h["obinedges"] = [0.0, 1.0], [-0.5, 0.5, 1.5], [0.0, 1.0]
+            h["dty"] = [[0.0, 0.0], [1.0, 1.0]]
+
+    def test_read(self):
+        from anri.io.imaged11 import read_dataset
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "ds.h5")
+            self._dataset(path, "diffty")
+            ds = read_dataset(path)
+            self.assertEqual(ds["y0"], 500.0)
+            np.testing.assert_array_equal(ds["ybinedges"], [-500.0, 500.0, 1500.0])
+            np.testing.assert_array_equal(ds["dty"], [[0.0, 0.0], [1000.0, 1000.0]])
+            self.assertEqual(ds["dty_scale"], 1000.0)
+            self._dataset(path, "dty")  # NSCOPE: micrometres already
+            self.assertEqual(read_dataset(path)["y0"], 0.5)
+            self._dataset(path, "samty")  # no instrument names it: the unit must be given
+            with self.assertRaises(ValueError):
+                read_dataset(path)
+            self.assertEqual(read_dataset(path, dty_unit="mm")["y0"], 500.0)
+
+    def test_write_and_stream(self):
+        """write_scan writes diffty in mm; stream_sparse reads it back in micrometres."""
+        from anri.io.imaged11 import stream_sparse
+
+        omega, dty = np.arange(3) + 0.5, np.array([-300.0, 200.0, 700.0])  # micrometres
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "s.h5")
+            with h5py.File(path, "w") as h:
+                write_scan(
+                    h, "1.1", np.arange(3), np.arange(3), np.full(3, 5), omega, dty, (20, 30), "diffrz", "diffty"
+                )
+            with h5py.File(path, "r") as h:
+                np.testing.assert_allclose(h["1.1/measurement/diffty"][()], dty / 1000.0)
+            edges = np.array([-500.0, 0.0, 500.0])
+            row = next(iter(stream_sparse(path, edges, "diffrz", "diffty", 100)))[3]
+            np.testing.assert_array_equal(row, [0, 1, -1])
+
+
 class TestStreamMonitor(unittest.TestCase):
     def test_normalised_frame_by_frame(self):
         from anri.io.imaged11 import stream_sparse
