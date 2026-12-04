@@ -16,18 +16,17 @@ from .data import pixel_cake, reachable_eta, ring_table, ring_widths, sample_gro
 from .search import GRID_STEPS, grid_chance, prune
 
 
-def ring_profile_cake(dset: dict, n_rings: int = 10, cif: str | None = None, step: float = 0.002,
-                      n_eta: int = 180, merge: float = 1e-4) -> dict:  # fmt: skip
+def ring_profile_cake(dset: dict, n_rings: int = 10, step: float = 0.002, n_eta: int = 180,
+                      merge: float = 1e-4) -> dict:  # fmt: skip
     """Measure the 2theta profile and the (2theta, eta) cake on the scans the histogram stage measures ring widths on.
 
     Parameters
     ----------
     dset
-        From :func:`anri.index.stages.open_dataset`
+        From :func:`anri.index.stages.open_dataset`: its phase, whose CIF gives the structure factors listed (none:
+        ``|F|^2 = 1``)
     n_rings
         Rings shown (the first ones), to choose those used from
-    cif
-        CIF of the phase, for the structure factors listed (default: ``|F|^2 = 1``)
     step
         2theta bin width (degrees), as :func:`anri.index.data.ring_profile`
     n_eta
@@ -42,11 +41,7 @@ def ring_profile_cake(dset: dict, n_rings: int = 10, cif: str | None = None, ste
         n_eta], "lo", "step", "hkl", "multiplicity", "F2" (per ring: a representative hkl, the number of reflections,
         their mean ``|F|^2``), "gap" (to the next ring) and "n_scans"
     """
-    structure = None
-    if cif:
-        import Dans_Diffraction
-
-        structure = Dans_Diffraction.Crystal(cif)
+    structure = dset["phases"][dset["phase"]]["structure"]
     rings = ring_table(dset["lattice"], dset["space_group"], dset["geo"]["wavelength"], n_rings, structure, merge)
     lo = float(rings["tth"][0]) - 0.5
     n_t = int(np.ceil((float(rings["tth"][-1]) + 0.5 - lo) / step))

@@ -11,7 +11,7 @@ The indexer runs in five stages, each a subcommand that writes one HDF5 file the
     python -m anri.index run <analysisroot> <sample> <dataset> [options]         all five
     python -m anri.index show <any stage file> [--log]                           how it was made, back to the dataset
     python -m anri.index powder <analysisroot> <sample> <dataset> [options]      -> <sample>_<dataset>_powder.h5, .xye
-    python -m anri.index phases <analysisroot> <sample> <dataset> --phases A,B [options]  -> <sample>_<dataset>_phases.h5
+    python -m anri.index phases <analysisroot> <sample> <dataset> --phases A=a.cif,B=b.cif  -> <sample>_<dataset>_phases.h5
 
 The fit refines the filter's orientations off the search grid and fits the voxels coarse to fine (``--refine-to``,
 ``--levels``); ``--refine-to 0 --levels 0`` fits the grid orientations as they are (for ``python -m anri.calib``).
@@ -27,7 +27,10 @@ value and where it came from, the parameter file's text, the values resolved fro
 from (checked by id when read) and the anri version and git commit; ``show --params`` prints the parameter file that
 makes a stage file again. Re-run a stage with other options and a different ``--out`` to keep
 variants side by side. Paths follow ImageD11's layout: ``{analysisroot}/{sample}/{sample}_{dataset}/
-{sample}_{dataset}_dataset.h5`` and ``_sparse.h5``; the geometry and phase come from ``pars.json``.
+{sample}_{dataset}_dataset.h5`` and ``_sparse.h5``; the geometry comes from ``pars.json``. The phases are one table,
+name to CIF, that every stage shares: ``[phases]`` in the parameter file (``Ni = "Ni.cif"``), or ``--phases
+Ni=Ni.cif,TiN=TiN.cif``; the first is the main phase, and the one indexed unless ``--phase`` names another. A phase
+with no CIF may be an ImageD11 ``.par`` (``|F|^2 = 1``, no attenuation); with no table, pars.json's phases are used.
 """
 
 from __future__ import annotations
@@ -119,22 +122,22 @@ def main() -> None:
     cmd = args.command
     command = "python -m anri.index " + shlex.join(sys.argv[1:])
     tables, text = params.read(args.params) if args.params else ({}, None)
-    unknown = set(tables) - set(STAGES)
+    unknown = set(tables) - set(STAGES) - set(params.SHARED)
     if unknown:
-        msg = f"{args.params}: no stages {sorted(unknown)} (the tables are {sorted(STAGES)})"
+        msg = f"{args.params}: no stages {sorted(unknown)} (the tables are {sorted(STAGES)} and {list(params.SHARED)})"
         raise SystemExit(msg)
     given = {k: v for k, v in vars(args).items() if k not in NOT_OPTIONS}
 
     def call(name: str, source: str | None, out: str | None, **extra: object) -> str:
         func, skip = STAGES[name]
-        kwargs, sources = params.resolve(func, given, tables.get(name), skip)
+        kwargs, sources = params.resolve(func, given, params.stage_table(tables, name, func), skip)
         first = () if source is None else (source,)
         return func(*first, out, **kwargs, **extra, command=command, origin={"sources": sources, "text": text},
                     log=log)  # fmt: skip
 
     if cmd in (*DATASET_STAGES, "run"):
         name = "histogram" if cmd == "run" else cmd
-        kw, _ = params.resolve(STAGES[name][0], given, tables.get(name))
+        kw, _ = params.resolve(STAGES[name][0], given, params.stage_table(tables, name, STAGES[name][0]))
         stem = f"{kw['sample']}_{kw['dataset']}"
         out = getattr(args, "out", None) or os.path.join(args.outdir, f"{stem}_{name}.h5")
         source = call(name, None, out, check=args.check)
