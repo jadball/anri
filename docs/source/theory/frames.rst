@@ -298,7 +298,11 @@ with the four stages of ``anri.geom.gonio.DEFAULT_STACK``).
 - **DCT.** DCT's diffractometer (``gtGeoDiffractometerTensor`` in the DCT code) is :eq:`frm-gonio` with, from the floor
   up, a base tilt, ω, two sample tilts and three sample translations, each rotation with its own pivot. It has no dty.
   It defines its sample frame as the lab frame in a reference configuration (usually the first scan's), not the zero
-  configuration: the two differ by the constant motion of the reference configuration, as in :eq:`frm-gauge`.
+  configuration: the two differ by the constant motion of the reference configuration, as in :eq:`frm-gauge`. Its
+  topotomography code raises every pivot by difftz by hand (``origin_basetilt``); by :eq:`frm-carry` with
+  :math:`G = T(\text{difftz}\,\hat{z}_l)`, that is the same stack with a translation by difftz along :math:`\hat{z}_l`
+  below it and its inverse above it, a relabelling of the sample's heights (:eq:`frm-gauge`). Its definitions are read
+  as instruments by :func:`anri.io.dct.instrument`.
 
 **Instruments.** An instrument is a stack with its motors: for each stage the motor's name and unit, or no motor. A
 reading is converted to degrees or micrometres when it is read, and a stage with no motor reads zero. Its coordinate is
