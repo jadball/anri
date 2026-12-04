@@ -59,7 +59,7 @@ def parse(value: str | list | dict | None) -> dict | None:
         return parse(table)
     items = value.split(",") if isinstance(value, str) else list(value)
     out = {}
-    for item in (i.strip() for i in items):
+    for item in (i.strip() for i in items if i.strip()):  # a one-item list may end in a comma ("A=a.cif,")
         name, sep, path = item.partition("=")
         if not sep or not name or not path:
             msg = f"phases: {item!r} is not NAME=PATH"
@@ -129,7 +129,8 @@ def load(table: dict, log: Callable | None = None) -> dict:
             msg = f"phase {name}: {path} is neither a .cif nor a .par"
             raise ValueError(msg)
         if log is not None:
-            log(f"phase {name}: lattice {', '.join(f'{v:.6g}' for v in ph['lattice'])}, space group "
+            lattice = np.asarray(ph["lattice"], float)
+            log(f"phase {name}: lattice {', '.join(f'{v:.6g}' for v in lattice)}, space group "
                 f"{ph['space_group']}, from {path}" + ("" if ph["kind"] == "cif" else
                 " (no CIF: |F|^2 = 1, no attenuation, the space group's standard setting assumed)"))  # fmt: skip
         out[name] = ph
@@ -141,7 +142,7 @@ def structure_factors(phase: dict, hkl: ArrayLike, wavelength: float) -> np.ndar
     from anri.crystal.structure import structure_factors as from_structure
 
     if phase["structure"] is None:
-        return np.ones(len(hkl))
+        return np.ones(np.shape(hkl)[0])
     return from_structure(phase["structure"], hkl, wavelength)
 
 
