@@ -33,7 +33,6 @@ from collections.abc import Callable, Iterator
 
 import h5py
 import numpy as np
-from jax.typing import ArrayLike
 
 from anri.io.params import record
 from anri.io.provenance import (
@@ -1191,8 +1190,7 @@ def stage_filter(
     so, sr = s_prov["options"], s_prov["results"]
     hist_file = upstream(search_file, "histogram")
     d = load_histogram(hist_file, etacut=so["etacut"])
-    _refuse_background(d, hist_file)
-    censor = _censor(d["H"], censor, log)
+    censor = _censor(d, censor, log)
     with h5py.File(search_file, "r") as h:
         U_grid, comp = h["U_grid"][()], h["completeness"][()]
     t1 = time.perf_counter()
@@ -1200,9 +1198,10 @@ def stage_filter(
     fitted = np.flatnonzero(comp > min_comp_used)
     sc = d["scan"]
     data = d["H"].reshape(-1, sc["n_rows"]).sum(1)
+    bg = None if d["bg"] is None else d["bg"].reshape(-1, sc["n_rows"]).sum(1)  # raw frames: as the data
     bins_o = (*scan_bins(sc), sc["om0"])
     _, lr = orientations.fit(data, U_grid[fitted], d["B"], d["rings"], d["geom"], bins_o, so["etacut"],
-                             n_iter=max_iter, log=log, censor=censor, rtol=rtol)  # fmt: skip
+                             n_iter=max_iter, log=log, censor=censor, rtol=rtol, bg=bg)  # fmt: skip
     kept = select_by_likelihood(fitted, lr, min_lr, keep)
     n_above = int(np.sum(lr > min_lr))
     log(f"orientation fit of the {len(fitted)} above chance ({time.perf_counter() - t1:.0f} s): {n_above} with "
@@ -1345,13 +1344,14 @@ def stage_fit(
     step, worst = float(sres["grid_step"]), float(sres["grid_worst_case_deg"])
     U, comp = s["U"], s["comp"]
     d, sc = s["d"], s["d"]["scan"]
-    censor = _censor(d["H"], censor, log)
+    censor = _censor(d, censor, log)
     if refine_to > 0:
         data = d["H"].reshape(-1, sc["n_rows"]).sum(1)
+        bg = None if d["bg"] is None else d["bg"].reshape(-1, sc["n_rows"]).sum(1)
         bins_o = (*scan_bins(sc), sc["om0"])
         U, comp, step, worst = local.refine(data, U, comp, step, worst, refine_to, s["B"], s["rings"], s["geom"],
                                             bins_o, s["etacut"], fo["min_lr"], fo["keep"], censor, filter_cap, log,
-                                            rtol=filter_rtol)  # fmt: skip
+                                            rtol=filter_rtol, bg=bg)  # fmt: skip
     pos = np.asarray(s["pos"][s["sel"]], np.float32)
     radius = float(np.hypot(pos[:, 0], pos[:, 1]).max())
     rows = local.level_rows(radius, worst, s["YSTEP"], levels)
@@ -1366,10 +1366,12 @@ def stage_fit(
     for k, g in enumerate(rows):
         t0 = time.perf_counter()
         last = k == len(rows) - 1
+        bg_k = d["bg"]  # raw frames: the background, rows summed as the data
         if g == 1:
             H_k, scan_k, pos_k, sat = s["H"], s["scan"], pos, s["saturated"]
         else:  # rows summed in groups of g: the saturated bins' indices do not apply
             H_k, scan_k, sat = coarsen_rows(s["H"], s["scan"]["n_rows"], g)[0], coarsen_scan(s["scan"], g), None
+            bg_k = None if bg_k is None else coarsen_rows(bg_k, s["scan"]["n_rows"], g)[0]
             pos_k = coarse_positions(pos, g * s["YSTEP"])
         given = None
         if prev is not None:
@@ -1396,7 +1398,7 @@ def stage_fit(
                                            return_model=True, censor=censor, callback=callback if last else None,
                                            absorb=s["absorb"], saturated=sat, given=given, rtol=rtol,
                                            price_rounds=price_rounds if last else None,
-                                           price_eps=price_eps)  # fmt: skip
+                                           price_eps=price_eps, bg=bg_k)  # fmt: skip
         log(f"level {k}: {time.perf_counter() - t0:.0f} s")
         prev = (pos_k, f_m, cand_m)
     assert f_m is not None and cand_m is not None and model is not None  # at least one level
@@ -1428,7 +1430,6 @@ def _fit_setup(filter_file: str, y0: float | str | None, beam: float, mask: str 
     hist_file = upstream(search_file, "histogram")
     so = read_provenance(search_file)["options"]
     d = load_histogram(hist_file, etacut=so["etacut"])
-    _refuse_background(d, hist_file)
     with h5py.File(filter_file, "r") as h:
         U_kept, comp_kept = h["U"][()], h["completeness"][()]
     r = d["prov"]["resolved"]
@@ -1520,23 +1521,24 @@ def _fit_setup(filter_file: str, y0: float | str | None, beam: float, mask: str 
             "pairs": pairs}  # fmt: skip
 
 
-def _refuse_background(d: dict, path: str) -> None:
-    """Refuse a raw histogram: the occupancy fits do not take its background yet (:doc:`/theory/raw`)."""
-    if d["bg"] is not None:
-        msg = (f"{path} is binned from raw frames, with a background; the filter and fit stages do not model it yet "
-               "(theory page raw, 'What is left out')")  # fmt: skip
-        raise NotImplementedError(msg)
+def _censor(d: dict, censor: float | None, log: Callable) -> float:
+    """Return censor, or measure it from the data (:func:`anri.index.occupancy.censor_level`) when None.
 
-
-def _censor(H: ArrayLike, censor: float | None, log: Callable) -> float:
-    """Return censor, or measure it from the data (:func:`anri.index.occupancy.censor_level`) when None."""
+    A histogram of raw frames (with a background) is never censored: every bin is a count.
+    """
     from anri.io.imaged11 import PIXELS_IN_SPOT
 
     from .occupancy import censor_level
 
+    if d.get("bg") is not None:
+        log(
+            ("censor ignored: " if censor else "")
+            + "raw frames with a known background, every bin a count: no censoring"
+        )
+        return 0.0
     if censor is not None:
         return censor
-    censor, smallest = censor_level(H)
+    censor, smallest = censor_level(d["H"])
     log(f"censor {censor:.4g} counts per bin: {PIXELS_IN_SPOT} pixels per spot (ImageD11's default) x the smallest "
         f"recorded pixel, {smallest:.4g}")  # fmt: skip
     return censor

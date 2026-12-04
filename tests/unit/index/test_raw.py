@@ -103,11 +103,50 @@ def _write_raw(tmp, n_rows=2, n_fr=360):
     return frames, flux, tth, lam, int(on_ring[0])
 
 
+class TestFitWithBackground(unittest.TestCase):
+    def test_mlem_background(self):
+        """mlem with a known background (lik-background): the deviance never rises; bg = 0 is the fit without one;
+        from Poisson counts on a background 5x the signal it recovers the total occupancy to a few percent, where
+        a fit that ignores the background takes the background as occupancy."""
+        import jax.numpy as jnp
+
+        from tests.unit.index.test_index import PARS, geometry, iron, rotations
+
+        c, B, _ = iron()
+        rings = ix.data.ring_table(*c, PARS["wavelength"], 2)
+        pred = ix.search.predictions(rotations(16, 2), B, rings, geometry(), 0.2)
+        rng = np.random.default_rng(5)
+        pos = jnp.asarray(np.column_stack([rng.uniform(-4, 4, (32, 2)), np.zeros(32)]), jnp.float32)
+        scan = {"y0": 0.0, "dty0": -6.0, "ystep": 1.0, "n_rows": 13, "om0": 0.0}
+        dims = (1.0, 1.0, 360, 180)
+        n_cells = 2 * 360 * 180 * 13
+        ring_j = jnp.asarray(rings["ring_j"])
+        cand = jnp.asarray(np.argsort(rng.uniform(size=(32, 16)), 1)[:, :4], jnp.int32)
+        f_true = jnp.asarray(50 * rng.uniform(size=(32, 4)) * (rng.uniform(size=(32, 4)) > 0.5), jnp.float32)
+        signal = np.asarray(ix.occupancy.forward(f_true, cand, pred, ring_j, pos, scan, dims, n_cells, 8))
+        lit = signal > 0
+        bg = np.where(lit, 5 * signal.sum() / lit.sum(), 0.0).astype(np.float32)  # on the bins the signal reaches
+        d = jnp.asarray(rng.poisson(signal + bg), jnp.float32)
+        f0 = jnp.ones((32, 4), jnp.float32)
+        devs = []
+        f, _ = ix.occupancy.mlem(d, cand, pred, ring_j, pos, scan, dims, f0, 30, 8, log=lambda m: None,
+                                 callback=lambda it, f_, dev: devs.append(dev), rtol=0.0, bg=jnp.asarray(bg))  # fmt: skip
+        self.assertTrue(all(b <= a * (1 + 1e-6) for a, b in zip(devs, devs[1:])))
+        total = float(f_true.sum())
+        self.assertLess(abs(float(f.sum()) / total - 1), 0.05)
+        f_none, _ = ix.occupancy.mlem(d, cand, pred, ring_j, pos, scan, dims, f0, 30, 8, log=lambda m: None, rtol=0.0)
+        self.assertGreater(float(f_none.sum()) / total, 3.0)  # the background taken as occupancy
+        f_zero, _ = ix.occupancy.mlem(d, cand, pred, ring_j, pos, scan, dims, f0, 3, 8, log=lambda m: None, rtol=0.0,
+                                      bg=jnp.zeros(n_cells, jnp.float32))  # fmt: skip
+        f_ref, _ = ix.occupancy.mlem(d, cand, pred, ring_j, pos, scan, dims, f0, 3, 8, log=lambda m: None, rtol=0.0)
+        np.testing.assert_allclose(np.asarray(f_zero), np.asarray(f_ref), rtol=1e-6, atol=0)
+
+
 class TestRawStage(unittest.TestCase):
     def test_raw_histogram(self):
         """The histogram stage on raw frames: H and H_lit are the raw counts as the sparse path bins pixels (exactly),
         the exposure is the monitor, the background matches the synthetic one, a saturated pixel's bin is recorded,
-        and the filter refuses the file until the fit models the background."""
+        and the filter fits it with the background and no censoring."""
         quiet = lambda m: None
         with tempfile.TemporaryDirectory() as tmp:
             frames, flux, tth, lam, sat_px = _write_raw(tmp)
@@ -150,8 +189,9 @@ class TestRawStage(unittest.TestCase):
             self.assertEqual(cell[sat_px], 0)
             self.assertEqual(len(sat), 1)
             search = ix.stages.stage_search(out, os.path.join(tmp, "s.h5"), grid=3.0, log=quiet)
-            with self.assertRaises(NotImplementedError):
-                ix.stages.stage_filter(search, os.path.join(tmp, "f.h5"), log=quiet)
+            msgs = []
+            ix.stages.stage_filter(search, os.path.join(tmp, "f.h5"), min_comp=0.4, max_iter=5, log=msgs.append)
+            self.assertTrue(any("no censoring" in m for m in msgs))
 
 
 if __name__ == "__main__":

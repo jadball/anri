@@ -612,3 +612,46 @@ def test_candidates_scale():
     bg = sp.Matrix([1, 3, sp.Rational(1, 2)])
     f1 = first(a, dd, bg)
     assert sp.simplify(sp.diff(f1[0] / f1[1], c)).subs(c, 1) != 0
+
+
+def test_candidates_background_code():
+    """candidates with a background against lik-candidates-background, computed from the dense system matrix (each
+    column one voxel's orientation at unit occupancy, from forward): c A^T(d / (c A1 + b)) / A^T 1 with
+    c = sum(d - b) / sum(A1). candidates is float32; each value is a ratio of sums of positive terms (condition 1),
+    each term a product, a quotient and a sum (4 roundings with its share of the sum's), so it is within
+    4 (terms + 4) float32 roundings."""
+    import jax.numpy as jnp
+
+    from anri.index.occupancy import candidates, forward, pad_voxels
+
+    g = rng(61)
+    eta = jnp.asarray([[37.3, -120.6, 151.2], [12.4, 66.0, -95.5]], jnp.float32)
+    om = jnp.asarray([[12.6, 101.3, 260.9], [44.0, 190.7, 300.2]], jnp.float32)
+    pred = (eta, om, jnp.ones((2, 3), bool), jnp.asarray([[1.3, 0.7, 2.1], [0.9, 1.6, 0.5]], jnp.float32))
+    ring_j = jnp.asarray([0, 1, 1], jnp.int32)
+    scan = {"y0": 0.0, "dty0": -4.0, "ystep": 1.0, "n_rows": 9, "om0": 0.0}
+    dims = (10.0, 10.0, 36, 36)
+    n_cells = 2 * 36 * 36 * 9
+    pos = pad_voxels(jnp.asarray([[1.3, -0.7, 0.0], [-2.2, 0.4, 0.0], [0.6, 2.5, 0.0]], jnp.float32), 4)
+    cols = {}
+    for v in range(3):
+        for q in range(2):
+            f = np.zeros((4, 1), np.float32)
+            f[v] = 1.0
+            cand = np.full((4, 1), q, np.int32)
+            cols[v, q] = np.asarray(forward(jnp.asarray(f), jnp.asarray(cand), pred, ring_j, pos, scan, dims, n_cells, 4),
+                                    float)  # fmt: skip
+    A1 = sum(cols.values())
+    d = g.poisson(5 * A1 + 2.0).astype(np.float32)
+    bg = np.full(n_cells, 2.0, np.float32)
+    c = (d - bg).sum() / A1.sum()
+    f1, cand = candidates(jnp.asarray(d), pred, ring_j, pos, scan, dims, 2, 4, qc=1, log=lambda m: None,
+                          bg=jnp.asarray(bg))  # fmt: skip
+    f1, cand = np.asarray(f1), np.asarray(cand)
+    e32 = float(np.finfo(np.float32).eps)
+    for v in range(3):
+        for k in range(2):
+            a = cols[v, int(cand[v, k])]
+            nz = a > 0
+            want = c * (a[nz] * d[nz] / (c * A1[nz] + bg[nz])).sum() / a[nz].sum()
+            assert abs(f1[v, k] - want) <= (nz.sum() + 4) * 4 * e32 * abs(want)

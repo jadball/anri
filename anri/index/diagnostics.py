@@ -281,13 +281,18 @@ def grid_deviances(d: dict, lit: dict, steps: tuple, etacut: float, min_lr: floa
     reach = jnp.asarray(reachable_eta(bins[0], bins[2], etacut))[None, :, None]
     data = d["H"].reshape(-1, sc["n_rows"]).sum(1).reshape(d["n_rings"], bins[2], bins[3])
     data = jnp.where(reach, data, 0.0).reshape(-1)
+    bg = None  # raw frames: the background, summed and cut as the data
+    if d.get("bg") is not None:
+        bg = jnp.where(
+            reach, jnp.asarray(d["bg"]).reshape(-1, sc["n_rows"]).sum(1).reshape(d["n_rings"], bins[2], bins[3]), 0.0
+        ).reshape(-1)
     out = {}
     for s in steps:
         U, delta = anri.crystal.orientation.orientation_grid(s, d["ops"])
         _, comp, info = prune(U, delta, d["B"], d["rings"], d["geom"], lit, None, keep)
         fitted = np.flatnonzero(comp > info["chance"])
         _, lr, mu = orientations.fit(data, U[fitted], d["B"], d["rings"], d["geom"], bins, etacut,
-                                     log=lambda m: None, censor=censor, return_model=True)  # fmt: skip
+                                     log=lambda m: None, censor=censor, return_model=True, bg=bg)  # fmt: skip
         out[s] = (len(fitted), float(deviance(data, jnp.asarray(mu), censor)), int(np.sum(lr > min_lr)))
         log(f"grid {s} deg: {out[s][0]} orientations above chance; deviance {out[s][1]:.5g}; {out[s][2]} with "
             f"likelihood ratio > {min_lr:g}")  # fmt: skip

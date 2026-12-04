@@ -229,7 +229,13 @@ the likelihood ratio :eq:`lik-lr` is finite without its floor, and pricing finds
 **Proof:** ``tests/theory/test_likelihood.py::test_background_em`` (the conditional expectation, the M-step's
 maximum; the update is :math:`f + f\,\nabla\ell/A^T\mathbf{1}` with :math:`\mu = Af + b`; the signal's total).
 
-**Code:** :func:`anri.index.occupancy.mlem`, :func:`anri.index.orientations.fit` (their ``bg``).
+**Code:** :func:`anri.index.occupancy.mlem`, :func:`anri.index.orientations.fit` (their ``bg``). Both are fits, with no
+level-2 check beyond the update's proof: ``tests/unit/index/test_raw.py`` checks that the deviance never rises, that
+``bg = 0`` is the fit without one, and that the occupancies come out right on a known background.
+
+Pricing's bound on the distance from the optimum (:eq:`ls-gap`) is derived for :math:`\mu = Af`: its dual bound has
+no term for :math:`\sum_b \tilde\rho_b b_b`. With a background it is not reported (as for censored bins); the
+certificate itself, no column scoring above :math:`1 + \epsilon`, holds as before.
 
 The voxel fit's candidates are the first update from a uniform start (:eq:`lik-candidates`). Without background its
 scale does not matter: from :math:`f = c\mathbf{1}`, :math:`c\,[A^T(d/(cA\mathbf{1}))]_j = [A^T(d/A\mathbf{1})]_j`,
@@ -248,7 +254,7 @@ the update from where a fit that knew nothing else would start: total signal equ
 background.
 
 **Definition:** the start's scale. **Proof** that it matters only with a background:
-``tests/theory/test_likelihood.py::test_candidates_scale``.
+``tests/theory/test_likelihood.py::test_candidates_scale``, ``tests/theory/test_likelihood.py::test_candidates_background_code``.
 
 **Code:** :func:`anri.index.occupancy.candidates` (its ``bg``).
 

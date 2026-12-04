@@ -261,8 +261,7 @@ the search counts them with the rest (:doc:`search`).
 What is left out
 ----------------
 
-- **The fit with the background**: the later stages take :math:`b_B` as a known offset, :math:`\mu_B = (Af)_B + b_B`,
-  and no censoring (to be written in :doc:`likelihood`; not built yet).
+- **The automatic mask and the drift pairs** of the fit stage are measured on :math:`H` with its background in it.
 - **Pile-up, double counting**: as :doc:`recording`.
 - **A beam tail lighting the whole sample.** On z45 of Ni_ST_B (Al CRLs), rows where the beam's core misses the sample
   still show its rings at the sample's own 2theta, about 10 % of a central row's ring light, flat within 20 % from 0
