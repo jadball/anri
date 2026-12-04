@@ -18,7 +18,7 @@ d = ix.stages.load_histogram("<sample>_<dataset>_histogram.h5")
 The plots (`anri.index.plots`) draw them: `update = plot_x(fig, diag)` draws once, and `update(**values)` redraws
 for other option values. Save the figure with `fig.savefig` and look at it.
 
-## 1. histogram: `--rings`, `--tth-tol`, `--cif`, `--monitor`, `--gridstep`, `--saturation`, `--detector-mask`, `--pol-factor`, `--intensity`, `--bins`, `--fit-factor`
+## 1. histogram: `--rings`, `--tth-tol`, `--cif`, `--monitor`, `--gridstep`, `--saturation`, `--detector-mask`, `--pol-factor`, `--intensity`, `--bins`, `--fit-factor`, `--data`, `--bg-knot`, `--workers`
 
 The one pass over the whole dataset: every pixel binned into the lit histogram and the fit's histogram. Re-run it
 after changing the rings.
@@ -34,15 +34,18 @@ after changing the rings.
 | `--cif` | structure factors for intensities, and the attenuation the fit's absorption uses | ask the human for the phase |
 | `--pol-factor` | the beam's degree of horizontal polarisation, in the predicted intensities (default 1, a synchrotron) | ask the human for a lab source |
 | `--intensity` | the predicted intensities' factors besides \|F\|²: `lorentz_polarisation` for real data; `polarisation` or `none` only for data simulated without them (a flat profile in \|sin η\| where the Lorentz factor would make it rise towards the rotation axis) | ask the human how simulated data were made |
+| `--data` | `sparse` (the segmented pixels) or `raw` (the raw frames from the DataSet's master file: exact counts, nothing cut, and the background measured from the frames). Raw needs the raw data on disk and reads every frame (minutes, `--workers` processes); the filter and fit do not take its background yet, so stop after the search | ask the human |
+| `--bg-knot` | raw: how far apart (deg 2θ) the background profile's splines are; the log says if the rings leave a knot interval without data (use fewer rings or a smaller knot), and `H_flank` is the background from the rings' flanks, to compare with `H_bg` | the log's background lines |
 | `--bins`, `--fit-factor` | the lit bins (default 0.5 0.25 deg) and the fit's bins as multiples of them (default 2 4: 1 x 1 deg). Keep the defaults unless the orientation grid or the data's sampling calls for others (e.g. simulated data binned 2 x 1 deg); every later stage reads them from the file | ask the human |
 
 Six to eight rings are usually enough; more help small grains and lower symmetry, and each ring costs time in every
 later stage. `--grid-pad` widens the voxel grid for a sample reaching past the scanned range. The grid is fixed here
 for every later stage.
 
-Writes `H`, `H_lit`, `H_saturated` (if any), and the groups `rings`, `scan`, `geometry`, `grid`.
+Writes `H`, `H_lit`, `H_saturated` (if any), and the groups `rings`, `scan`, `geometry`, `grid`; from raw frames also
+`H_bg`, `H_lit_bg`, `H_flank` and the group `background`.
 
-## 2. search: `--lit`, `--etacut`, `--grid`, `--max-chance`
+## 2. search: `--lit`, `--lit-alpha`, `--etacut`, `--grid`, `--max-chance`
 
 Scores every orientation of a grid over the fundamental zone by its completeness: the share of its predicted spots
 that land on lit bins.
@@ -50,6 +53,7 @@ that land on lit bins.
 | Choice | Look at | Function |
 |---|---|---|
 | `--lit` | lit area against the intensity it holds as the cut rises: put the cut near the elbow, where the area falls fast and the intensity slowly | `lit_curve`; `plot_lit` |
+| `--lit-alpha` | raw histograms only (`--lit` is then unused): a bin is lit when a count as high has less than this probability under its background alone (default 1e-3) | ask the human |
 | `--etacut` | intensity per η: reflections near η = 0 and 180° smear in ω by 1/\|sin η\| and are left out | `eta_profile`; `plot_etacut` |
 | `--grid`, `--max-chance` | chance completeness (the median over the grid, where most orientations are wrong) per grid step; then the deviance per step, flat where the data stop telling finer grids apart | `grid_chances`, `grid_deviances`; `plot_grid`, `plot_grid_deviances` |
 

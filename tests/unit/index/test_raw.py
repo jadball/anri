@@ -1,0 +1,154 @@
+"""The histogram from raw frames (anri.index.raw): the background's fit, and the stage on a small raw dataset."""
+
+import os
+import tempfile
+import unittest
+
+import h5py
+import jax.numpy as jnp
+import numpy as np
+
+import anri.index as ix
+import anri.io
+
+A_FE = 2.8665
+PARS = {
+    "y_center": 150.0, "y_size": 75.0, "tilt_y": 0.0, "z_center": 150.0, "z_size": 75.0, "tilt_z": 0.0,
+    "tilt_x": 0.0, "distance": 60e3, "o11": -1, "o12": 0, "o21": 0, "o22": -1,
+    "wavelength": 12.398419843320026 / 43.0, "wedge": 0.0, "chi": 0.0,
+}  # fmt: skip
+SHAPE = (300, 300)
+
+
+def rate(tth):
+    """The synthetic background, counts per pixel and frame at the reference flux: smooth, linear in 2theta."""
+    return 0.5 + 0.05 * (tth - 10.0)
+
+
+class TestFitProfiles(unittest.TestCase):
+    def test_lines_excluded(self):
+        """A profile's background through narrow lines: with the exclusion, the mean over 64 profiles is within 1% of
+        the truth (noise ~0.3% for ~40000 counts per profile and ~15 splines); the lines hold ~7%, which a plain
+        least-squares fit would take into the background."""
+        g = np.random.default_rng(1)
+        T, n, h = 400, 64, 0.02
+        t0 = 4.0
+        Bm = ix.raw.spline_basis(t0, T, h, 1.0)
+        tc = t0 + (np.arange(T) + 0.5) * h
+        N = np.full(T, 1000.0)
+        truth = 0.1 + 0.02 * np.sin(tc)
+        P = g.poisson(N * truth, (n, T)).astype(float)
+        for j in range(n):
+            for c in g.integers(10, T - 10, 3):
+                P[j, c - 1 : c + 2] += 300.0
+        base = np.zeros(T, bool)
+        fit = ix.raw.fit_profiles(P, N, Bm, 1.0 / (N * truth), base, grow=3)
+        est = (fit["coef"] @ Bm.T).mean(0)
+        self.assertLess(np.abs(est / truth - 1).max(), 0.01)
+        plain = ix.raw.fit_profiles(P, N, Bm, 1.0 / (N * truth), base, grow=3, n_iter=0)
+        self.assertGreater((plain["coef"] @ Bm.T).mean() / truth.mean() - 1, 0.04)  # the lines, kept
+        self.assertFalse(fit["changed"].any())
+        self.assertFalse(fit["empty"].any())
+
+
+def _write_raw(tmp, n_rows=2, n_fr=360):
+    """A raw master file and an ImageD11-layout DataSet for it: Poisson background at rate(2theta) x the flux, spots
+    on the first ring, and one pixel there saturated in one frame. Returns the frames [rows, frames, s, f], the flux
+    [rows, frames], every pixel's 2theta, the rate per pixel and the saturated pixel (flat index)."""
+    g = np.random.default_rng(3)
+    cell = {"cell__a": A_FE, "cell__b": A_FE, "cell__c": A_FE, "cell_alpha": 90.0, "cell_beta": 90.0,
+            "cell_gamma": 90.0, "cell_lattice_[P,A,B,C,I,F,R]": 229}  # fmt: skip
+    parfile = anri.io.imaged11.write_pars(os.path.join(tmp, "pars"), PARS, {"Fe": cell})
+    geom = anri.io.imaged11.geom_from_pars(
+        PARS, 0.0, PARS["wavelength"] * 1e-4, 5e-5, 5e-5, sig_beam=0.5, voxel_size=1.0
+    )
+    tth, _ = ix.raw.pixel_tth_eta(geom, SHAPE)
+    lam = rate(tth.reshape(SHAPE).astype(float))
+    ring0 = float(ix.data.ring_table(np.array([A_FE] * 3 + [90.0] * 3), 229, PARS["wavelength"], 1)["tth"][0])
+    on_ring = np.flatnonzero((np.abs(tth - ring0) < 0.05) & (np.abs(np.arange(tth.size) % SHAPE[1] - 150) < 140))
+    om = (np.arange(n_fr) + 0.5) * (360.0 / n_fr)
+    flux = 1.0 + 0.1 * np.sin(np.arange(n_rows * n_fr) / 50.0).reshape(n_rows, n_fr)
+    frames = np.zeros((n_rows, n_fr, *SHAPE), np.uint16)
+    master = os.path.join(tmp, "raw.h5")
+    with h5py.File(master, "w") as h:
+        for k in range(n_rows):
+            for f in range(n_fr):
+                x = g.poisson(lam * flux[k, f]).astype(np.uint16)
+                if f % 18 == 0:  # a spot on the first ring
+                    p = g.choice(on_ring)
+                    s, c = divmod(int(p), SHAPE[1])
+                    x[s - 1 : s + 2, c - 1 : c + 2] += 200
+                frames[k, f] = x
+            if k == 1:
+                frames[k, 100].flat[on_ring[0]] = 65535
+            m = h.create_group(f"{k + 1}.1/measurement")
+            m["eiger"] = frames[k]
+            m["diffrz"], m["diffty"] = om, np.full(n_fr, float(k))
+            m["mon"] = flux[k] * 1000.0
+    dsdir = os.path.join(tmp, "fe", "fe_raw")
+    os.makedirs(dsdir)
+    with h5py.File(os.path.join(dsdir, "fe_raw_dataset.h5"), "w") as h:
+        h["ybincens"] = np.arange(n_rows, dtype=float)
+        h["ybinedges"] = np.arange(n_rows + 1) - 0.5
+        h["obinedges"] = np.linspace(0.0, 360.0, n_fr + 1)
+        h["omega"] = np.tile(om, (n_rows, 1))
+        h["dty"] = np.repeat(np.arange(n_rows, dtype=float)[:, None], n_fr, 1)
+        h["scans"] = np.array([f"{k + 1}.1" for k in range(n_rows)], dtype="S")
+        h.attrs.update(masterfile=master, parfile=parfile, dtymotor="diffty", omegamotor="diffrz", y0=0.5,
+                       detector="eiger")  # fmt: skip
+    return frames, flux, tth, lam, int(on_ring[0])
+
+
+class TestRawStage(unittest.TestCase):
+    def test_raw_histogram(self):
+        """The histogram stage on raw frames: H and H_lit are the raw counts as the sparse path bins pixels (exactly),
+        the exposure is the monitor, the background matches the synthetic one, a saturated pixel's bin is recorded,
+        and the filter refuses the file until the fit models the background."""
+        quiet = lambda m: None
+        with tempfile.TemporaryDirectory() as tmp:
+            frames, flux, tth, lam, sat_px = _write_raw(tmp)
+            out = ix.stages.stage_histogram(tmp, "fe", "raw", os.path.join(tmp, "h.h5"), rings=3, tth_tol=0.15,
+                                            source="raw", monitor="mon", saturation=65535, workers=2,
+                                            log=quiet)  # fmt: skip
+            d = ix.stages.load_histogram(out)
+            sc, n_r, n_k = d["scan"], d["n_rings"], d["scan"]["n_rows"]
+            # the sparse path's binning of the same counts, every pixel a "sparse" pixel
+            s, f = np.divmod(np.arange(tth.size), SHAPE[1])
+            want, want_lit = 0, 0
+            b_e, b_o, n_e, n_o = ix.data.scan_bins(sc)
+            for k in range(n_k):
+                for j in range(frames.shape[1]):
+                    v = frames[k, j].ravel().astype(np.float32)
+                    om = np.full(tth.size, (j + 0.5) * 360.0 / frames.shape[1], np.float32)
+                    x = ix.data.pixel_angles(jnp.asarray(s, jnp.float32), jnp.asarray(f, jnp.float32),
+                                             jnp.asarray(om), d["geom"])  # fmt: skip
+                    tol = jnp.asarray(d["rings"]["tth_tol"], jnp.float32)
+                    rt = jnp.asarray(d["rings"]["tth"], jnp.float32)
+                    row = jnp.full(tth.size, k, jnp.int32)
+                    want = want + np.asarray(ix.data.histogram(x, jnp.asarray(v), row, rt, tol, sc["om0"], b_e, b_o,
+                                                               n_r, n_e, n_o, n_k))  # fmt: skip
+                    want_lit = want_lit + np.asarray(ix.data.histogram(
+                        x, jnp.asarray(v), row * 0, rt, tol, sc["om0"], sc["b_e"], sc["b_o"], n_r, sc["n_e"],
+                        sc["n_o"], 1))  # fmt: skip
+            np.testing.assert_array_equal(np.asarray(d["H"]), want)
+            np.testing.assert_array_equal(np.asarray(d["H_lit"]), want_lit)
+            # exposure: the bin's flux over the median frames per bin (one frame per 1 deg bin here)
+            x = flux / flux.mean()
+            np.testing.assert_allclose(np.asarray(d["scan"]["exposure"]), x, rtol=1e-6)
+            # background: the truth summed over each ring's cells and frames, within 1% (noise ~0.1%)
+            bg = np.asarray(d["bg"]).reshape(n_r, n_e, n_o, n_k)
+            cell = ix.raw.ring_cells(tth, np.zeros_like(tth), d["rings"]["tth"], d["rings"]["tth_tol"], 360.0, 1)
+            for r in range(n_r):
+                truth = lam.ravel()[cell == r].sum() * flux.sum()
+                self.assertLess(abs(bg[r].sum() / truth - 1), 0.01, r)
+            with h5py.File(out, "r") as h:
+                sat = h["H_saturated"][()]
+            self.assertEqual(cell[sat_px], 0)
+            self.assertEqual(len(sat), 1)
+            search = ix.stages.stage_search(out, os.path.join(tmp, "s.h5"), grid=3.0, log=quiet)
+            with self.assertRaises(NotImplementedError):
+                ix.stages.stage_filter(search, os.path.join(tmp, "f.h5"), log=quiet)
+
+
+if __name__ == "__main__":
+    unittest.main()

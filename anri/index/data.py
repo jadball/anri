@@ -851,6 +851,7 @@ def coarsen_scan(scan: dict, g: int) -> dict:
 def dty_offsets(
     frame_dty: ArrayLike, frame_omega: ArrayLike, ybinedges: ArrayLike, gridstep: int, om0: float, b_o: float, n_o: int,
     dty0: float, ystep: float, bin_dty: ArrayLike | None = None, return_exposure: bool = False,
+    frame_weight: ArrayLike | None = None,
 ) -> np.ndarray | tuple:  # fmt: skip
     """Each histogram row's dty, per omega bin, less its nominal dty: where the beam really was.
 
@@ -879,6 +880,9 @@ def dty_offsets(
         Also return each (row, omega bin)'s exposure: its frames over the usual number (the median over bins with
         frames). Binned by their own dty, a helical scan's frames give some bins none and some two rotations' worth;
         the model must know (``scan["exposure"]``)
+    frame_weight
+        [rows, frames] each frame's flux relative to the reference, monitor / its mean: the exposure
+        is then the bin's summed flux over the usual number of frames (:eq:`raw-exposure`, raw counts). Default 1
 
     Returns
     -------
@@ -902,7 +906,9 @@ def dty_offsets(
     off = np.where(c > 0, s / np.maximum(c, 1), 0.0).reshape(n_rows, n_o)
     if not return_exposure:
         return off
-    return off, (c / max(float(np.median(c[c > 0])), 1.0)).reshape(n_rows, n_o) if np.any(c > 0) else c
+    x = c if frame_weight is None else np.bincount(idx, weights=np.asarray(frame_weight, float)[ok],
+                                                   minlength=n_rows * n_o)  # fmt: skip
+    return off, (x / max(float(np.median(c[c > 0])), 1.0)).reshape(n_rows, n_o) if np.any(c > 0) else x
 
 
 def sample_groups(groups: list, n: int = 9) -> list:

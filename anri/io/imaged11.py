@@ -662,6 +662,75 @@ def read_raw_frames(masterfile: str, scan: str, frames: range, detector: str = "
     return x.astype(np.float64).sum(0)
 
 
+def reduce_raw_frames(
+    masterfile: str, group: str, first: int, stop: int, tables: list, detector: str = "eiger", block: int = 32,
+    saturation: float | None = None, count_max: bool = False,
+) -> tuple:  # fmt: skip
+    """Read raw frames of one scan and sum each into fixed bins of pixels: the raw histogram's one pass over the data.
+
+    Each table is a dict: "pos" (flat pixel indices, int64), "idx" (each one's bin, int32), "n" (number of bins),
+    "per_frame" (True: one row per frame; False: summed over the frames read) and "value": "counts" (the counts),
+    "counts_unsaturated" (the counts, 0 where a pixel is at the saturation level) or "saturated" (1 where it is).
+    Decompressing the frames is the cost (bitshuffle in ID11's files), so this runs in worker processes, a block
+    of frames at a time.
+
+    Parameters
+    ----------
+    masterfile
+        The raw data's master file (the DataSet's ``masterfile``)
+    group
+        The scan's group ("1.1")
+    first, stop
+        Frames read, numbered in the group
+    tables
+        As above
+    detector
+        The detector's name in the scan's ``measurement`` group
+    block
+        Frames decompressed at a time
+    saturation
+        Counts at which a pixel is saturated (default: the integer type's largest value)
+    count_max
+        Also count, per pixel, the frames at the integer type's largest value (to find dead pixels)
+
+    Returns
+    -------
+    tuple
+        One array per table ([n_frames, n] or [n]), float32 (float64 when summed over frames), and with
+        ``count_max`` the [n_slow * n_fast] count of frames at the largest value last
+    """
+    import hdf5plugin  # noqa: F401  (registers the bitshuffle filter of ID11's Eiger files)
+
+    out = [np.zeros((stop - first, t["n"]) if t["per_frame"] else t["n"], np.float32 if t["per_frame"] else float)
+           for t in tables]  # fmt: skip
+    at_max = None
+    with h5py.File(masterfile, "r") as h:
+        d = h[f"{group}/measurement/{detector}"]
+        top = np.iinfo(d.dtype).max if np.issubdtype(d.dtype, np.integer) else np.inf
+        sat = top if saturation is None else saturation
+        for f0 in range(first, stop, block):
+            x = d[f0 : min(f0 + block, stop)]
+            b = len(x)
+            flat = x.reshape(b, -1)
+            if count_max:
+                m = (flat == top).sum(0)
+                at_max = m if at_max is None else at_max + m
+            for t, o in zip(tables, out):
+                v = flat[:, t["pos"]]
+                if t["value"] == "saturated":
+                    w = (v >= sat).astype(np.float32)
+                elif t["value"] == "counts_unsaturated":
+                    w = np.where(v >= sat, 0, v).astype(np.float32)
+                else:
+                    w = v.astype(np.float32)
+                if t["per_frame"]:
+                    idx = (t["idx"][None, :] + t["n"] * np.arange(b)[:, None]).ravel()
+                    o[f0 - first : f0 - first + b] = np.bincount(idx, w.ravel(), b * t["n"]).reshape(b, t["n"])
+                else:
+                    o += np.bincount(np.broadcast_to(t["idx"], w.shape).ravel(), w.ravel(), t["n"])
+    return (*out, at_max) if count_max else tuple(out)
+
+
 def read_frame_dty(ds: dict, sparsefile: str | None = None) -> np.ndarray:
     """Each frame's dty: the DataSet's (corrected) dty of its row, plus the motion of dty within the row.
 
