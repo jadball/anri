@@ -88,7 +88,7 @@ Start from these when they fit.
    too coarse for its gradient: make `step` finer, or add `cell_sig_deg`. Separate maxima from real structure (twins,
    cells misoriented beyond the instrument's resolution, a few cells or grains filling the ray) are right.
 6. **Make it as hard as the data.** Render with the data's optics and counts (prepare's `--optics` and
-   `--density`, render's `--cut`), and with absorption (`--cif` or `--mu`), so that the faint ends of the bananas
+   `--density`, render's `--cut`), and with absorption (`--phases` with CIFs, or `--mu`), so that the faint ends of the bananas
    are lost to the cut as in real data.
 
 ## Recording it

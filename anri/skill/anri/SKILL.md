@@ -69,8 +69,12 @@ python -m anri.index populations <sample>_<dataset>_fit.h5          # -> ..._pop
 ```
 
 The dataset is ImageD11's layout: `{analysisroot}/{sample}/{sample}_{dataset}/{sample}_{dataset}_dataset.h5`, with
-the geometry and phase from its `pars.json` (`--parfile`, `--phase`). `run` does all five in one go, once the options
-are known.
+the geometry from its `pars.json` (`--parfile`). The phases are one table, name to CIF, that every stage of every
+command shares: `[phases]` in the parameter file (`Ni = "Ni.cif"`), or `--phases Ni=Ni.cif,TiN=TiN.cif`; the first is
+the main phase, and the one indexed unless `--phase` names another. Each CIF is the phase's only source of lattice,
+space group and structure: never override a lattice, write a new CIF (`anri.io.phases.write_cif`). Ask the human for
+the CIFs; a `.par` may stand in for a missing one (`|F|^2 = 1`, no absorption), and with no table the phases of
+`pars.json` are used. `run` does all five in one go, once the options are known.
 
 If the geometry is only the motors' first guess, calibrate first ([calib](references/calib.md)): fit the powder
 rings on the dataset's own pixels (`python -m anri.calib rings`), index with the `pars.json` they give, fit the

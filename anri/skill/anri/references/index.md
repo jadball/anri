@@ -18,7 +18,7 @@ d = ix.stages.load_histogram("<sample>_<dataset>_histogram.h5")
 The plots (`anri.index.plots`) draw them: `update = plot_x(fig, diag)` draws once, and `update(**values)` redraws
 for other option values. Save the figure with `fig.savefig` and look at it.
 
-## 1. histogram: `--rings`, `--tth-tol`, `--cif`, `--monitor`, `--gridstep`, `--saturation`, `--detector-mask`, `--pol-factor`, `--intensity`, `--bins`, `--fit-factor`, `--data`, `--bg-knot`, `--workers`
+## 1. histogram: `--phases`, `--phase`, `--rings`, `--tth-tol`, `--monitor`, `--gridstep`, `--saturation`, `--detector-mask`, `--pol-factor`, `--intensity`, `--bins`, `--fit-factor`, `--data`, `--bg-knot`, `--workers`
 
 The one pass over the whole dataset: every pixel binned into the lit histogram and the fit's histogram. Re-run it
 after changing the rings.
@@ -31,7 +31,7 @@ after changing the rings.
 | `--monitor` | intensity per dty row: steps from one row to the next are flux changes between the rows' scans | `row_profile`; `plot_rows` |
 | `--gridstep` | the number of voxels the fit can afford: rows summed in groups make voxels larger and the fit much cheaper | the log's `memory:` line |
 | `--saturation` | the detector's saturation count; saturated bins become lower bounds in the fit | ask the human |
-| `--cif` | structure factors for intensities, and the attenuation the fit's absorption uses | ask the human for the phase |
+| `--phases`, `--phase` | each phase's CIF: its lattice, space group, structure factors and the attenuation the fit's absorption uses; `--phase` the one indexed (default: the first). A CIF in a non-standard setting is refused: transform it | ask the human for the phases and their CIFs |
 | `--pol-factor` | the beam's degree of horizontal polarisation, in the predicted intensities (default 1, a synchrotron) | ask the human for a lab source |
 | `--intensity` | the predicted intensities' factors besides \|F\|²: `lorentz_polarisation` for real data; `polarisation` or `none` only for data simulated without them (a flat profile in \|sin η\| where the Lorentz factor would make it rise towards the rotation axis) | ask the human how simulated data were made |
 | `--data` | `sparse` (the segmented pixels) or `raw` (the raw frames from the DataSet's master file: exact counts, nothing cut, and the background measured from the frames). Raw needs the raw data on disk and reads every frame (minutes, `--workers` processes); the later stages fit with its background as a known offset and no censoring (`--censor` is ignored) | ask the human |
@@ -109,7 +109,7 @@ Fits each voxel's occupancy of orientations by MLEM, every voxel jointly, coarse
 `--refine-to 0 --levels 0` fits the filter's grid orientations as they are, on the dty step: the map
 `python -m anri.calib fit` needs (it refuses refined orientations). Time grows with voxels × candidates × reflections
 × iterations, per level; the coarse first level is cheap. More iterations sharpen thin features. Absorption is
-modelled when the histogram had `--cif` or the fit gets `--mu`; the log says which.
+modelled when the histogram's phase had a CIF or the fit gets `--mu`; the log says which.
 
 Writes `f` and `cand` (occupancies and orientation indices per voxel), `U` (the last level's orientations), `comp`,
 `pos`, `mask`, `seen` (each voxel's fraction of directions in a scanned row), and per dty row `row_data`, `row_model` and `row_ratio`; `support` with `--mask auto`; and with
@@ -142,14 +142,13 @@ part of the turn (reflections at the other directions never recorded for it).
 
 ## phases: a map of each phase without orientations (a check, not a stage of the indexer)
 
-`python -m anri.index phases <analysisroot> <sample> <dataset> --phases Ni,Ni3Nb --cifs Ni=Ni.cif,Ni3Nb=Ni3Nb.cif`
+`python -m anri.index phases <analysisroot> <sample> <dataset> --phases Ni=Ni.cif,Ni3Nb=Ni3Nb.cif`
 maps each phase's volume per voxel from its rings summed over eta and the turn, with no orientation (theory page:
 phases). Use it when the fit leaves light unexplained, to tell grains the indexer missed from another phase.
 
 | Choice | Look at |
 |---|---|
-| `--phases` | the phases in pars.json that may be in the sample, the main one first: its rings set the windows' widths (`--tth-tol` to fix them) |
-| `--cif` | one per phase: without it a phase's volume is not on the others' scale |
+| `--phases` | every phase that may be in the sample, name to CIF, the main one first: its rings set the windows' widths (`--tth-tol` to fix them). A phase without a CIF (a `.par`) has `\|F\|^2 = 1`: its volume is not on the others' scale |
 | `--tth-max` | `--check` logs every window and the rings it holds: a window shared by two phases is split only through their other windows |
 | `--mask` | the sample's mask, as the fit's: without one, air voxels take light the model leaves out and their fractions are noise |
 

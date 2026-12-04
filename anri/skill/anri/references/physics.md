@@ -65,7 +65,7 @@ ask.
 - The sparse data are thresholded by segmentation: the faint ends and tails of a peak can be missing. An empty bin is
   censored, not zero (`--censor`).
 - Intensities can be normalised to a monitor counter (`--monitor`). Absorption along the incoming and diffracted
-  paths can matter (the fit models it from `--cif` or `--mu`); extinction is ignored.
+  paths can matter (the fit models it from the phase's CIF or `--mu`); extinction is ignored.
 
 ## Consequences for a report
 

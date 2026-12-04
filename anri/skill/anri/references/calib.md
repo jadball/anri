@@ -24,7 +24,8 @@ the options). It needs the geometry only roughly (each spot's radial direction a
 
 ## Before you run it
 
-1. **Ask the human** whether the sample is a calibrant (a certified lattice, given with `--lattice`) and what the
+1. **Ask the human** whether the sample is a calibrant (a certified lattice: index it with a CIF of that lattice,
+   `anri.io.phases.write_cif`; the reference is always the phase's CIF) and what the
    energy was. A calibrant frees the wavelength (the `--free` default); any other sample frees `lattice`, its scale,
    instead: the two cannot both be free. Ask also for the detector's distortion files and mask, if the DataSet does
    not name them.
@@ -52,7 +53,7 @@ the options). It needs the geometry only roughly (each spot's radial direction a
 | detector | `--min-counts`, `--max-spots`, `--window` | the radial profile: the wing shows as data above the one Gaussian 1-4 px out; a window of about 4 wing sd either side; a few hundred spots | `detector_profile`; `plot_detector_profile` |
 | detector | `--split-tth` | the fits below and above it (the profile plot's title, and `low_*`, `high_*` in the results): a detector's response is the same in pixels on every ring. A wing that grows with 2theta is the sample's (strain spread, thermal diffuse scattering), not the detector's | `detector_profile`; `plot_detector_profile` |
 | fit | `--min-occ` | the histogram of the fit file's occupancies over the largest: the occupied orientations stand apart from a floor of near-zero candidates. Put the cut in the gap; each voxel should keep nearly all its occupancy | `read_occupancy`, `occupancy_kept`; `plot_min_occ` |
-| fit | `--tols`, `--lattice` | each peak's distance of (h, k, l) from integers at the starting geometry: real matches pile up near 0 above a floor of chance matches. The first tolerance takes in the whole pile and little of the floor. No pile: the geometry is too far off, the lattice is wrong, or the peaks are not this scan's | `match_distances` on `anri.calib.stages.load_inputs`; `plot_match` |
+| fit | `--tols` | each peak's distance of (h, k, l) from integers at the starting geometry: real matches pile up near 0 above a floor of chance matches. The first tolerance takes in the whole pile and little of the floor. No pile: the geometry is too far off, the lattice is wrong, or the peaks are not this scan's | `match_distances` on `anri.calib.stages.load_inputs`; `plot_match` |
 | fit | `--extra-rounds` | the log's line per round of how far each parameter moved, in its error bars. A `WARNING` that the last round still moved one by more than 1 sigma: the errors quoted are too small | |
 | fit | `--row-step` | on a CPU, every Nth dty row (e.g. 10): matching costs in proportion to the peaks | |
 | fit | `--min-peaks`, `--clip`, `--iter` | the strain left and the residuals (below) | `read_calib`, `residual_trends`, `strain_left` |
@@ -89,6 +90,8 @@ the options). It needs the geometry only roughly (each spot's radial direction a
 The calib file, the commands that remake it from the dataset (`anri.calib.stages.commands`: rings, pars, the
 indexer's run and fit; `pars.json` names the file it was written from, so the indexer's histogram stage links the
 rings into the chain), the `pars.json` written from it (`anri.calib.stages.write_pars`, as `python -m anri.calib
-pars`), the free parameters with their errors, the
+pars`, with the phase's CIF at the calibrated lattice beside it when the lattice scale was free), the free parameters
+with their errors, the
 residual and strain-left checks above, and any `WARNING` in the log. Then index again with the new `pars.json`
-(`--parfile`): the map was made with the old geometry.
+(`--parfile`), and its `<phase>.cif` in `[phases]` if the lattice scale was free: the map was made with the old
+geometry.
