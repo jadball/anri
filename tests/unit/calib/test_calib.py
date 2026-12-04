@@ -116,8 +116,7 @@ class TestRunCommand(unittest.TestCase):
         from anri.calib.stages import run_command, stage_fit
         from anri.io.provenance import write_provenance
 
-        values = {"peaks": "/data/a b/pks.h5", "lattice": [5.43, 5.43, 5.43, 90.0, 90.0, 90.0],
-                  "free": ["distance", "y_center", "lattice"], "tols": [0.2, 0.05], "n_iter": 7, "min_occ": 0.05}  # fmt: skip
+        values = {"peaks": "/data/a b/pks.h5", "free": ["distance", "y_center", "lattice"], "tols": [0.2, 0.05], "n_iter": 7, "min_occ": 0.05}  # fmt: skip
         params = inspect.signature(stage_fit).parameters
         opts = {k: values.get(k, p.default) for k, p in params.items()
                 if p.kind == p.KEYWORD_ONLY and k not in ("command", "log")}  # fmt: skip
@@ -135,7 +134,6 @@ class TestRunCommand(unittest.TestCase):
                 self.assertEqual(args.source, source)
                 self.assertEqual(args.out, None if out is None else path)
                 self.assertEqual(args.peaks, opts["peaks"])
-                self.assertEqual(args.lattice, opts["lattice"])
                 self.assertEqual([k for k in args.free.split(",") if k], opts["free"])  # as main parses it
                 self.assertEqual([float(t) for t in args.tols.split(",") if t], opts["tols"])
                 for k in ("n_iter", "clip", "min_occ", "min_peaks"):
@@ -205,12 +203,13 @@ class TestChain(unittest.TestCase):
             with h5py.File(rings_file, "w") as h:
                 write_provenance(h, "rings", None, {"source": "x.h5", "tols": [0.2, 0.1], "span": [0.7, 1.4]},
                                  {"dataset_file": "/d/si_x_dataset.h5", "image": "", "parfile": start, "phase": "Si",
-                                  "lattice": [5.43] * 3 + [90.0] * 3})  # fmt: skip
+                                  "space_group": 227, "lattice": [5.43] * 3 + [90.0] * 3})  # fmt: skip
                 g = h.create_group("geometry")
                 for k, v in TRUE.items():
                     g.attrs[k] = v
                 g.attrs["lattice_scale"] = 1.0
             parfile = write_pars(rings_file, os.path.join(tmp, "rings_pars"))
+            self.assertFalse(os.path.exists(os.path.join(tmp, "rings_pars", "Si.cif")))  # read from a .par: no CIF
             self.assertEqual(io.read_pars_source(parfile)["file"], os.path.abspath(rings_file))
             self.assertEqual(io.read_pars_json(parfile)[1], "Si")  # ImageD11's entries are unchanged
             logged = []
@@ -250,6 +249,43 @@ class TestChain(unittest.TestCase):
             self.assertIsNone(_pars_source(parfile, logged.append))
             self.assertIn("not there", logged[-1])
             self.assertEqual(read_provenance(calib_file)["stage"], "calib")
+
+
+class TestWriteCif(unittest.TestCase):
+    def test_pars_write_the_phase_cif(self):
+        """pars writes the phase's CIF, from the text the stage recorded, with its lattice scaled by the fitted scale."""
+        import os
+        import tempfile
+        import warnings
+
+        import h5py
+
+        import anri.io.imaged11 as io
+        from anri.calib.stages import write_pars
+        from anri.io import phases
+        from anri.io.provenance import write_provenance
+
+        warnings.simplefilter("ignore")
+        cif = os.path.join(os.path.dirname(__file__), "..", "..", "data", "cif", "Si.cif")
+        with tempfile.TemporaryDirectory() as tmp:
+            loaded = phases.load({"Si": cif})
+            lp = loaded["Si"]["lattice"]
+            calib_file = os.path.join(tmp, "si_calib.h5")
+            with h5py.File(calib_file, "w") as h:
+                write_provenance(h, "rings", None, {}, {"phase": "Si", "space_group": 227, "lattice": list(lp)})
+                phases.write(h, loaded)
+                g = h.create_group("geometry")
+                for k, v in TRUE.items():
+                    g.attrs[k] = v
+                g.attrs["lattice_scale"] = 1.001
+            parfile = write_pars(calib_file, os.path.join(tmp, "pars"))
+            back = phases.load({"Si": os.path.join(tmp, "pars", "Si.cif")})["Si"]
+            cell = io.read_par(os.path.join(tmp, "pars", "Si.par"))
+        want = lp * np.r_[1.001, 1.001, 1.001, 1, 1, 1]
+        np.testing.assert_allclose(back["lattice"], want, rtol=4 * np.finfo(float).eps)
+        self.assertEqual(back["space_group"], 227)
+        self.assertEqual(io.lattice_from_cell(cell)[1], 227)
+        self.assertTrue(parfile.endswith("pars.json"))
 
 
 if __name__ == "__main__":

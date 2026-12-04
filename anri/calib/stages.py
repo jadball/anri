@@ -41,7 +41,7 @@ def select_occupancy(f: np.ndarray, min_occ: float) -> np.ndarray:
     return f > min_occ * f.max()
 
 
-def load_inputs(fit_file: str, peaks: str | None = None, lattice: list | None = None, min_occ: float = 0.01) -> dict:
+def load_inputs(fit_file: str, peaks: str | None = None, min_occ: float = 0.01) -> dict:
     """Read what :func:`stage_fit` starts from: the peaks, the indexed map and the starting geometry.
 
     The map must be an ``anri.index`` fit of the search grid's orientations (``python -m anri.index fit
@@ -52,7 +52,7 @@ def load_inputs(fit_file: str, peaks: str | None = None, lattice: list | None = 
 
     Parameters
     ----------
-    fit_file, peaks, lattice, min_occ
+    fit_file, peaks, min_occ
         See :func:`stage_fit`
 
     Returns
@@ -60,7 +60,7 @@ def load_inputs(fit_file: str, peaks: str | None = None, lattice: list | None = 
     dict
         "peaks" (:func:`anri.io.imaged11.read_peaks`) and "peaks_file"; the map as :func:`anri.calib.fit.match` takes
         it: "ubi" [G, 3, 3], "grid_o", "grid_w" (occupancies below min_occ x the largest left out) and "step" (the
-        voxel size); "lattice" (the reference, a, b, c, alpha, beta, gamma) and its "B"; "pars" (the starting
+        voxel size); "lattice" (the reference: the indexed phase's, from its CIF) and its "B"; "pars" (the starting
         parameters, :func:`anri.calib.fit.base_pars`); "histogram" and "fit" (the resolved provenance of those stages)
     """
     import anri.io.imaged11 as io
@@ -83,7 +83,7 @@ def load_inputs(fit_file: str, peaks: str | None = None, lattice: list | None = 
     if not pks_file:
         msg = f"{hr['dataset_file']} names no peaks table: give it with peaks"
         raise ValueError(msg)
-    lpars = np.asarray(lattice if lattice is not None else hr["lattice"], float)
+    lpars = np.asarray(hr["lattice"], float)
     B = np.asarray(lpars_to_B(lpars))
     with h5py.File(fit_file, "r") as h:
         U, f, cand = h["U"][()], h["f"][()], h["cand"][()]
@@ -107,14 +107,15 @@ def load_inputs(fit_file: str, peaks: str | None = None, lattice: list | None = 
 
 
 def stage_fit(
-    fit_file: str, out: str | None = None, *, peaks: str | None = None, lattice: list | None = None,
-    free: tuple = FREE, tols: tuple = (0.1, 0.05, 0.025, 0.025), n_iter: int = 10, clip: float = 4.0,
+    fit_file: str, out: str | None = None, *, peaks: str | None = None, free: tuple = FREE, tols: tuple = (0.1, 0.05, 0.025, 0.025), n_iter: int = 10, clip: float = 4.0,
     extra_rounds: int = 6, row_step: int = 1,
     min_occ: float = 0.01, min_peaks: int = 20, command: str | None = None, log: Callable = print,
 ) -> str:  # fmt: skip
     """Calibrate the geometry on a scan of an indexed sample.
 
-    The starting geometry and the phase are those the map was indexed with (the histogram stage's ``pars.json``).
+    The starting geometry and the phase are those the map was indexed with (the histogram stage's ``pars.json`` and
+    phase). The reference lattice is the phase's, from its CIF: a calibrant's certified lattice is a CIF of its own
+    (:func:`anri.io.phases.write_cif`), indexed with.
     Its orientations and occupancies place each peak's scattering origin; each orientation is refitted with the
     geometry. Wedge, chi and y0 stay fixed.
 
@@ -131,8 +132,6 @@ def stage_fit(
         Output file (default: the input's name with ``_calib``)
     peaks
         ImageD11 peaks table (default: the DataSet's ``pksfile``)
-    lattice
-        Reference lattice (a, b, c, alpha, beta, gamma), e.g. a calibrant's certified one (default: the phase's)
     free
         Free parameters, from :data:`anri.calib.fit.GEOMETRY`. A calibrant (known lattice) frees "wavelength"; any
         other sample (known wavelength) frees "lattice", its scale, instead: they cannot both be free
@@ -164,9 +163,9 @@ def stage_fit(
     from . import fit
 
     log, lines = recorder(log)
-    options = {"peaks": peaks, "lattice": lattice, "free": list(free), "tols": list(tols), "n_iter": n_iter,
+    options = {"peaks": peaks, "free": list(free), "tols": list(tols), "n_iter": n_iter,
                "clip": clip, "extra_rounds": extra_rounds, "row_step": row_step, "min_occ": min_occ, "min_peaks": min_peaks}  # fmt: skip
-    d = load_inputs(fit_file, peaks, lattice, min_occ)
+    d = load_inputs(fit_file, peaks, min_occ)
     hr, pk, B, lpars, pars0 = d["histogram"], d["peaks"], d["B"], d["lattice"], d["pars"]
     if row_step > 1:
         pk = {k: v[pk["row"] % row_step == 0] for k, v in pk.items()}
@@ -198,7 +197,8 @@ def stage_fit(
             + f"; chi2 x {st['chi2_ratio']:.3f}")  # fmt: skip
 
     resolved = {"dataset_file": hr["dataset_file"], "peaks_file": pks_file, "parfile": hr["parfile"],
-                "phase": hr["phase"], "space_group": hr["space_group"], "lattice": lpars.tolist(), "y0": y0,
+                "phase": hr["phase"], "phase_file": hr["phase_file"], "space_group": hr["space_group"],
+                "lattice": lpars.tolist(), "y0": y0,
                 "voxel_size": step, **{f"start_{k}": pars0[k] for k in fit.GEOMETRY}}  # fmt: skip
     m = res["matched"]
     with h5py.File(out, "w") as h:
@@ -230,8 +230,8 @@ def stage_fit(
 
 
 def stage_rings(
-    source: str, out: str | None = None, *, parfile: str | None = None, phase: str | None = None,
-    detector_mask: str | None = None, spatial: tuple | None = None, scans: int | None = None, threshold: float = 0.0,
+    source: str, out: str | None = None, *, parfile: str | None = None, phases: str | dict | None = None,
+    phase: str | None = None, detector_mask: str | None = None, spatial: tuple | None = None, scans: int | None = None, threshold: float = 0.0,
     free: tuple = ("distance", "y_center", "z_center", "tilt_y", "tilt_z"), tols: tuple = (0.2, 0.1),
     n_iter: int = 30, n_eta: int = 360, clip: float = 4.0, merge: float = 1e-4, search: bool = True,
     max_shift: float = 200.0, span: tuple = (0.7, 1.4), command: str | None = None,
@@ -252,9 +252,12 @@ def stage_rings(
         Output file (default: ``<sample>_<dataset>_rings.h5``, or the image's name with ``_rings.h5``, in the working
         directory)
     parfile
-        ``pars.json`` with the starting geometry and the phase (default: the DataSet's; needed for an image)
+        ``pars.json`` (or a ``.par``) with the starting geometry (default: the DataSet's; needed for an image)
+    phases
+        The phases, name to CIF (:mod:`anri.io.phases`: a dict, ``NAME=PATH,NAME=PATH`` or a parameter file's
+        ``[phases]``); a ``.par`` for a phase without one. Default: pars.json's phases
     phase
-        The phase whose rings are fitted (default: the only one in parfile)
+        The phase whose rings are fitted (default: the first)
     detector_mask
         Detector mask, non-zero for masked pixels (default: the DataSet's maskfile; none: every pixel measured)
     spatial
@@ -287,11 +290,14 @@ def stage_rings(
         searches' curves ("search"; :func:`anri.calib.diagnostics.read_rings` reads them all)
     """
     import anri.io.imaged11 as io
+    import anri.io.phases as io_phases
 
     from . import fit, rings
 
     log, lines = recorder(log)
-    options = {"source": source, "parfile": parfile, "phase": phase, "detector_mask": detector_mask,
+    table = io_phases.parse(phases)
+    options = {"source": source, "parfile": parfile, "phases": table if table is not None else phases, "phase": phase,
+               "detector_mask": detector_mask,
                "spatial": list(spatial) if spatial else None, "scans": scans, "threshold": threshold,
                "free": list(free), "tols": list(tols), "n_iter": n_iter, "n_eta": n_eta, "clip": clip,
                "merge": merge, "search": search, "max_shift": max_shift, "span": list(span)}  # fmt: skip
@@ -315,7 +321,7 @@ def stage_rings(
         import fabio
 
         if not parfile:
-            msg = "an image needs parfile (pars.json with the starting geometry and the phase)"
+            msg = "an image needs parfile (pars.json, or a .par, with the starting geometry)"
             raise ValueError(msg)
         mask_file = detector_mask
         image = np.asarray(fabio.open(source).data, np.float64)
@@ -332,11 +338,22 @@ def stage_rings(
         raise ValueError(msg)
     out = out or default_out
     parfile = os.path.abspath(parfile)
-    check_out(out, [*inputs, parfile, mask_file])
-    geo, phase, cell = io.read_pars_json(parfile, phase)
-    lpars, sg = io.lattice_from_cell(cell)
+    geo = io.read_geometry(parfile)
+    if table is None:
+        if not parfile.endswith(".json"):
+            msg = f"no phases: give them (a table of CIFs), or a pars.json that names them, not {parfile}"
+            raise ValueError(msg)
+        table = io_phases.from_pars(parfile)
+        log(f"phases: none given, those of {parfile} (no CIFs)")
+    loaded = io_phases.load(table, log)
+    phase = phase or next(iter(loaded))
+    if phase not in loaded:
+        msg = f"phase {phase!r} is not one of the phases {list(loaded)}"
+        raise ValueError(msg)
+    lpars, sg = loaded[phase]["lattice"], loaded[phase]["space_group"]
+    check_out(out, [*inputs, parfile, mask_file, *(p["file"] for p in loaded.values())])
     pars0 = fit.base_pars(geo, 0.0)
-    log(f"pars {parfile}: phase {phase}, lattice {', '.join(f'{v:g}' for v in lpars)}, space group {sg}")
+    log(f"pars {parfile}; rings of phase {phase}")
     log("start: " + ", ".join(f"{k} {pars0[k]:.7g}" for k in (*free, "wavelength")))
 
     if is_ds:
@@ -372,11 +389,12 @@ def stage_rings(
 
     resolved = {"dataset_file": os.path.abspath(source) if is_ds else "",
                 "sparsefile": ds["sparsefile"] if is_ds else "", "image": "" if is_ds else os.path.abspath(source),
-                "parfile": parfile, "phase": phase, "space_group": sg, "lattice": lpars.tolist(), "detector_mask": mask_file or "", "spatial_correction": spatial_src,
+                "parfile": parfile, "phase": phase, "phase_file": loaded[phase]["file"], "space_group": sg, "lattice": lpars.tolist(), "detector_mask": mask_file or "", "spatial_correction": spatial_src,
                 "n_scans": len(groups) if is_ds else 0, "tth_max": tth_max, "n_rings": len(ds_r),
                 **{f"start_{k}": pars0[k] for k in fit.GEOMETRY if k != "lattice"}}  # fmt: skip
     with h5py.File(out, "w") as h:
         write_provenance(h, "rings", None, options, resolved, command)
+        io_phases.write(h, loaded)
         g = h.create_group("geometry")
         for k, v in fit.imaged11_pars(res["pars"]).items():
             g.attrs[k] = v
@@ -549,22 +567,40 @@ def stage_detector(
 
 
 def write_pars(calib_file: str, folder: str) -> str:
-    """Write a calibration (:func:`stage_fit` or :func:`stage_rings`) as ImageD11 parameter files (``geometry.par``, ``<phase>.par``, ``pars.json``) in folder.
+    """Write a calibration (:func:`stage_fit` or :func:`stage_rings`) as parameter files in folder.
 
-    The phase's cell is the reference lattice, scaled by the fitted lattice scale if it was free. ``pars.json``
+    ImageD11's ``geometry.par``, ``<phase>.par`` and ``pars.json``, and, where the phase came from a CIF, the CIF to
+    index with next, ``<phase>.cif``: the phase's structure (from the CIF's text recorded in the provenance) with its
+    lattice scaled by the fitted lattice scale, if it was free (:func:`anri.io.phases.write_cif`). ``pars.json``
     names the calibration file, so that the indexer's histogram stage, given it, records the calibration as its
     source (:func:`anri.io.imaged11.write_pars`). Returns the path of ``pars.json``.
     """
+    import tempfile
+
     import anri.io.imaged11 as io
+    import anri.io.phases as io_phases
 
     r = read_provenance(calib_file)["resolved"]
     with h5py.File(calib_file, "r") as h:
         geometry = {k: (v.item() if hasattr(v, "item") else v) for k, v in h["geometry"].attrs.items()}
     scale = float(geometry.pop("lattice_scale"))
-    _, name, cell = io.read_pars_json(r["parfile"], r["phase"])
     a = np.asarray(r["lattice"], float) * np.r_[scale, scale, scale, 1.0, 1.0, 1.0]
-    cell = {**cell, **io.cell_from_lattice(a, io.lattice_from_cell(cell)[1])}
-    return io.write_pars(folder, geometry, {name: cell}, source=calib_file)
+    name = r["phase"]
+    path = io.write_pars(folder, geometry, {name: io.cell_from_lattice(a, int(r["space_group"]))}, source=calib_file)
+    # the phase as read: the calibration's own provenance (rings), else its histogram stage's (fit)
+    for f in chain(calib_file):
+        with h5py.File(f, "r") as h:
+            read = io_phases.read(h)
+        if name in read:
+            break
+    ph = read.get(name)
+    if ph is not None and ph["kind"] == "cif":
+        with tempfile.TemporaryDirectory() as tmp:
+            src = os.path.join(tmp, f"{name}.cif")
+            with open(src, "w") as f:
+                f.write(ph["text"])
+            io_phases.write_cif(src, os.path.join(folder, f"{name}.cif"), a)
+    return path
 
 
 def run_command(path: str) -> str:
@@ -577,6 +613,8 @@ def run_command(path: str) -> str:
     """
     import shlex
 
+    import anri.io.phases
+
     from .__main__ import parser
 
     p = read_provenance(path)
@@ -584,6 +622,10 @@ def run_command(path: str) -> str:
     if p["stage"] == "rings":
         r = p["resolved"]
         opts["parfile"] = r["parfile"]  # as resolved: an absolute path
+        with h5py.File(path, "r") as h:  # the phases as read: absolute paths
+            read = anri.io.phases.read(h)
+        if read:
+            opts["phases"] = [f"{n}={ph['file']}" for n, ph in read.items()]
         args = [r["dataset_file"] or r["image"], "--out", os.path.abspath(path)]
         return shlex.join(command_line(parser(), "rings", args, opts))
     args = [p["source"]]
