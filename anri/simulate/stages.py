@@ -891,9 +891,9 @@ def _record_jit() -> Callable:
     import jax
     import jax.numpy as jnp
 
-    def uniforms(keys: jax.Array, i: int | jax.Array, n: int) -> jax.Array:
-        """[m, n] uniforms in [0, 1) from each cell's key folded with i (a draw's own stream)."""
-        return jax.vmap(lambda k: jax.random.uniform(jax.random.fold_in(k, i), (n,)))(keys)
+    def uniforms(keys: jax.Array, i: int | jax.Array, n: int, dtype: Any) -> jax.Array:  # noqa: ANN401
+        """[m, n] uniforms in [0, 1) from each cell's key folded with i (a draw's own stream), in lam's dtype."""
+        return jax.vmap(lambda k: jax.random.uniform(jax.random.fold_in(k, i), (n,), dtype))(keys)
 
     def _poisson(keys: jax.Array, lam: jax.Array) -> jax.Array:
         """One Poisson count per cell [m], each from its own key: inversion below lam = 10, else rejection.
@@ -907,7 +907,7 @@ def _record_jit() -> Callable:
         small = lam < 10.0
         lam_s = jnp.where(small, lam, 0.0)
         k_max = jnp.ceil(lam_s + 12.0 * jnp.sqrt(lam_s) + 12.0)
-        u = uniforms(keys, 0, 1)[:, 0]
+        u = uniforms(keys, 0, 1, lam.dtype)[:, 0]
 
         def inv_cond(c: tuple) -> jax.Array:
             return jnp.any(c[4])
@@ -936,7 +936,7 @@ def _record_jit() -> Callable:
 
         def rej_body(c: tuple) -> tuple:
             j, k_out, done = c
-            uv = uniforms(keys, j + 1, 2)
+            uv = uniforms(keys, j + 1, 2, lam.dtype)
             uu, v = uv[:, 0] - 0.5, uv[:, 1]
             us = 0.5 - jnp.abs(uu)
             k = jnp.floor((2 * a / us + b) * uu + lam_r + 0.43)
