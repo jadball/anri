@@ -106,6 +106,16 @@ many frames. Within a bin of :math:`2\theta` the background is taken at the bin'
 background smooth over a degree, the midpoint rule's error, :math:`h^2 \ell''/24` per pixel, is negligible. The
 flank estimate (below) checks the separable model per (ring, :math:`\eta` bin).
 
+**Ring tolerances from raw frames.** For sparse data a ring's tolerance is measured with the background taken from
+the outer fifth of its window (:doc:`indexing`, ring tolerances). In raw frames that edge still holds the ring's own
+tails, so the background is overestimated and the window cut short: on z45 the tails of 200, 311 and 222 ran well
+outside their windows. Here the tolerance is measured on the sampled frames' fine profile less the fitted background
+(below): first fitted with the provisional windows, then refitted with the tolerances so measured, whose windows the
+cells and the exclusion then share. Another phase's line inside a window still widens that ring's tolerance: nothing
+in the profile tells it from the ring's tail.
+
+**Code:** :func:`anri.index.data.ring_widths` (its ``background``), :func:`anri.index.raw.raw_histograms`.
+
 Measuring the profile: lines are narrow, the background is wide
 ---------------------------------------------------------------
 
@@ -201,7 +211,7 @@ histogram stage refuses such a set of rings (fewer rings, or a smaller ``bg_knot
 The :math:`\eta` shape :math:`g_e` comes from the sampled frames (the same frames the ring tolerances are measured
 on, :func:`anri.index.data.sample_groups`). Their profile summed over :math:`\eta` is fitted as above, giving the mean
 rate per pixel :math:`\bar\ell(t)`; then each :math:`\eta` bin's profile, with the same exclusions, as that rate
-times a quadratic in :math:`2\theta`, :math:`R_e(t) = \bar\ell(t)(a_e + b_e u + c_e u^2)`, :math:`u` running from -1
+times a straight line in :math:`2\theta`, :math:`R_e(t) = \bar\ell(t)(a_e + b_e u)`, :math:`u` running from -1
 to 1 over the profile's range, and
 
 .. math::
@@ -211,10 +221,11 @@ to 1 over the profile's range, and
 
 which meets the normalisation of :eq:`raw-background`.
 
-**Anri's choice:** three numbers per :math:`\eta` bin, not a spline each. What changes the background with
+**Anri's choice:** two numbers per :math:`\eta` bin, not a spline each. What changes the background with
 :math:`\eta` (polarisation, absorption of the scattered beam in the sample) changes slowly with :math:`2\theta`, and an
 :math:`\eta` bin cut by module gaps or the detector's edge has too few pixels off the rings to fix a spline of its own:
-on a synthetic detector half off the edge, free splines made :math:`g` reach :math:`4 \times 10^6`. An :math:`\eta`
+on a synthetic detector half off the edge, free splines made :math:`g` reach :math:`4 \times 10^6`, and a quadratic
+reached 4 where the kept bins lay at one end of the range only; a straight line cannot run away so. An :math:`\eta`
 bin with no measured pixel off the rings gets :math:`g_e = 1` (logged). Sharp shadows (a beamstop's arm, a sample
 holder) are not modelled.
 
@@ -253,6 +264,10 @@ What is left out
 - **The fit with the background**: the later stages take :math:`b_B` as a known offset, :math:`\mu_B = (Af)_B + b_B`,
   and no censoring (to be written in :doc:`likelihood`; not built yet).
 - **Pile-up, double counting**: as :doc:`recording`.
+- **A beam tail lighting the whole sample.** On z45 of Ni_ST_B (Al CRLs), rows where the beam's core misses the sample
+  still show its rings at the sample's own 2theta, about 10 % of a central row's ring light, flat within 20 % from 0
+  to 150 µm beyond the sample's edge, rotating with the sample: a faint, broad part of the beam. It is light from the
+  sample through a beam profile the model does not have, not background, and :math:`b` does not contain it.
 - **The background's statistical error**: :math:`\ell_j` is fitted from about :math:`10^5` counts per frame, so its
   relative error is of order :math:`10^{-2}` per knot interval, below the bins' own Poisson error.
 - **A background that is not separable** in :math:`\eta` and frame (above): checked, not modelled.

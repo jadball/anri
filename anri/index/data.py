@@ -313,8 +313,9 @@ def powder_pattern(
 
 
 def ring_widths(
-    prof: ArrayLike, lo: float, step: float, ring_tth: ArrayLike, frac: float = 0.95, max_hw: float = 0.5
-) -> tuple[np.ndarray, np.ndarray]:
+    prof: ArrayLike, lo: float, step: float, ring_tth: ArrayLike, frac: float = 0.95, max_hw: float = 0.5,
+    background: ArrayLike | None = None,
+) -> tuple[np.ndarray, np.ndarray]:  # fmt: skip
     """Measure each ring's offset and half-width (degrees 2theta) from a 2theta profile.
 
     Each ring is looked at within half the gap to its neighbours (at most ``max_hw``). Background: the median of the
@@ -335,6 +336,9 @@ def ring_widths(
         Fraction of a ring's intensity within the half-width
     max_hw
         Largest half-width considered
+    background
+        The profile's background per bin, measured elsewhere (e.g. raw frames' fitted background,
+        :func:`anri.index.raw.raw_histograms`); default: the median of each window's outer fifth
 
     Returns
     -------
@@ -349,8 +353,11 @@ def ring_widths(
     for r, t in enumerate(ring_tth):
         m = np.abs(x - t) < half[r]
         xr, pr = x[m], prof[m]
-        outer = np.abs(xr - t) > 0.8 * half[r]
-        net = np.maximum(pr - (np.median(pr[outer]) if outer.any() else 0.0), 0.0)
+        if background is not None:
+            net = np.maximum(pr - np.asarray(background)[m], 0.0)
+        else:
+            outer = np.abs(xr - t) > 0.8 * half[r]
+            net = np.maximum(pr - (np.median(pr[outer]) if outer.any() else 0.0), 0.0)
         if net.sum() <= 0:
             hw[r] = half[r]
             continue

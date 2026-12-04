@@ -28,6 +28,9 @@ from .data import omega_bin, pixel_angles, ring_widths, sample_groups
 
 BG_STEP = 0.02  # deg 2theta: the background profile's bins (raw-background)
 BG_Z = 3.0  # one-sided exclusion of lines from the profile, in standard deviations (raw-clip-bias)
+BG_WINDOW = (
+    0.5  # deg 2theta: a ring's window excluded from the background fit, at most (half the gap to its neighbours)
+)
 BG_MEDIAN = 0.5  # deg 2theta: half-width of the running median the lines are found against (raw-profile-fit)
 PROFILE_STEP = 0.002  # deg 2theta: the sampled frames' profile for the ring tolerances (as ring_profile)
 FRAMES_PER_TASK = 96  # frames per worker task
@@ -413,21 +416,66 @@ def raw_histograms(
         log(f"dead pixels: {int(dead.sum())} at the largest value in every sampled frame, added to the mask")
         good = good & ~dead.reshape(shape)
         on = on & ~dead
-    off, hw = ring_widths(prof, lo_f, PROFILE_STEP, tth_used_all)
-    off, hw = off[ring_t["index"]], hw[ring_t["index"]]
-    tol = np.abs(off) + hw if tth_tol is None else np.full(len(used), tth_tol)
-    log(f"ring widths from {len(sel)} frames of {len(sel_scans)} scans: offset / half-width (95%) / tolerance, deg: "
-        + "; ".join(f"{o:+.3f} / {w:.3f} / {t:.3f}" for o, w, t in zip(off, hw, tol)))  # fmt: skip
+    _, hw0 = ring_widths(prof, lo_f, PROFILE_STEP, tth_used_all)  # provisional: background from each window's edge
 
-    # ---- the cells, the profile's exclusion and the eta shape
-    n_r = len(used)
-    n_c = n_r * n_e
-    cell = ring_cells(tth, eta, used, tol, b_e, n_e)
-    cell = np.where(on, cell, -1)
-    flank = np.where(on, flank_cells(tth, eta, used, tol, all_tth, b_e, n_e), -1)
+    # ---- the background of the sampled frames' profile
+    tc = t0 + (np.arange(n_t) + 0.5) * BG_STEP
     tbo = np.where(on, tb, -1)
     N_t = np.bincount(tbo[tbo >= 0], minlength=n_t).astype(float)
     N_et = np.bincount((ie * n_t + tbo)[tbo >= 0], minlength=n_e * n_t).reshape(n_e, n_t).astype(float)
+    Bm = spline_basis(t0, n_t, BG_STEP, bg_knot)
+    half = round(BG_MEDIAN / BG_STEP)
+    q_all = Q.sum(0, keepdims=True)
+    used_i = np.argmin(np.abs(all_tth[:, None] - used[None]), 0)  # each ring used, among all the phase's
+
+    def exclusion(w_used: np.ndarray) -> np.ndarray:  # the phase's rings: the used ones' windows, the widest elsewhere
+        w = np.full(len(all_tth), w_used.max())
+        w[used_i] = w_used
+        out = np.zeros(n_t, bool)
+        for t, wi in zip(all_tth, w):
+            out |= np.abs(tc - t) < wi + BG_STEP
+        return out
+
+    def sampled_fit(base: np.ndarray, grow: int) -> tuple:
+        support = (Bm * (N_t * ~base)[:, None]).sum(0)
+        if np.any(support <= 0):
+            k = np.flatnonzero(support <= 0)
+            msg = (f"the background's splines {k.tolist()} (knots {bg_knot} deg apart from {t0:.3f} deg) have no "
+                   "bin left between the phase's rings: use fewer rings or a smaller bg_knot")  # fmt: skip
+            raise ValueError(msg)
+        rel, poisson = profile_scatter(q_all[0], N_t, base, half)
+        f = fit_profiles(q_all, N_t, Bm, 1.0 / np.maximum(N_t, 1.0), base, grow, half, rel)
+        if f["empty"].any():
+            msg = ("the sampled frames' background profile: the line exclusion left a spline without data; look at "
+                   "the profile before using raw frames here (fewer rings, another bg_knot)")  # fmt: skip
+            raise ValueError(msg)
+        return np.maximum(f["coef"] @ Bm.T, 0.0)[0], rel, poisson, f
+
+    # 1. the background with the provisional windows; 2. the tolerances net of it; 3. the background again, with them
+    hw_used = hw0[ring_t["index"]]
+    grow = int(np.ceil(hw_used.min() / BG_STEP))  # a line's own width: the narrowest ring's
+    lbar, *_ = sampled_fit(exclusion(hw_used), grow)
+    m_f = on & (fb >= 0) & (fb < n_f)
+    N_f = np.bincount(fb[m_f], minlength=n_f).astype(float)
+    tf = lo_f + (np.arange(n_f) + 0.5) * PROFILE_STEP
+    off, hw = ring_widths(prof, lo_f, PROFILE_STEP, tth_used_all, background=N_f * np.interp(tf, tc, lbar))
+    off, hw = off[ring_t["index"]], hw[ring_t["index"]]
+    tol = np.abs(off) + hw if tth_tol is None else np.full(len(used), tth_tol)
+    log(f"ring widths from {len(sel)} frames of {len(sel_scans)} scans, net of the fitted background: offset / "
+        "half-width (95%) / tolerance, deg: "
+        + "; ".join(f"{o:+.3f} / {w:.3f} / {t:.3f}" for o, w, t in zip(off, hw, tol))
+        + " (net of each window's edge, as for sparse data: " + ", ".join(f"{w:.3f}" for w in hw_used) + ")")  # fmt: skip
+    base = exclusion(tol)
+    grow = int(np.ceil(tol.min() / BG_STEP))
+    lbar, rel, poisson, first = sampled_fit(base, grow)
+    log(f"sampled profile: scatter from bin to bin beyond Poisson {rel * 100:.2f}% (Poisson {poisson * 100:.2f}%); "
+        f"{int(first['lines'][0])} bins of lines found, {first['kept'][0] * 100:.0f}% of bins kept")  # fmt: skip
+
+    # ---- the cells
+    n_r = len(used)
+    n_c = n_r * n_e
+    cell = np.where(on, ring_cells(tth, eta, used, tol, b_e, n_e), -1)
+    flank = np.where(on, flank_cells(tth, eta, used, tol, all_tth, b_e, n_e), -1)
     mc = (cell >= 0) & (tbo >= 0)
     n_cell_t = np.bincount(cell[mc].astype(np.int64) * n_t + tbo[mc], minlength=n_c * n_t).reshape(n_c, n_t)
     n_cell = np.bincount(cell[cell >= 0], minlength=n_c).astype(float)
@@ -435,35 +483,10 @@ def raw_histograms(
     if np.any((cell >= 0) & (tbo < 0)):
         msg = "a ring cell reaches outside the background's profile (the rings at the detector's edge?)"
         raise ValueError(msg)
-    tc = t0 + (np.arange(n_t) + 0.5) * BG_STEP
-    base = np.zeros(n_t, bool)
-    for t in all_tth:
-        base |= np.abs(tc - t) < tol.max() + BG_STEP
-    for t, w in zip(used, tol):
-        base |= np.abs(tc - t) < w + BG_STEP
-    Bm = spline_basis(t0, n_t, BG_STEP, bg_knot)
-    support = (Bm * (N_t * ~base)[:, None]).sum(0)
-    if np.any(support <= 0):
-        k = np.flatnonzero(support <= 0)
-        msg = (f"the background's splines {k.tolist()} (knots {bg_knot} deg apart from {t0:.3f} deg) have no bin "
-               "left between the phase's rings: use fewer rings or a smaller bg_knot")  # fmt: skip
-        raise ValueError(msg)
-    grow = int(np.ceil(tol.min() / BG_STEP))  # a line's own width: the narrowest ring's tolerance
-    half = round(BG_MEDIAN / BG_STEP)
-    q_all = Q.sum(0, keepdims=True)
-    rel, poisson = profile_scatter(q_all[0], N_t, base, half)
-    first = fit_profiles(q_all, N_t, Bm, 1.0 / np.maximum(N_t, 1.0), base, grow, half, rel)
-    if first["empty"].any():
-        msg = ("the sampled frames' background profile: the line exclusion left a spline without data; look at the "
-               "profile before using raw frames here (fewer rings, another bg_knot)")  # fmt: skip
-        raise ValueError(msg)
-    lbar = np.maximum(first["coef"] @ Bm.T, 0.0)[0]  # the sampled frames' rate per pixel
-    log(f"sampled profile: scatter from bin to bin beyond Poisson {rel * 100:.2f}% (Poisson {poisson * 100:.2f}%); "
-        f"{int(first['lines'][0])} bins of lines found, {first['kept'][0] * 100:.0f}% of bins kept")  # fmt: skip
     w_t = 1.0 / np.maximum(N_t * lbar, 1e-6)
-    # each eta bin: the mean profile times a quadratic in 2theta (raw-eta-shape)
+    # each eta bin: the mean profile times a straight line in 2theta (raw-eta-shape)
     u = (tc - (t0 + 0.5 * n_t * BG_STEP)) / (0.5 * n_t * BG_STEP)
-    Be = lbar[:, None] * np.stack([np.ones(n_t), u, u * u], 1)
+    Be = lbar[:, None] * np.stack([np.ones(n_t), u], 1)
     eta_fit = fit_profiles(Q, N_et, Be, 1.0 / np.maximum(N_et * lbar, 1e-6), base, grow, half, rel)
     R = eta_fit["coef"] @ Be.T
     no_data = eta_fit["empty"]
