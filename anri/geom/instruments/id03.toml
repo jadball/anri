@@ -1,0 +1,81 @@
+# An anri instrument (anri.geom.instrument): the goniometer stack of ESRF ID03 (dark-field microscopy and DCT).
+#
+# Stages from the floor up, one [[stage]] each, with its motor's name in the data files (none for a stage without a
+# motor, which reads zero: a tilt fixed by calibration). Axes and pivots are in the lab frame (x along the beam, z up)
+# with every stage at zero; a left-handed motor has a negated axis. Pivots are in micrometres (default the origin).
+# unit is the motor's (default deg or um); readings are converted to degrees and micrometres. optional = true: a data
+# file may lack the motor (it then reads zero).
+#
+# A stage without a motor holds a calibration offset (e.g. a tilt of the rotation axis). Which motors a scan moves
+# (omega, dty) is the scan's to say, not the instrument's.
+#
+# The Symetrie hexapod on the turntable is read by its real axes, shexatx, shexaty, shexatz (mm) and shexarx,
+# shexary, shexarz (deg): its pose, a function of those six readings, which Bliss records (scan 1.1 of a sample on
+# ID03, Nov 2026: the hexapod's object_cs and user_cs both zero, machine and user positions equal). Bliss's
+# pseudomotors are not used. On that sample's ascans of chi and phi (+-5 deg), chi is shexarx and phi shexary (to
+# 1e-4 deg), and both turn about one fixed point of the hexapod frame, (0.159, -0.148, 40.487) mm, to 0.1 um rms; at
+# zero tilt ux, uy, uz are shexatx, shexaty, shexatz less (0.4458, -0.4154, -0.2386) mm. On fscan2d's of chi at phi
+# -1.617 deg (an Al1050 sample, scans 1.1 and 2.1), the poses turn about a fixed point (z 38.95 mm: it is set per
+# experiment) to 0.007 um rms with shexarx acting first, then shexary, and to 0.3 um with the opposite order.
+
+name = "ID03"
+description = "ESRF ID03. mu and omega from DCT's esrf_id03 definition, difftz and diffty below mu, and the hexapod by its real axes."
+
+[[stage]]
+motor = "difftz"
+kind = "translation"
+axis = [0, 0, 1]
+unit = "mm"
+
+[[stage]]
+motor = "diffty"
+kind = "translation"
+axis = [0, 1, 0]
+unit = "mm"
+
+[[stage]]  # left-handed
+motor = "mu"
+kind = "rotation"
+axis = [0, -1, 0]
+
+[[stage]]  # the rotation axis's tilt about x, fitted
+kind = "rotation"
+axis = [1, 0, 0]
+
+[[stage]]
+motor = "omega"
+kind = "rotation"
+axis = [0, 0, 1]
+
+[[stage]]  # hexapod: its real translations, below its real rotations about its origin (a pose maps v to t + R v)
+motor = "shexatx"
+kind = "translation"
+axis = [1, 0, 0]
+unit = "mm"
+
+[[stage]]
+motor = "shexaty"
+kind = "translation"
+axis = [0, 1, 0]
+unit = "mm"
+
+[[stage]]
+motor = "shexatz"
+kind = "translation"
+axis = [0, 0, 1]
+unit = "mm"
+
+[[stage]]  # R = R_z R_y R_x: shexarx acts first on the sample, then shexary (measured); shexarz last (not checked)
+motor = "shexarz"
+kind = "rotation"
+axis = [0, 0, 1]
+
+[[stage]]
+motor = "shexary"
+kind = "rotation"
+axis = [0, 1, 0]
+
+[[stage]]
+motor = "shexarx"
+kind = "rotation"
+axis = [1, 0, 0]

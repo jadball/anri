@@ -12,7 +12,10 @@ Reciprocal space and units
 - **No factor of 2π.** A reciprocal-lattice vector has length :math:`|\vec{g}| = d^* = 1/d`, and a wave-vector
   :math:`|\vec{k}| = 1/\lambda` (the crystallographer's convention, as ImageD11).
 - **Lengths.** Wavelength and lattice parameters in Å, :math:`d^*` in Å⁻¹. Sample positions, dty, voxel sizes and beam
-  widths share one unit, which in Anri is the micrometre. Detector distance and pixel sizes share one unit (any).
+  widths are in micrometres, and so are the detector's distance and pixel sizes: a ray leaves a voxel's position and
+  meets the detector, so both must be in one unit, and absorption lengths are in micrometres. Files keep their own
+  units, converted on reading: a motor's readings by its instrument's unit (:doc:`frames`, "Instruments"; dty in mm on
+  TDXRD), and ImageD11's parameter files, which name no unit, are read as micrometres.
 - **Angles** are in degrees at every public function, unless the name or the docstring says radians (beam divergence
   and orientation spreads are radians, being small rotations).
 - **UBI.** A crystal's state is its :math:`(\matr{U}\matr{B})^{-1}` matrix, "UBI", whose rows are its real-space lattice vectors

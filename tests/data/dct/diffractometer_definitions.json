@@ -1,0 +1,137 @@
+{
+  "esrf_id11": {
+    "h5_group": "ESRF-ID11",
+    "default_endstation": "tdxrd",
+    "endstations": {
+    "tdxrd":{
+      "rotation_sequence": ["basetilt", "rotation", "samtilt_bot", "samtilt_top"],
+      "alignment": {
+        "max_angle": 20
+      },
+      "origin_offsets": {
+        "rotation": [0, 0, 0],
+        "samtilt_bot": [0, 0, 0],
+        "samtilt_top": [0, 0, 0]
+      },
+      "motor_aliases": {
+        "samtx": "samtx",
+        "samty": "samty",
+        "samtz": "samtz",
+        "samtilt_top": "samrx",
+        "samtilt_bot": "samry",
+        "basetilt": "diffry",
+        "rotation": "diffrz",
+        "difftz": "difftz",
+        "camera_distance": "nfdtx"
+      },
+      "motor_axis":{
+        "basetilt": [0, 1, 0],
+        "rotation": [0, 0, 1],
+        "samtilt_bot": [0, 1, 0],
+        "samtilt_top": [1, 0, 0]
+      },
+      "motor_limits": {
+        "samtilt_bot": [-15, 15],
+        "samtilt_top": [-20, 20],
+        "samrx_max": 20,
+        "samry_max": 15
+      }
+    },
+    "nscope":{
+      "rotation_sequence": ["rotation"],
+      "motor_aliases": {
+        "samtx": "ntx",
+        "samty": "nty",
+        "samtz": "ntz",
+        "rotation": "rot",
+        "camera_distance": "nftx"
+      },
+      "motor_axis":{
+        "rotation": [0, 0, 1]
+      }
+    }
+    }
+  },
+  "esrf_id06": {
+    "h5_group": "ESRF-ID06",
+    "rotation_sequence": ["basetilt", "rotation", "samtilt_bot", "samtilt_top"],
+    "alignment": {
+      "max_angle": 13
+    },
+    "origin_offsets": {
+      "rotation": [0, 0, 0],
+      "samtilt_bot": [0, 0, 0],
+      "samtilt_top": [0, 0, 0]
+    },
+    "motor_aliases": {
+      "samtx": "smx",
+      "samty": "smy",
+      "samtz": "smz",
+      "samtilt_top": "phi",
+      "samtilt_bot": "chi",
+      "basetilt": "diffrz",
+      "rotation": "diffry",
+      "difftz": "diffrz",
+      "camera_distance": "nfx"
+    },
+    "motor_axis": {
+      "basetilt": [0, -1, 0],
+      "rotation": [0, 0, -1],
+      "samtilt_bot": [1, 0, 0],
+      "samtilt_top": [0, -1, 0]
+    },
+    "motor_limits": {
+      "samtilt_bot": [-8, 8],
+      "samtilt_top": [-10, 10],
+      "samrx_max": 11,
+      "samry_max": 13
+    }
+  },
+  "esrf_id03": {
+    "h5_group": "ESRF-ID03",
+    "rotation_sequence": ["basetilt", "rotation", "samtilt_bot", "samtilt_top"],
+    "alignment": {
+      "max_angle": 8
+    },
+    "origin_offsets": {
+      "rotation": [0, 0, 0],
+      "samtilt_bot": [0, 0, 0],
+      "samtilt_top": [0, 0, 0]
+    },
+    "motor_aliases": {
+      "samtx": "ux",
+      "samty": "uy",
+      "samtz": "uz",
+      "samtilt_top": "phi",
+      "samtilt_bot": "chi",
+      "basetilt": "mu",
+      "rotation": "omega",
+      "camera_distance": "nfx"
+    },
+    "motor_axis": {
+      "basetilt": [0, -1, 0],
+      "rotation": [0, 0, 1],
+      "samtilt_bot": [1, 0, 0],
+      "samtilt_top": [0, 1, 0]
+    },
+    "motor_limits": {
+      "samtilt_bot": [-8, 8],
+      "samtilt_top": [-10, 10],
+      "samrx_max": 8,
+      "samry_max": 8
+    }
+  },
+  "esrf_id19": {
+    "h5_group": "ESRF-id19",
+    "rotation_sequence": ["rotation"],
+    "motor_aliases": {
+      "samtx": "samx",
+      "samty": "samy",
+      "samtz": "samz",
+      "rotation": "srot"
+    },
+    "motor_axis": {
+      "rotation": [0, 0, 1]
+    }
+  }
+}

@@ -35,6 +35,7 @@ import h5py
 import numpy as np
 from jax.typing import ArrayLike
 
+from anri.io.params import record
 from anri.io.provenance import (
     chain,
     check_out,
@@ -65,9 +66,9 @@ SINO_MIN_STEP = 0.1  # deg: the histogram stage's sinogram (H_sino) bins omega a
 def run_command(path: str) -> str:
     """Return the ``python -m anri.index run`` command that remakes a stage file and those before it.
 
-    Every option recorded along the chain is given, defaults included, so that the command runs the same on another
-    dataset (change the dataset's three arguments). Options the command line cannot take (save_model) are left out;
-    where two stages recorded different values of one option (censor, rtol, max_iter: filter and fit), the later
+    Every option recorded along the chain is given, defaults included (None as "none", where the file recorded its
+    sources), so that the command runs the same on another dataset (change the dataset's three arguments). Where two
+    stages recorded different values of one option (censor, rtol, max_iter: filter and fit), the later
     stage's is given. A chain with a stage from an older anri (:func:`refuse_old`) cannot be remade. The chain stops
     at its (latest) histogram stage: a calibration before it, whose parameters it read, is remade by
     :func:`anri.calib.stages.commands`.
@@ -94,11 +95,37 @@ def run_command(path: str) -> str:
             _filter_fit(prov, p)
         if prov["stage"] == "fit" and "levels" not in prov["options"]:
             refuse_old(p, "fit", "no levels")
+        opts.update({k: None for k in prov["sources"]})  # options recorded as None are absent from "options"
         opts.update(prov["options"])
-    opts.pop("save_model", None)
     opts.pop("prune", None)  # filters recorded prune="likelihood", now the only filter (_filter_fit refuses others)
     dataset = [opts.pop(k) for k in ("analysisroot", "sample", "dataset")]
     return shlex.join(command_line(parser(), "run", dataset, opts))
+
+
+def run_parameters(path: str) -> str:
+    """Return the parameter file that makes a stage file and those before it again (``show --params``).
+
+    One table per stage of the chain back to its (latest) histogram stage, each with every option it recorded,
+    defaults included (None as "none"), for ``python -m anri.index run --params``. For files that recorded where their
+    options came from; older files give the options they recorded (None left out).
+
+    Parameters
+    ----------
+    path
+        Any stage file of the indexer
+    """
+    from anri.io.params import dumps
+
+    files = chain(path)
+    stages_of = [read_provenance(p)["stage"] for p in files]
+    if "histogram" in stages_of:
+        files = files[: stages_of.index("histogram") + 1]
+    tables = {}
+    for p in reversed(files):
+        prov = read_provenance(p)
+        tables[prov["stage"]] = {**{k: None for k in prov["sources"]}, **prov["options"]}
+    head = f"# Parameters that made {os.path.abspath(path)}, for python -m anri.index run --params\n"
+    return head + dumps(tables)
 
 
 def _filter_fit(prov: dict, path: str) -> tuple:
@@ -308,6 +335,9 @@ def open_dataset(
         monitor_ref = float(np.mean(mon))
         log(f"monitor {monitor}: mean {monitor_ref:.4g}, min / max {mon.min() / monitor_ref:.3f} / "
             f"{mon.max() / monitor_ref:.3f} of the mean; intensities normalised to the mean")  # fmt: skip
+    if dty_source not in ("dataset", "frames"):
+        msg = f"dty_source must be 'dataset' or 'frames', not {dty_source!r}"
+        raise ValueError(msg)
     have_frames = ds["dty"] is not None and ds["scans"] is not None and ds["omega"] is not None
     if dty_source == "frames" and not have_frames:
         msg = "dty_source='frames' needs the DataSet's dty, omega and scans"
@@ -319,7 +349,7 @@ def open_dataset(
     def stream(groups_: list) -> Iterator[tuple]:  # read the next chunk while this one is binned
         return anri.io.imaged11.prefetch(anri.io.imaged11.stream_sparse(
             sparsefile, yedge, ds["omegamotor"], ds["dtymotor"], chunk, groups_, gridstep, bin_dty, ds["scans"],
-            monitor, monitor_ref, ds["masterfile"], ds["omega"], spatial, saturation,
+            monitor, monitor_ref, ds["masterfile"], ds["omega"], spatial, saturation, ds["dty_scale"],
         ))  # fmt: skip
 
     log(f"dataset {dsfile}; sparse pixels {sparsefile}")
@@ -366,7 +396,7 @@ def stage_histogram(
     monitor: str | None = None, dty_source: str = "dataset", frame_dty: bool = True, gridstep: int = 1,
     grid_pad: float = 0.0, saturation: float | None = None, detector_mask: str | None = None, pol_factor: float = 1.0,
     intensity: str = INTENSITY[0], bins: tuple = (B_E, B_O), fit_factor: tuple = (R_E, R_O), check: bool = False,
-    command: str | None = None, log: Callable = print,
+    command: str | None = None, origin: dict | None = None, log: Callable = print,
 ) -> str:  # fmt: skip
     """Bin an ImageD11 dataset's sparse pixels into the indexer's histograms (see :func:`open_dataset`).
 
@@ -423,6 +453,9 @@ def stage_histogram(
         Only resolve and log the setup, write nothing, return ""
     command
         The command line, for the provenance
+    origin
+        Where the options came from, on the command line (:func:`anri.io.params.resolve`): "sources" and "text" (the
+        parameter file's); None for a Python call (:func:`anri.io.params.record`)
     log
         Progress messages
 
@@ -446,11 +479,7 @@ def stage_histogram(
     )
 
     log, lines = recorder(log)
-    options = {"analysisroot": analysisroot, "sample": sample, "dataset": dataset, "phase": phase, "parfile": parfile,
-               "rings": rings, "ring_merge": ring_merge, "cif": cif, "tth_tol": tth_tol, "monitor": monitor, "dty_source": dty_source,
-               "frame_dty": frame_dty, "gridstep": gridstep, "grid_pad": grid_pad,
-               "saturation": saturation, "detector_mask": detector_mask, "pol_factor": pol_factor,
-               "intensity": intensity, "bins": list(bins), "fit_factor": list(fit_factor)}  # fmt: skip
+    options, sources, parameter_file = record(stage_histogram, locals(), origin, skip=())
     d = open_dataset(analysisroot, sample, dataset, phase=phase, parfile=parfile, monitor=monitor,
                      dty_source=dty_source, gridstep=gridstep, saturation=saturation, pol_factor=pol_factor,
                      intensity=intensity, bins=bins, fit_factor=fit_factor, log=log)  # fmt: skip
@@ -563,7 +592,7 @@ def stage_histogram(
     check_out(out, [d["dsfile"], d["sparsefile"], d["parfile"], mask_file])
     pars_from = _pars_source(d["parfile"], log)
     with h5py.File(out, "w") as h:
-        write_provenance(h, "histogram", pars_from, options, resolved, command)
+        write_provenance(h, "histogram", pars_from, options, resolved, command, sources, parameter_file)
         write_attrs(h.create_group("geometry"), d["geo"])
         g = h.create_group("rings")
         for k, v in ring_t.items():
@@ -592,7 +621,7 @@ def stage_powder(
     analysisroot: str, sample: str, dataset: str, out: str | None = None, *, phase: str | None = None,
     parfile: str | None = None, monitor: str | None = None, detector_mask: str | None = None,
     tth_step: float = 0.005, n_eta: int = 360, min_coverage: float = 0.3, check: bool = False,
-    command: str | None = None, log: Callable = print,
+    command: str | None = None, origin: dict | None = None, log: Callable = print,
 ) -> str:  # fmt: skip
     """Export a dataset's sparse pixels, summed over every frame, as a powder pattern (with its (2theta, eta) cake).
 
@@ -626,6 +655,9 @@ def stage_powder(
         Only resolve and log the setup, write nothing, return ""
     command
         The command line, for the provenance
+    origin
+        Where the options came from, on the command line (:func:`anri.io.params.resolve`): "sources" and "text" (the
+        parameter file's); None for a Python call (:func:`anri.io.params.record`)
     log
         Progress messages
 
@@ -641,9 +673,7 @@ def stage_powder(
     from .data import detector_cake, pixel_angles, pixel_cake, powder_pattern
 
     log, lines = recorder(log)
-    options = {"analysisroot": analysisroot, "sample": sample, "dataset": dataset, "phase": phase, "parfile": parfile,
-               "monitor": monitor, "detector_mask": detector_mask, "tth_step": tth_step, "n_eta": n_eta,
-               "min_coverage": min_coverage}  # fmt: skip
+    options, sources, parameter_file = record(stage_powder, locals(), origin, skip=())
     d = open_dataset(analysisroot, sample, dataset, phase=phase, parfile=parfile, monitor=monitor, log=log)
     geom, ds = d["geom"], d["ds"]
     mask_file = detector_mask or ds["maskfile"]
@@ -688,7 +718,7 @@ def stage_powder(
                 "detector_mask": mask_file}  # fmt: skip
     check_out(out, [d["dsfile"], d["sparsefile"], d["parfile"], mask_file])
     with h5py.File(out, "w") as h:
-        write_provenance(h, "powder", None, options, resolved, command)
+        write_provenance(h, "powder", None, options, resolved, command, sources, parameter_file)
         write_attrs(h.create_group("geometry"), d["geo"])
         for k, v in pat.items():
             h[k] = v
@@ -736,7 +766,7 @@ def write_xye(powder_file: str, path: str | None = None, min_coverage: float = 0
 # ------------------------------------------------------------------------------------------------------------ 2. search
 def stage_search(
     histogram_file: str, out: str | None = None, *, grid: float | None = None, max_chance: float = 0.5,
-    lit: float = 1.0, etacut: float = 0.2, command: str | None = None, log: Callable = print,
+    lit: float = 1.0, etacut: float = 0.2, command: str | None = None, origin: dict | None = None, log: Callable = print,
 ) -> str:  # fmt: skip
     """Score every orientation of a grid over the fundamental zone by its completeness in the lit map.
 
@@ -759,6 +789,9 @@ def stage_search(
         Use reflections with ``|sin eta|`` above this (here and in the later stages)
     command, log
         See :func:`stage_histogram`
+    origin
+        Where the options came from, on the command line (:func:`anri.io.params.resolve`): "sources" and "text" (the
+        parameter file's); None for a Python call (:func:`anri.io.params.record`)
 
     Returns
     -------
@@ -770,7 +803,7 @@ def stage_search(
     from .search import choose_grid, completeness_levels, completeness_of
 
     log, lines = recorder(log)
-    options = {"grid": grid, "max_chance": max_chance, "lit": lit, "etacut": etacut}
+    options, sources, parameter_file = record(stage_search, locals(), origin, skip=("histogram_file",))
     d = load_histogram(histogram_file)
     lm = lit_map(d["H_lit"], d["scan"], d["n_rings"], lit, etacut)
     step = grid if grid is not None else choose_grid(d["ops"], d["B"], d["rings"], d["geom"], lm, max_chance, log=log)
@@ -785,7 +818,7 @@ def stage_search(
     check_out(out, chain(histogram_file))
     with h5py.File(out, "w") as h:
         write_provenance(h, "search", histogram_file, options, {"grid_step": step, "grid_auto": grid is None,
-                                                                 "grid_worst_case_deg": delta}, command)  # fmt: skip
+                                                                 "grid_worst_case_deg": delta}, command, sources, parameter_file)  # fmt: skip
         h["U_grid"] = np.asarray(U_grid)
         h["completeness"] = np.asarray(comp)
     write_results(out, {"orientations": len(U_grid), "chance_completeness": chance, "completeness_halfway": halfway})
@@ -797,7 +830,7 @@ def stage_search(
 # ------------------------------------------------------------------------------------------------------------ 3. filter
 def stage_filter(
     search_file: str, out: str | None = None, *, min_comp: float | None = None, min_lr: float = 25.0, keep: int = 100000, censor: float | None = None, max_iter: int | None = MAX_ITER,
-    rtol: float = RTOL, command: str | None = None, log: Callable = print,
+    rtol: float = RTOL, command: str | None = None, origin: dict | None = None, log: Callable = print,
 ) -> str:  # fmt: skip
     """Choose the orientations for the fit, by a global orientation fit to the row-summed data.
 
@@ -833,6 +866,9 @@ def stage_filter(
         likelihood: lik-scale); also the fit stage's refinement rounds
     command, log
         See :func:`stage_histogram`
+    origin
+        Where the options came from, on the command line (:func:`anri.io.params.resolve`): "sources" and "text" (the
+        parameter file's); None for a Python call (:func:`anri.io.params.record`)
 
     Returns
     -------
@@ -842,8 +878,7 @@ def stage_filter(
     from . import orientations
 
     log, lines = recorder(log)
-    options = {"min_comp": min_comp, "min_lr": min_lr, "keep": keep, "censor": censor, "max_iter": max_iter,
-               "rtol": rtol}  # fmt: skip
+    options, sources, parameter_file = record(stage_filter, locals(), origin, skip=("search_file",))
     s_prov = read_provenance(search_file)
     so, sr = s_prov["options"], s_prov["results"]
     hist_file = upstream(search_file, "histogram")
@@ -868,7 +903,7 @@ def stage_filter(
     with h5py.File(out, "w") as h:
         iterations = "until converged" if max_iter is None else max_iter  # marks a filter that records its cap
         write_provenance(h, "filter", search_file, options, {"min_comp_used": min_comp_used, "censor_used": censor,
-                                                             "iterations": iterations}, command)  # fmt: skip
+                                                             "iterations": iterations}, command, sources, parameter_file)  # fmt: skip
         h["kept"] = np.asarray(kept)
         h["U"] = np.asarray(U_grid[kept])
         h["completeness"] = np.asarray(comp[kept])
@@ -886,7 +921,7 @@ def stage_fit(
     cand: int = 128, max_iter: int | None = MAX_ITER, rtol: float = RTOL, price_rounds: int | None = 1, price_eps: float = 1e-4,
     refine_to: float = 0.3, levels: int = 1, min_share: float = 0.01, per_voxel: int = 16, beam: float = 0.0,
     mask: str | None = "disc", pad: float = 0.0, absorption: bool = True, mu: float | None = None,
-    block_gb: float = 1.0, censor: float | None = None, save_model: bool = False, command: str | None = None,
+    block_gb: float = 1.0, censor: float | None = None, save_model: bool = False, command: str | None = None, origin: dict | None = None,
     log: Callable = print, callback: Callable | None = None,
 ) -> str:  # fmt: skip
     """Fit each voxel's occupancy of orientations, coarse to fine in orientation and space (:mod:`anri.index.local`).
@@ -970,6 +1005,9 @@ def stage_fit(
         Also save the fitted histogram ("model", as large as the data), e.g. to compare it with the data bin by bin
     command, log
         See :func:`stage_histogram`
+    origin
+        Where the options came from, on the command line (:func:`anri.io.params.resolve`): "sources" and "text" (the
+        parameter file's); None for a Python call (:func:`anri.io.params.record`)
     callback
         Called after each MLEM iteration of the last level, see :func:`anri.index.occupancy.fit_occupancy` (not
         recorded in the provenance)
@@ -989,10 +1027,7 @@ def stage_fit(
         msg = f"levels must be at least 0, not {levels}"
         raise ValueError(msg)
     log, lines = recorder(log)
-    options = {"y0": y0, "drift": drift, "cand": cand, "max_iter": max_iter, "rtol": rtol, "price_rounds": price_rounds, "price_eps": price_eps, "refine_to": refine_to, "levels": levels,
-               "min_share": min_share, "per_voxel": per_voxel, "beam": beam, "mask": mask, "pad": pad,
-               "absorption": absorption, "mu": mu, "block_gb": block_gb, "censor": censor,
-               "save_model": save_model}  # fmt: skip
+    options, sources, parameter_file = record(stage_fit, locals(), origin, skip=("filter_file",))
     s = _fit_setup(filter_file, y0, beam, mask, pad, absorption, mu, log, drift=drift)
     sres = read_provenance(upstream(filter_file, "search"))["resolved"]
     f_prov = read_provenance(filter_file)
@@ -1060,7 +1095,7 @@ def stage_fit(
     check_out(out, [*chain(filter_file), mask])
     resolved = {"orientation_step": step, "worst_case_deg": worst / 3**levels, "rows_per_level": rows,
                 "censor_used": censor}  # fmt: skip
-    _write_fit(out, "fit", filter_file, options, resolved, command, s, f_m, cand_m, model, U, comp, save_model,
+    _write_fit(out, "fit", filter_file, (options, sources, parameter_file), resolved, command, s, f_m, cand_m, model, U, comp, save_model,
                log)  # fmt: skip
     write_log(out, lines)
     return out
@@ -1210,10 +1245,13 @@ def _pairs(d: dict, y0: float, etacut: float, log: Callable) -> dict:
     return p
 
 
-def _write_fit(out: str, stage: str, source: str, options: dict, resolved: dict, command: str | None, s: dict,
+def _write_fit(out: str, stage: str, source: str, rec: tuple, resolved: dict, command: str | None, s: dict,
                f_m: np.ndarray, cand_m: np.ndarray, model: np.ndarray, U: np.ndarray, comp: np.ndarray,
                save_model: bool, log: Callable) -> None:  # fmt: skip
-    """Write a fit: occupancies of the voxels in the mask, and the rows' fit."""
+    """Write a fit: occupancies of the voxels in the mask, and the rows' fit.
+
+    ``rec`` is the options' record (:func:`anri.io.params.record`): their values, sources and parameter file.
+    """
     d, sel, NV = s["d"], s["sel"], s["NV"]
     f = np.zeros((NV, f_m.shape[1]), f_m.dtype)
     cands = np.zeros((NV, cand_m.shape[1]), cand_m.dtype)
@@ -1240,7 +1278,7 @@ def _write_fit(out: str, stage: str, source: str, options: dict, resolved: dict,
     with h5py.File(out, "w") as h:
         resolved = {"y0": s["Y0"], "voxels": s["NR"], "voxel_size": s["YSTEP"],
                     "mu": s["MU"] if s["absorb"] is not None else 0.0, **extra, **resolved}  # fmt: skip
-        write_provenance(h, stage, source, options, resolved, command)
+        write_provenance(h, stage, source, rec[0], resolved, command, rec[1], rec[2])
         for k, v in results.items():
             h.create_dataset(k, data=np.asarray(v), compression="lzf" if np.asarray(v).size > 1000 else None)
     write_results(out, {"voxels_in_mask": int(sel.sum()), "orientations": len(U),
@@ -1266,7 +1304,7 @@ def row_intensities(H: np.ndarray, model: np.ndarray, n_rings: int, scan: dict, 
 # ------------------------------------------------------------------------------------------------------- 5. populations
 def stage_populations(
     fit_file: str, out: str | None = None, *, occupied: float = 0.2, min_frac: float = 0.1,
-    command: str | None = None, log: Callable = print,
+    command: str | None = None, origin: dict | None = None, log: Callable = print,
 ) -> str:  # fmt: skip
     """Group each voxel's occupancy into orientation populations, and write the maps.
 
@@ -1289,6 +1327,9 @@ def stage_populations(
         Report populations holding at least this fraction of a voxel's occupancy
     command, log
         See :func:`stage_histogram`
+    origin
+        Where the options came from, on the command line (:func:`anri.io.params.resolve`): "sources" and "text" (the
+        parameter file's); None for a Python call (:func:`anri.io.params.record`)
 
     Returns
     -------
@@ -1304,7 +1345,7 @@ def stage_populations(
     from .search import completeness_of
 
     log, lines = recorder(log)
-    options = {"occupied": occupied, "min_frac": min_frac}
+    options, sources, parameter_file = record(stage_populations, locals(), origin, skip=("fit_file",))
     search_file = upstream(fit_file, "search")
     d = load_histogram(upstream(search_file, "histogram"))
     s_prov = read_provenance(search_file)
@@ -1340,7 +1381,7 @@ def stage_populations(
                "present": present}  # fmt: skip
     with h5py.File(out, "w") as h:
         write_provenance(h, "populations", fit_file, options, {"grid_step": step, "grid_worst_case_deg": delta,
-                         "radius_deg": rad}, command)  # fmt: skip
+                         "radius_deg": rad}, command, sources, parameter_file)  # fmt: skip
         for k, v in results.items():
             h.create_dataset(k, data=np.asarray(v), compression="lzf" if np.asarray(v).size > 1000 else None)
     write_results(out, {"voxels_occupied": int(occ.sum())})

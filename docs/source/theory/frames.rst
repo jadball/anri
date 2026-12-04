@@ -298,7 +298,46 @@ with the four stages of ``anri.geom.gonio.DEFAULT_STACK``).
 - **DCT.** DCT's diffractometer (``gtGeoDiffractometerTensor`` in the DCT code) is :eq:`frm-gonio` with, from the floor
   up, a base tilt, ω, two sample tilts and three sample translations, each rotation with its own pivot. It has no dty.
   It defines its sample frame as the lab frame in a reference configuration (usually the first scan's), not the zero
-  configuration: the two differ by the constant motion of the reference configuration, as in :eq:`frm-gauge`.
+  configuration: the two differ by the constant motion of the reference configuration, as in :eq:`frm-gauge`. Its
+  topotomography code raises every pivot by difftz by hand (``origin_basetilt``); by :eq:`frm-carry` with
+  :math:`G = T(\text{difftz}\,\hat{z}_l)`, that is the same stack with a translation by difftz along :math:`\hat{z}_l`
+  below it and its inverse above it, a relabelling of the sample's heights (:eq:`frm-gauge`). Its definitions are read
+  as instruments by :func:`anri.io.dct.instrument`.
+
+**Instruments.** An instrument is a stack with its motors: for each stage, from the floor up, its kind, axis, pivot
+and motor (its name and unit in the data files), or no motor. Stages have no names: a stage is its place in the stack.
+A reading is converted to degrees or micrometres when it is read, and a stage with no motor reads zero. Its coordinate
+is the reading plus a calibration offset (the :math:`-m_0` of :eq:`frm-stage`), one per stage. An instrument does not
+say which motors a scan moves: the scan does. A scanning 3DXRD scan turns one rotation (ω) and steps one translation
+below it between rows (dty; its offset is :math:`-y_0`); a box-beam or DCT scan has no dty. The ID11 stations, from the floor up (all motors right-handed; translations along :math:`\hat{x}_l`, :math:`\hat{y}_l`,
+:math:`\hat{z}_l` as named; pivots at the origin):
+
+- **NSCOPE:** dty (y, µm), a tilt about y and one about x (no motors), rot (ω, about z), px, py, pz (µm, not always
+  present), ntx, nty, ntz (mm).
+- **TDXRD:** difftz (z, mm), diffty (dty, y, mm), diffry (about y), a tilt about x (no motor), diffrz (ω, about z),
+  samry (about y), samrx (about x), samtx, samty, samtz (mm).
+- **ID03:** difftz (z, mm), diffty (dty, y, mm), mu (about :math:`-\hat{y}_l`), a tilt about x (no motor), omega
+  (ω, about z), then a Symetrie hexapod by its real axes: shexatx, shexaty, shexatz (mm) below shexarz, shexary,
+  shexarx (about z, y, x), as its pose maps a point to :math:`\vec{t} + \matr{R}\vec{v}` with :math:`\matr{R} =
+  \matr{R}_z\matr{R}_y\matr{R}_x`. Its Bliss pseudomotors (ux,
+  uy, uz, chi, phi) are not used: chi and phi turn about a fixed centre :math:`\vec{c}` of the hexapod's frame,
+  whatever the translations, and ux, uy, uz move along the lab's axes at any tilt (both confirmed by the beamline).
+  No pose :math:`\vec{t} = \vec{c} + \matr{R}\vec{s}(\vec{u})` that is a function of the readings does both, as
+  :math:`\partial\vec{t}/\partial\vec{u} = \matr{I}` would force :math:`\matr{R} = \matr{I}`: the pose depends on
+  the order of the moves, and only the real axes give it.
+
+For a scanning 3DXRD scan (ω and dty: rot and dty on NSCOPE, diffrz and diffty on TDXRD, omega and diffty on ID03),
+with every other motor at zero, each is :eq:`frm-stack`: the stages that read zero are the identity, and those
+left are the default stack's, with :math:`-y_0` on dty and the offsets of the tilts below ω about :math:`\pm\hat{y}_l`
+and :math:`\pm\hat{x}_l` at wedge and chi, each signed by its axis, as :math:`\matr{R}(-\hat{a}, q) = \matr{R}(\hat{a},
+-q)` (ID03's mu holds minus wedge). Old files name their ω and dty motors (ImageD11's ``omegamotor`` and
+``dtymotor``), which identify the instrument.
+
+**Definition:** the ID11 and ID03 instruments (``anri/geom/instruments``). **Proof:**
+``tests/theory/test_frames.py::test_instruments`` (each reduces to :eq:`frm-stack`),
+``tests/theory/test_frames.py::test_instruments_code``.
+
+**Code:** :func:`anri.geom.instrument.load`, :func:`anri.geom.instrument.readings`, :func:`anri.geom.instrument.stack`.
 
 **The beam frame.** For a beam along :math:`\hat{k}` (not vertical, possibly tilted from :math:`\hat{x}_l`), the
 directions across it are horizontal, :math:`\hat{e}_h = \hat{z} \times \hat{k} / |\hat{z} \times \hat{k}|`, and
@@ -354,6 +393,58 @@ itself: **stages above ω are applied from their motors' readings, never fitted.
 :math:`\matr{S}`. :math:`A^{-1}` takes a map into the frame fixed to the specimen, and two scans at different sample
 tilts are related by :math:`A_2 A_1^{-1}`; there the pivots of the stages above ω enter.
 
+**The layer a scan lights.** A pencil beam along :math:`\hat{k}` through the lab origin, stepped across the sample along
+:math:`\hat{d}` (:eq:`frm-reduce`), lights the plane through the origin with normal :math:`\hat{\nu} = \hat{k} \times
+\hat{d} / |\hat{k} \times \hat{d}|`, whatever dty: :math:`\hat{\nu}_l = \hat{z}_l` for a beam along :math:`\hat{x}_l`
+and dty along :math:`\hat{y}_l`. Write :math:`\vec{u} = \matr{R}_A\vec{v}_s + \vec{t}_A` for a point in the frame of
+the turntable's top, :math:`\vec{n} = \matr{R}_L^T\hat{\nu}` for the plane's normal seen from it and :math:`c =
+\hat{\nu} \cdot \vec{t}_L`, and suppose :math:`n_z \ne 0` (the scanned axis is not in the plane). The point's height
+above the plane at :math:`q_s` is, by :eq:`frm-reduce`,
+
+.. math::
+    :label: frm-layer
+
+    \hat{\nu} \cdot \vec{v}_{\text{lab}} = \big(\matr{R}_z(q_s)^T \vec{n}\big) \cdot \vec{u} + c,
+    \qquad
+    \hat{\nu} \cdot \vec{v}_{\text{lab}} = \big(\matr{R}_z(q_s)^T \vec{n}\big) \cdot (w_x, w_y, 0)
+    \ \text{ for } \ \vec{u} = (w_x, w_y, h), \ h = -c / n_z,
+    \qquad
+    \big| \hat{\nu} \cdot \vec{v}_{\text{lab}} \big| \le |\vec{w}| \sin\tau,
+
+with :math:`\cos\tau = n_z` the angle :math:`\tau` between the scanned axis and the plane's normal (wedge and chi for
+the default stack). The *layer* of a scan is the plane :math:`u_z = h` of the turntable's top, through the point where
+the scanned axis crosses the lit plane, and a 2D reconstruction puts its voxels there, at :math:`\vec{w}` in the plane.
+
+- **With the axis normal to the lit plane** (:math:`\tau = 0`), the layer is lit at every :math:`q_s`: a scan is
+  exactly 2D, whatever the stages above the scanned one. In the sample frame the layer is the plane
+  :math:`(\matr{R}_A^T\hat{z}) \cdot \vec{v}_s = h - \hat{z} \cdot \vec{t}_A`, tilted by the stages above.
+- **With a tilted axis** the lit plane turns about the crossing point as :math:`q_s` turns, and a voxel of the layer at
+  :math:`|\vec{w}|` from the axis is lit up to :math:`|\vec{w}|\sin\tau` above or below it: a 2D reconstruction puts
+  that light in the layer. This is the only approximation of a layer; it vanishes at the axis.
+
+**Proof:** ``tests/theory/test_frames.py::test_layer``.
+
+A reconstruction is done in the frame of the turntable's top, which is what a scan determines (:eq:`frm-gauge`), and
+mapped to the sample frame by :math:`A^{-1}` from the motors' readings: a voxel at :math:`\vec{u}` is at
+:math:`\vec{v}_s = \matr{R}_A^T(\vec{u} - \vec{t}_A)`, a grain of orientation :math:`\matr{U}_t` has :math:`\matr{U} =
+\matr{R}_A^T\matr{U}_t`. Layers then stack in the sample frame, whichever motor moved between them:
+
+.. math::
+    :label: frm-layer-stack
+
+    T(\Delta\hat{a}) \text{ below every stage:} \quad h \to h - \Delta\, \frac{\hat{\nu} \cdot \hat{a}}{n_z},
+    \qquad
+    T(\Delta\hat{a}) \text{ above every stage:} \quad \vec{t}_A \to \vec{t}_A + \Delta\,\matr{R}_A \hat{a},
+
+so a translation at the floor (difftz, :math:`\hat{a} = \hat{z}_l`) moves the layer along the scanned axis, by
+:math:`\Delta / \cos\tau` (straight up in the lab when :math:`\hat{\nu} = \hat{z}_l` and :math:`\tau = 0`), and one at
+the top (samtz) moves the sample by :math:`\Delta\hat{a}` in its own frame: the next layer is the plane of the same
+:math:`h`, its sample points those of the last moved by :math:`-\Delta\hat{a}`. With no stage tilted the two are one
+vertical stack; with the sample tilted (samrx, samry), a samtz stack steps along the tilted sample axis, and its
+layers' columns are sheared in the lab, not in the sample frame.
+
+**Proof:** ``tests/theory/test_frames.py::test_layer_stack``.
+
 Angles of a diffracted ray
 --------------------------
 
@@ -376,6 +467,85 @@ any beam.
 ``tests/theory/test_frames.py::test_eta_code``.
 
 **Code:** :func:`anri.diffract.scatter.k_out_to_tth_eta`, :func:`anri.diffract.scatter.tth_eta_to_k_out`.
+
+Scans and paths
+---------------
+
+A scan is a sequence of frames. Over a frame, from :math:`t_0` to :math:`t_1`, each stage's coordinate moves
+linearly, :math:`q_k(t)` (most hold still), and the sample is carried by the stack along the path
+
+.. math::
+    :label: frm-path
+
+    G(t) = M_1(q_1(t))\, M_2(q_2(t)) \cdots M_n(q_n(t)), \qquad
+    \matr{R}(t) = \matr{R}_1(q_1(t)) \cdots \matr{R}_n(q_n(t))
+
+(:eq:`frm-gonio`). Which stages move is the scan's, not the instrument's: a scanning 3DXRD scan turns ω through each
+frame and steps dty between rows (or moves it slowly through them); a box-beam or DCT scan turns ω alone; a
+topotomography scan rocks a tilt through each frame and steps ω between rocks; a raster scan steps translations and
+turns nothing; a general path turns several rotations at once.
+
+**Definition:** a scan's path.
+
+A reflection :math:`\vec{g}_s` of the sample frame is at :math:`\vec{g}(t) = \matr{R}(t)\vec{g}_s` in the lab, and
+diffracts when it meets the Ewald sphere, :math:`|\vec{k}_{\text{in}} + \vec{g}(t)| = |\vec{k}_{\text{in}}|`, that is
+when
+
+.. math::
+    :label: frm-path-ewald
+
+    f(t) = 2\,\vec{k}_{\text{in}} \cdot \matr{R}(t)\vec{g}_s + |\vec{g}_s|^2 = 0;
+    \qquad
+    f = \alpha\cos q + \beta\sin q + \gamma \quad \text{for one rotation},
+
+the second for the one rotation of :eq:`frm-reduce`, with :math:`\vec{u} = \matr{R}_L^T\vec{k}_{\text{in}}`, :math:`\vec{w} = \matr{R}_A\vec{g}_s`,
+:math:`\alpha = 2\,\vec{u} \cdot (\matr{I} - \hat{z}\hat{z}^T)\vec{w}`, :math:`\beta = 2\,\vec{u} \cdot (\hat{z}
+\times \vec{w})` and :math:`\gamma = 2\,(\vec{u} \cdot \hat{z})(\hat{z} \cdot \vec{w}) + |\vec{g}_s|^2`. Translations
+do not enter: they move where a voxel is lit, not when its reflections diffract. With one rotation the crossings are
+the closed-form solutions of a sinusoid (the kernels of :mod:`anri.geom.gonio`); with several, :math:`f` is a sum of
+products of sinusoids in :math:`t`, solved for :math:`t` in each frame by a root search; with none, :math:`f` is
+constant over the frame and no reflection is swept: a static exposure, lit only within the Ewald sphere's width
+(bandwidth and divergence, :doc:`peak_shape`), whose intensity is not a rotation integral.
+
+**Proof:** ``tests/theory/test_frames.py::test_path_ewald``.
+
+The path turns the lab at the angular velocity :math:`\vec{\omega}(t)`, :math:`\dot{\matr{R}}\matr{R}^T =
+[\vec{\omega}]_\times`, which sums each moving stage's rate about its axis as the stages below carry it:
+
+.. math::
+    :label: frm-path-omega
+
+    \vec{\omega}(t) = \sum_k \dot{q}_k\, \matr{R}_1 \cdots \matr{R}_{k-1}\, \hat{a}_k
+    \quad \text{(rotations only)},
+
+since :math:`\dot{\matr{R}}_k = \dot{q}_k [\hat{a}_k]_\times \matr{R}_k` and :math:`\matr{Q}[\hat{a}]_\times\matr{Q}^T =
+[\matr{Q}\hat{a}]_\times` for a proper rotation :math:`\matr{Q}`.
+
+**Proof:** ``tests/theory/test_frames.py::test_path_omega``.
+
+**The Lorentz factor of a path.** A reflection crossing at :math:`t^*` lights for
+:math:`\int \delta(|\vec{k}_{\text{in}} + \vec{g}(t)| - k)\,dt = 2k/|\dot{f}(t^*)|`, with :math:`k =
+|\vec{k}_{\text{in}}|`, since :math:`|\vec{k}_{\text{in}} + \vec{g}| = \sqrt{k^2 + f}` has the rate
+:math:`\dot{f}/2k` at the crossing. There :math:`\vec{g} = \vec{k}_{\text{out}} - \vec{k}_{\text{in}}` and
+:math:`\dot{f} = 2\,\vec{k}_{\text{in}} \cdot (\vec{\omega} \times \vec{g}) = 2\,\vec{\omega} \cdot
+(\vec{k}_{\text{out}} \times \vec{k}_{\text{in}})`, so
+
+.. math::
+    :label: frm-path-lorentz
+
+    \int \delta\big(|\vec{k}_{\text{in}} + \vec{g}(t)| - k\big)\,dt
+    = \frac{1}{k\,\left|\vec{\omega} \cdot (\hat{k}_{\text{in}} \times \hat{k}_{\text{out}})\right|},
+
+the Lorentz factor :eq:`int-lorentz` with the scanned axis :math:`\hat{n}` replaced by the path's angular velocity
+(per unit of :math:`t`), and the constant :math:`1/k`. For one rotation at unit rate, :math:`\vec{\omega} =
+\matr{R}_L\hat{z} = \hat{n}`, and it is :eq:`int-lorentz` over :math:`k`. A path whose angular velocity lies in the
+plane of :math:`\hat{k}_{\text{in}}` and :math:`\hat{k}_{\text{out}}` does not sweep that reflection through the
+sphere at all.
+
+**Proof:** ``tests/theory/test_frames.py::test_path_lorentz``.
+
+**Code:** the one-rotation case only (:mod:`anri.geom.gonio`, :func:`anri.diffract.factors.lorentz`). Paths with
+several rotations, and static frames, are not in the code yet.
 
 Detector frame
 --------------

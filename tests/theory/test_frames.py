@@ -5,7 +5,7 @@ import numpy as np
 import sympy as sp
 
 from anri.crystal import lattice
-from anri.geom import beam, detector, gonio
+from anri.geom import beam, detector, gonio, instrument
 from anri.maths import rotation
 from anri.maths.utils import float64
 from tests.theory.common import (
@@ -345,6 +345,51 @@ def test_reduce_code():
             agree(v, gonio.scan_to_sample, lab, frame, qv[3], dty, **t_)
 
 
+def test_layer():
+    """frm-layer: with nu = k x d (normal to dty, so dty drops out), the height nu . v_lab is (R_z(q)^T n) . u + c, with
+    n = R_L^T nu, c = nu . t_L; on u = (w, h), h = -c / n_z, it is (R_z(q)^T n) . (w, 0), and its square is at most
+    |w|^2 (n_x^2 + n_y^2) = |w|^2 sin^2 tau for a unit n (Cauchy-Schwarz: the in-plane part of R_z(q)^T n has the
+    length of n's, as R_z keeps z)."""
+    q, dty = sp.symbols("q dty", real=True)
+    k, d, t_L, u = vec("k"), vec("d"), vec("t"), vec("u")
+    R_L = cayley(vec("r"))
+    nu = k.cross(d)
+    assert is_zero(nu.dot(d))
+    lab = dty * d + R_L * rz(q) * u + t_L
+    n = R_L.T * nu
+    c = nu.dot(t_L)
+    m = rz(q).T * n
+    assert is_zero(nu.dot(lab) - (m.dot(u) + c))
+    assert is_zero(m[2] - n[2])
+    w1, w2 = sp.symbols("w1 w2", real=True)
+    on = sp.Matrix([w1, w2, -c / n[2]])
+    height = nu.dot(lab.subs(dict(zip(u, on))))
+    assert is_zero(height - (m[0] * w1 + m[1] * w2))
+    assert is_zero(m[0] ** 2 + m[1] ** 2 - (n[0] ** 2 + n[1] ** 2))
+    # (m_x w1 + m_y w2)^2 + (m_x w2 - m_y w1)^2 = (m_x^2 + m_y^2)(w1^2 + w2^2): Cauchy-Schwarz in the plane
+    assert is_zero((m[0] * w1 + m[1] * w2) ** 2 + (m[0] * w2 - m[1] * w1) ** 2
+                   - (n[0] ** 2 + n[1] ** 2) * (w1**2 + w2**2))  # fmt: skip
+
+
+def test_layer_stack():
+    """frm-layer-stack: a translation T(D a) below every stage of frm-reduce adds D a to t_L, so c gains D nu . a and h
+    loses D nu . a / n_z; one above every stage is A T(D a), so t_A gains D R_A a, and the sample point v - D a is now
+    where v was: the layer's sample points move by -D a."""
+    D = sp.Symbol("D", real=True)
+    a, t_L, t_A, v = vec("a"), vec("t"), vec("s"), vec("v")
+    R_L, R_A = cayley(vec("r")), cayley(vec("e"))
+    nu = vec("nu")
+    n = R_L.T * nu
+    h = lambda t: -nu.dot(t) / n[2]
+    R_L2, t_L2 = compose(trans_stage(a, D), (R_L, t_L))
+    assert is_zero(R_L2 - R_L)
+    assert is_zero(h(t_L2) - (h(t_L) - D * nu.dot(a) / n[2]))
+    R_A2, t_A2 = compose((R_A, t_A), trans_stage(a, D))
+    assert is_zero(R_A2 - R_A)
+    assert is_zero(t_A2 - (t_A + D * R_A * a))
+    assert is_zero((R_A2 * (v - D * a) + t_A2) - (R_A * v + t_A))
+
+
 def test_stage_carried():
     """frm-carry: a rigid motion G carries a stage to the same stage about the carried axis, through the carried
     pivot: G M(a, p, q) G^-1 = M(R_G a, G p, q), and G T(a, q) G^-1 = T(R_G a, q), for any axis a."""
@@ -375,6 +420,133 @@ def test_stack_reduces():
     assert is_zero(R * v + t - stack(v, om, w, ch, dty, y0))
     # frm-reduce with omega scanned: P = I, L = (W C, -y0 y), d = y, A the identity
     assert is_zero(dty * e[:, 1] + ry(w) * rx(ch) * rz(om) * v - y0 * e[:, 1] - stack(v, om, w, ch, dty, y0))
+
+
+def _instrument_motion(inst: dict, coords: list) -> tuple:
+    """frm-gonio for an instrument file's stages, exactly: stage k at coords[k] (radians)."""
+    stages = []
+    for st, q in zip(inst["stages"], coords):
+        a = sp.Matrix([sp.nsimplify(x) for x in st["axis"]])
+        if st["kind"] == "rotation":
+            p = sp.Matrix([sp.nsimplify(x) for x in st.get("pivot", (0, 0, 0))])
+            stages.append(rot_stage(a, p, sp.cos(q), sp.sin(q)))
+        else:
+            stages.append(trans_stage(a, q))
+    return compose(*stages)
+
+
+# the motors an S3DXRD scan turns and steps on each instrument
+SCANS = {"NSCOPE": ("rot", "dty"), "TDXRD": ("diffrz", "diffty"), "ID03": ("omega", "diffty")}
+
+
+def _stack_coords(inst: dict, scan: tuple, om, w, ch, y) -> list:
+    """Each stage's coordinate for frm-stack's omega, wedge, chi and dty - y0: omega on the scan's omega motor, y on
+    its dty motor, w and ch on the one rotation about +-y and the one about +-x below omega, each signed by its axis
+    (R(-a, q) = R(a, -q)); every other stage at zero."""
+    motors = [s["motor"] for s in inst["stages"]]
+    k_om, k_y = (motors.index(m) for m in scan)
+    coords: list = [0] * len(motors)
+    coords[k_om] = om
+    coords[k_y] = sp.nsimplify(inst["stages"][k_y]["axis"][1]) * y
+    for i, value in ((1, w), (0, ch)):
+        tilt = [k for k in range(k_om) if inst["stages"][k]["kind"] == "rotation"
+                and abs(inst["stages"][k]["axis"][i]) == 1]  # fmt: skip
+        assert len(tilt) == 1, inst["name"]
+        coords[tilt[0]] = sp.nsimplify(inst["stages"][tilt[0]]["axis"][i]) * value
+    return coords
+
+
+def test_instruments():
+    """The instruments: with every motor but omega and dty at zero, and the tilts below omega about y and x at wedge
+    and chi (signed by their axes), each is frm-stack."""
+    v = vec("v")
+    om, w, ch, dty, y0 = sp.symbols("omega w chi dty y0", real=True)
+    for name in instrument.INSTRUMENTS:
+        inst = instrument.load(name)
+        R, t = _instrument_motion(inst, _stack_coords(inst, SCANS[name], om, w, ch, dty - y0))
+        assert is_zero(R * v + t - stack(v, om, w, ch, dty, y0)), name
+
+
+def test_instruments_code():
+    """The instruments: instrument.readings (every other motor read as zero, or not given) plus those offsets, through
+    instrument.stack and scan_frame, with scan_to_lab, against frm-stack."""
+    v = vec("v")
+    om, w, ch, dty, y0 = sp.symbols("omega w chi dty y0", real=True)
+    lab = stack(v, sp.rad(om), sp.rad(w), sp.rad(ch), dty, y0)
+    r = rng(12)
+    for name in instrument.INSTRUMENTS:
+        inst = instrument.load(name)
+        zeros = {s["motor"]: 0.0 for s in inst["stages"] if s["motor"]}
+        for positions in (None, zeros):
+            vals = dict(zip(v, r.normal(size=3) * 100))
+            vals.update({om: r.uniform(-180, 180), w: r.uniform(-2, 2), ch: r.uniform(-2, 2), dty: r.normal() * 10,
+                         y0: r.normal() * 10})  # fmt: skip
+            vs = np.array([vals[s] for s in v])
+            lv = ev(lab, vals)
+            offs = [float(c) for c in _stack_coords(inst, SCANS[name], 0, vals[w], vals[ch], -vals[y0])]
+            with float64():
+                motors = [s["motor"] for s in inst["stages"]]
+                q = np.zeros(len(motors)) if positions is None else instrument.readings(inst, positions, SCANS[name])
+                frame = gonio.scan_frame(instrument.stack(inst), q + np.asarray(offs),
+                                         *(motors.index(m) for m in SCANS[name]))  # fmt: skip
+            # a stage at zero is exact (Rodrigues at 0 is I; a translation by 0 adds 0), so as test_reduce_code with
+            # the four stages of frm-stack: 16 ulps a stage, and scan_to_lab's three products
+            t_ = tol(np.abs(lv).max() + np.abs(vs).max(), 16 * (4 + 2))
+            agree(lv, gonio.scan_to_lab, vs, frame, vals[om], vals[dty], **t_)
+            agree(vs, gonio.scan_to_sample, lv, frame, vals[om], vals[dty], **t_)
+
+
+def test_path_ewald():
+    """frm-path-ewald: |k + R g|^2 - |k|^2 = 2 k . R g + |g|^2 for a rotation R; for one rotation R_L R_z(q) R_A it is
+    alpha cos q + beta sin q + gamma, with R_z(q) = z z^T + cos q (I - z z^T) + sin q [z]_x."""
+    q = sp.Symbol("q", real=True)
+    k, g = vec("k"), vec("g")
+    R = cayley(vec("r"))
+    assert is_zero((k + R * g).dot(k + R * g) - k.dot(k) - (2 * k.dot(R * g) + g.dot(g)))
+    z = sp.Matrix([0, 0, 1])
+    assert is_zero(rz(q) - (z * z.T + sp.cos(q) * (sp.eye(3) - z * z.T) + sp.sin(q) * skew(z)))
+    R_L, R_A = cayley(vec("l")), cayley(vec("a"))
+    u, w = R_L.T * k, R_A * g
+    alpha = 2 * u.dot((sp.eye(3) - z * z.T) * w)
+    beta = 2 * u.dot(z.cross(w))
+    gamma = 2 * u.dot(z) * z.dot(w) + g.dot(g)
+    f = 2 * k.dot(R_L * rz(q) * R_A * g) + g.dot(g)
+    assert is_zero(f - (alpha * sp.cos(q) + beta * sp.sin(q) + gamma))
+
+
+def test_path_omega():
+    """frm-path-omega: d/dt R(a, q(t)) = q' [a]_x R for a unit axis a; Q [a]_x Q^T = [Q a]_x for a rotation Q; so for
+    two stages d/dt (R_1 R_2) (R_1 R_2)^T = [q_1' a_1 + q_2' R_1 a_2]_x (and by induction for any number)."""
+    t = sp.Symbol("t", real=True)
+    q1, q2 = sp.Function("q1")(t), sp.Function("q2")(t)
+    a = unit(vec("k"))
+    R = rod(a, sp.cos(q1), sp.sin(q1))
+    assert is_zero(R.diff(t) - q1.diff(t) * skew(a) * R)
+    Q, b = cayley(vec("m")), vec("b")
+    assert is_zero(Q * skew(b) * Q.T - skew(Q * b))
+    e = sp.eye(3)
+    for a1, a2 in ((e[:, 2], e[:, 0]), (e[:, 1], e[:, 2])):  # lab axes: exact trigonometry
+        R1, R2 = rod(a1, sp.cos(q1), sp.sin(q1)), rod(a2, sp.cos(q2), sp.sin(q2))
+        Rt = R1 * R2
+        omega = q1.diff(t) * a1 + q2.diff(t) * R1 * a2
+        assert is_zero(Rt.diff(t) * Rt.T - skew(omega))
+
+
+def test_path_lorentz():
+    """frm-path-lorentz: d/dt sqrt(k^2 + f) = f' / (2 k) where f = 0; k_in . (w x (k_out - k_in)) = w . (k_out x k_in);
+    so 2k / |f'| = k / |w . (k_out x k_in)| = 1 / (k |w . (k_in_hat x k_out_hat)|) for |k_out| = |k_in| = k."""
+    t = sp.Symbol("t", real=True)
+    kk = sp.Symbol("k", positive=True)
+    f = sp.Function("f")(t)
+    fp = sp.Symbol("fp", real=True)  # the rate of f at the crossing
+    rate = sp.sqrt(kk**2 + f).diff(t).subs(f.diff(t), fp)
+    assert is_zero(rate.subs(f, 0) - fp / (2 * kk))
+    k_in, k_out, w = vec("i"), vec("o"), vec("w")
+    assert is_zero(k_in.dot(w.cross(k_out - k_in)) - w.dot(k_out.cross(k_in)))
+    # with k_in = k a and k_out = k b for unit a, b: w . (k_out x k_in) = k^2 w . (b x a), and 2k / |2 k^2 w.(b x a)|
+    a, b = unit(vec("p")), unit(vec("s"))
+    assert is_zero(w.dot((kk * b).cross(kk * a)) - kk**2 * w.dot(b.cross(a)))
+    assert is_zero(w.dot(b.cross(a)) + w.dot(a.cross(b)))  # |w . (b x a)| = |w . (a x b)|
 
 
 def test_pivot():
