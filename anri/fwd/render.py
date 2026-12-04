@@ -23,6 +23,7 @@ window placement is computed from rounded centroids.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from functools import partial
 from typing import Any
 
@@ -770,22 +771,30 @@ def _compact(frame: jax.Array, pixel: jax.Array, value: jax.Array) -> tuple[jax.
     return frame, pixel, value, jnp.sum(keep)
 
 
-@jax.jit
-def _merge(frame: jax.Array, pixel: jax.Array, value: jax.Array) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:
+@partial(jax.jit, static_argnames=("npix",))
+def _merge(
+    frame: jax.Array, pixel: jax.Array, value: jax.Array, npix: int = 0
+) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:  # fmt: skip
     """Drop unused cells and zeros, then sum duplicate (frame, pixel)s: sorted, unique ones first.
 
     The merge on the device (GPUs), per batch; :func:`_merge_host` is the same merge on the host, across batches and
     devices (and the only one on CPUs, where XLA's sort is ~3x slower than NumPy's). The two must agree (tested).
     Neighbouring voxels light up the same pixels, so a batch has many duplicates (~100x for a grain). Merging them
     here means only the unique pixels go to the host. Returns fixed-size arrays plus the number of leading entries
-    that are used.
+    that are used. With ``npix`` (pixels per frame, static), the caller promises frame x npix + pixel < 2^31 - 1:
+    the sort is then on that one int32 key, which XLA:GPU sorts by radix (~3x faster than two keys); same result.
     """
     frame, pixel, value = frame.ravel(), pixel.ravel(), value.ravel()
     keep = (frame >= 0) & (value > 0)
     last = jnp.iinfo(jnp.int32).max  # dropped entries sort to the end
-    frame, pixel, value = jax.lax.sort(
-        (jnp.where(keep, frame, last), jnp.where(keep, pixel, last), jnp.where(keep, value, 0.0)), num_keys=2
-    )
+    if npix:
+        key, value = jax.lax.sort((jnp.where(keep, frame * npix + pixel, last), jnp.where(keep, value, 0.0)),
+                                  num_keys=1)  # fmt: skip
+        frame, pixel = jnp.where(key != last, key // npix, last), jnp.where(key != last, key % npix, last)
+    else:
+        frame, pixel, value = jax.lax.sort(
+            (jnp.where(keep, frame, last), jnp.where(keep, pixel, last), jnp.where(keep, value, 0.0)), num_keys=2
+        )
     n = frame.shape[0]
     new = jnp.ones(n, bool).at[1:].set((frame[1:] != frame[:-1]) | (pixel[1:] != pixel[:-1])) & (frame != last)
     unique = jnp.cumsum(new) - 1  # index of each entry's unique (frame, pixel)
@@ -794,6 +803,43 @@ def _merge(frame: jax.Array, pixel: jax.Array, value: jax.Array) -> tuple[jax.Ar
     frame = jnp.zeros_like(frame).at[first].set(frame, mode="drop")
     pixel = jnp.zeros_like(pixel).at[first].set(pixel, mode="drop")
     return frame, pixel, value, jnp.sum(new)
+
+
+@partial(jax.jit, donate_argnums=(0, 1, 2))
+def _append(buf_f: jax.Array, buf_p: jax.Array, buf_v: jax.Array, off: jax.Array, frame: jax.Array,
+            pixel: jax.Array, value: jax.Array) -> tuple[jax.Array, jax.Array, jax.Array]:  # fmt: skip
+    """Copy a batch's sparse pixels into the buffers at off (all of them: the next batch overwrites past its count)."""
+    return tuple(jax.lax.dynamic_update_slice(b, x.ravel().astype(b.dtype), (off,))
+                 for b, x in ((buf_f, frame), (buf_p, pixel), (buf_v, value)))  # fmt: skip
+
+
+@partial(jax.jit, static_argnames=("npix",))
+def _merge_first(frame: jax.Array, pixel: jax.Array, value: jax.Array, n: jax.Array, npix: int = 0) -> tuple:
+    """:func:`_merge` of the first n entries; the rest are dropped."""
+    keep = jnp.arange(frame.shape[0]) < n
+    return _merge(jnp.where(keep, frame, -1), pixel, jnp.where(keep, value, 0.0), npix)
+
+
+def _merge_device(items: list, npix: int = 0) -> tuple:
+    """Merge batches of sparse pixels on one device into one: unique (frame, pixel)s, sorted, values summed.
+
+    ``items`` are (frame, pixel, value, count) device arrays, each batch's first count entries used (as
+    :func:`_merge` and :func:`_render_sharded` leave them). One transfer of the counts to the host, then the batches
+    copied into one buffer (a power of 2 in size, so few compiles) and :func:`_merge` on it. Returns the same,
+    one item. ``npix`` as :func:`_merge`.
+    """
+    counts = [int(np.asarray(c).sum()) for c in jax.device_get([it[3] for it in items])]
+    total = sum(counts)
+    # a batch is copied whole: room for the last one's tail. A power of 2: the merge's sort compiles per size, and
+    # calls' totals vary more than 8 sizes per octave would absorb
+    cap = 1 << int(total + max(it[0].size for it in items) - 1).bit_length()
+    buf = (jnp.full(cap, -1, jnp.int32), jnp.zeros(cap, jnp.int32), jnp.zeros(cap, items[0][2].dtype))
+    off = 0
+    for (f, p, v, _), c in zip(items, counts):
+        if c:
+            buf = _append(*buf, jnp.int32(off), f, p, v)
+            off += c
+    return _merge_first(*buf, off, npix)
 
 
 def _merge_host(
@@ -816,7 +862,9 @@ def _merge_host(
         [M] unique (frame, pixel)s (int32) and their summed values
     """
     key = np.asarray(frame).astype(np.int64) * npix + np.asarray(pixel)
-    order = np.argsort(key)
+    # timsort: each batch merged on a GPU arrives sorted, and merging those runs is ~3x faster than sorting afresh
+    # (10M keys in 30 runs: 0.27 s against 0.75 s); unsorted keys (CPUs) cost the same either way
+    order = np.argsort(key, kind="stable")
     key, value = key[order], np.asarray(value)[order]
     new = np.ones(key.size, bool)
     new[1:] = key[1:] != key[:-1]
@@ -876,11 +924,15 @@ def make_row(omega: np.ndarray, dty: np.ndarray, transmission: np.ndarray | None
     }
 
 
-def grain_entries(labels: ArrayLike, grain_ubi: ArrayLike, step: float, density: ArrayLike | None = None) -> dict:
+def grain_entries(
+    labels: ArrayLike, grain_ubi: ArrayLike, step: float, density: ArrayLike | None = None,
+    origin: ArrayLike | None = None,
+) -> dict:  # fmt: skip
     """Map entries for :func:`render_row` from a grain map: a label volume and one UBI per grain (e.g. from DCT).
 
-    Every voxel of a grain shares its UBI, so the grain has no orientation spread and one strain. The entries hold
-    each voxel's grain index instead of its UBI, and :func:`render_row` finds the peaks that reach a row grain by
+    Every voxel of a grain shares its UBI, so the grain has no orientation spread and one strain. The entries are the
+    volume itself, 4 bytes a voxel, not a list of voxels: :func:`to_device` lists the voxels on the device (sorted by
+    grain, as :func:`grain_voxels` does on the host), and :func:`render_row` finds the peaks that reach a row grain by
     grain, which is much cheaper than voxel by voxel.
 
     Parameters
@@ -888,31 +940,78 @@ def grain_entries(labels: ArrayLike, grain_ubi: ArrayLike, step: float, density:
     labels
         [nx, ny, nz] (cubes, a 3D map: set ``geom["voxel_3d"]``) or [nx, ny] (columns, a 2D map) int grain label of each
         voxel, indexing ``grain_ubi``; negative for no grain (empty). Index (i, j, k) is the voxel at sample x, y, z
-        = (i - (nx - 1) / 2, j - (ny - 1) / 2, k - (nz - 1) / 2) x step: the grid is centred on the origin (the
-        rotation axis), and axes are the sample frame's, not ImageD11's reconstruction order
+        = origin + (i, j, k) x step; axes are the sample frame's, not ImageD11's reconstruction order
     grain_ubi
         [G, 3, 3] UBI of each grain (anri's conventions, as everywhere: :mod:`anri.crystal`)
     step
         Voxel size, in the units of dty
     density
-        Optional [nx, ny, nz] (or [nx, ny]) density of each voxel, default 1
+        Optional [nx, ny, nz] (or [nx, ny]) density of each voxel, or one value for all, default 1
+    origin
+        [3] sample position of voxel (0, 0, 0) (default: the volume centred on the origin, the rotation axis:
+        -(n - 1) / 2 x step on each axis, and z = 0 for a 2D map)
+
+    Returns
+    -------
+    dict
+        "labels" [nx, ny, nz] (int32; a 2D map gets nz = 1), "origin" [3], "step" and "grain_ubi" [G, 3, 3]; and
+        "density" [nx, ny, nz] if given
+    """
+    labels = np.asarray(labels).astype(np.int32)
+    grain_ubi = np.asarray(grain_ubi, float)
+    if labels.max(initial=-1) >= len(grain_ubi):
+        msg = f"labels go up to {labels.max()}, but there are only {len(grain_ubi)} UBIs"
+        raise ValueError(msg)
+    flat = labels.ndim == 2
+    if flat:
+        labels = labels[:, :, None]
+    if origin is None:
+        origin = [-(n - 1) / 2 * step for n in labels.shape[:2]] + [0.0 if flat else -(labels.shape[2] - 1) / 2 * step]
+    out = {"labels": labels, "origin": np.asarray(origin, float), "step": float(step), "grain_ubi": grain_ubi}
+    if density is not None:
+        d = np.asarray(density, float)
+        out["density"] = d if d.ndim == 0 else d.reshape(labels.shape)
+    return out
+
+
+def grain_voxels(entries: dict) -> dict:
+    """List the voxels of a grain map's volume (:func:`grain_entries`) on the host, sorted by grain.
+
+    Voxels of one grain keep their order in the volume (C order), as :func:`to_device` lists them on the device.
 
     Returns
     -------
     dict
         "pos" [N, 3], "density" [N], "grain" [N] (int32) for the N labelled voxels, and "grain_ubi" [G, 3, 3]
     """
-    labels = np.asarray(labels)
-    grain_ubi = np.asarray(grain_ubi, float)
-    if labels.max(initial=-1) >= len(grain_ubi):
-        msg = f"labels go up to {labels.max()}, but there are only {len(grain_ubi)} UBIs"
-        raise ValueError(msg)
-    idx = np.nonzero(labels >= 0)
-    pos = np.zeros((idx[0].size, 3))
-    for ax, (i, n) in enumerate(zip(idx, labels.shape)):
-        pos[:, ax] = (i - (n - 1) / 2) * step
-    dens = np.ones(idx[0].size) if density is None else np.asarray(density, float)[idx]
-    return {"pos": pos, "density": dens, "grain": labels[idx].astype(np.int32), "grain_ubi": grain_ubi}
+    labels = np.asarray(entries["labels"])
+    flat = labels.ravel()
+    idx = np.flatnonzero(flat >= 0)
+    idx = idx[np.argsort(flat[idx], kind="stable")]
+    ijk = np.stack(np.unravel_index(idx, labels.shape), 1)
+    pos = np.asarray(entries["origin"], float) + ijk * float(entries["step"])
+    dens = np.broadcast_to(np.asarray(entries.get("density", 1.0), float), labels.shape).ravel()[idx]
+    return {"pos": pos, "density": dens, "grain": flat[idx].astype(np.int32), "grain_ubi": np.asarray(entries["grain_ubi"])}
+
+
+def grain_volume(pos: ArrayLike, grain: ArrayLike, grain_ubi: ArrayLike, step: float,
+                 density: ArrayLike | None = None) -> dict:  # fmt: skip
+    """Return a grain map's voxels (positions on a grid of spacing step) as its volume, :func:`grain_entries`'s form.
+
+    The inverse of :func:`grain_voxels`: the volume is the voxels' bounding box, empty elsewhere.
+    """
+    pos = np.asarray(pos, float)
+    if len(pos) == 0:  # no voxel: an empty volume
+        return grain_entries(np.full((0, 0, 0), -1, np.int32), grain_ubi, step, None, np.zeros(3))
+    lo = pos.min(0)
+    ijk = np.round((pos - lo) / step).astype(np.int64)
+    labels = np.full(ijk.max(0) + 1, -1, np.int32)
+    labels[tuple(ijk.T)] = np.asarray(grain)
+    dens = None
+    if density is not None and not np.all(np.asarray(density) == 1):
+        dens = np.zeros(labels.shape)
+        dens[tuple(ijk.T)] = np.asarray(density, float)
+    return grain_entries(labels, grain_ubi, step, dens, lo)
 
 
 @partial(jax.jit, static_argnames=("det_shape", "mesh"))
@@ -1042,6 +1141,80 @@ def _grain_counts(grain: jax.Array, n_grains: int) -> tuple[jax.Array, jax.Array
     return jnp.bincount(grain, length=n_grains), jnp.all(grain[1:] >= grain[:-1])
 
 
+@partial(jax.jit, static_argnames=("n_grains",))
+def _grain_boxes(pos: jax.Array, grain: jax.Array, n_grains: int) -> tuple[jax.Array, jax.Array]:
+    """Return each grain's lowest and highest voxel centre, [n_grains, 3] each (inf and -inf for an empty grain)."""
+    lo = jnp.full((n_grains, 3), jnp.inf, pos.dtype).at[grain].min(pos)
+    hi = jnp.full((n_grains, 3), -jnp.inf, pos.dtype).at[grain].max(pos)
+    return lo, hi
+
+
+@jax.jit
+def _spot_bounds(grain_ubi: jax.Array, lo: jax.Array, hi: jax.Array, hkls: jax.Array, g: jax.Array, h: jax.Array,
+                 b: jax.Array, geom: dict, row: dict) -> tuple[jax.Array, jax.Array]:  # fmt: skip
+    """Return the lowest and highest (sc, fc) [S, 2] of the voxel peaks of each spot (grain g, hkl h, branch b).
+
+    Every voxel of a grain diffracts a reflection at one omega, so along one k_out, and its centroid is where a
+    straight ray from its position at that omega meets the detector's plane: an affine function of its position. So
+    the centroids of the 8 corners of the grain's box bound those of all its voxels.
+    """
+    corners = np.array(list(np.ndindex(2, 2, 2)), bool)  # [8, 3]: which corners take the box's high side
+
+    def one(gi: jax.Array, hi_: jax.Array, bi: jax.Array) -> tuple[jax.Array, jax.Array]:
+        pts = jnp.where(corners, hi[gi], lo[gi])  # [8, 3]
+        cen = jax.vmap(lambda p: _centroid(grain_ubi[gi], p, hkls[hi_], 1.0 - 2.0 * bi, geom["wavelength"], 0.0, 0.0,
+                                           row["dty_mid"], geom)[0][:2])(pts)  # fmt: skip
+        return cen.min(0), cen.max(0)
+
+    return jax.vmap(one)(g, h, b)
+
+
+def _splat_spots(
+    entries: dict, hkls: jax.Array, geom: dict, row: dict, margin: jax.Array, det_shape: tuple[int, int]
+) -> dict:  # fmt: skip
+    """Return the spots of a grain map that can reach the row, for splat: per spot only, never per voxel peak.
+
+    A spot is a (grain, hkl, branch) that diffracts within the row's omega range (:func:`_grain_candidates`, once per
+    grain) and whose voxels' centroids, bounded by its grain's box (:func:`_spot_bounds`), can reach the detector
+    give or take margin[:2]. Every voxel of its grain is one of its peaks: no voxel is tested on the host, as
+    :func:`_select_grains` does, so a voxel outside the beam (weight 0) or off the detector (its pixels dropped) is
+    rendered for nothing; the pixels are the same.
+
+    Returns
+    -------
+    dict
+        Per spot [S]: "grain", "hkl", "branch", "start" and "count" (its grain's slice of the entries sorted by grain,
+        via "perm" if the entries are not sorted: perm [N], or None), "ref" (the entry of the grain's first voxel,
+        whose peak's window stands for the spot's), "origin" [S, 2] (the tile's first pixel) and "tile" (its size, a
+        power of 2, at least 8)
+    """
+    n_grains = entries["grain_ubi"].shape[0]
+    g, h, b = (x.astype(np.int32) for x in np.nonzero(np.asarray(_grain_candidates(
+        entries["grain_ubi"], hkls, geom, row, margin))))  # fmt: skip
+    if "grain_count" in entries:  # from to_device: sorted, counts and boxes known
+        counts, perm = np.asarray(entries["grain_count"]), None
+        lo, hi = entries["grain_lo"], entries["grain_hi"]
+    else:
+        counts, is_sorted = (np.asarray(x) for x in _grain_counts(entries["grain"], n_grains))
+        perm = None if is_sorted else np.argsort(np.asarray(entries["grain"]), kind="stable").astype(np.int32)
+        lo, hi = _grain_boxes(entries["pos"], entries["grain"], n_grains)
+    starts = np.cumsum(counts) - counts
+    n = g.size
+    size = 1 << max(10, int(n - 1).bit_length())  # a power of 2: few shapes
+    pad = np.arange(size) % max(n, 1)
+    low, high = (np.asarray(x)[:n] for x in _spot_bounds(entries["grain_ubi"], lo, hi, hkls, g[pad], h[pad], b[pad],
+                                                           geom, row))  # fmt: skip
+    m = np.asarray(margin)[:2]
+    ok = (counts[g] > 0) & np.all(high >= -m, 1) & np.all(low <= np.asarray(det_shape) - 1 + m, 1)
+    g, h, b, low, high = g[ok], h[ok], b[ok], low[ok], high[ok]
+    origin = np.floor(low).astype(np.int32)
+    extent = high - origin
+    tile = np.maximum(8, 1 << np.ceil(np.log2(np.floor(extent.max(1)) + 2)).astype(int))
+    ref = starts[g] if perm is None else perm[starts[g]]
+    return {"grain": g, "hkl": h, "branch": b, "start": starts[g].astype(np.int64), "count": counts[g].astype(np.int64),
+            "ref": ref.astype(np.int32), "origin": origin, "tile": tile, "perm": perm}  # fmt: skip
+
+
 @partial(jax.jit, static_argnames=("window", "det_shape", "mesh"))
 def _render_sharded(
     entry: jax.Array,
@@ -1162,6 +1335,12 @@ def to_device(entries: dict, hkls: ArrayLike, F2: ArrayLike) -> tuple[dict, jax.
     that each grain's voxels are one slice: otherwise every call sorts them on the host. The rendered pixels are
     the same; only the entries' order (their indices) changes.
 
+    The entries, a grain map's grains and the hkls are padded to sizes of at most 8 per octave (:func:`_bucket`, at
+    most 1/8 more), so that maps of similar sizes (e.g. the slabs of one sample) share every compiled function: the
+    sizes are part of each compiled shape, and a new one compiles for minutes. Padding never diffracts: its UBIs and
+    hkls are NaN (no Ewald solution, so never selected), its densities and ``|F|^2`` 0, and a grain map's padding
+    entries form a padding grain of their own, after the real ones.
+
     Parameters
     ----------
     entries, hkls, F2
@@ -1172,18 +1351,118 @@ def to_device(entries: dict, hkls: ArrayLike, F2: ArrayLike) -> tuple[dict, jax.
     tuple
         (entries, hkls, F2) as JAX arrays, in the dtype of the entries' UBIs
     """
+    if "labels" in entries:  # a grain map's volume: the voxels are listed on the device
+        return _volume_to_device(entries, hkls, F2)
+    n = len(np.asarray(entries["pos"]))
     if "grain" in entries:
         grain = np.asarray(entries["grain"])
         if np.any(grain[1:] < grain[:-1]):
             perm = np.argsort(grain, kind="stable")
-            n = grain.size
             entries = {k: np.asarray(v)[perm] if k in _PER_ENTRY and np.ndim(v) > 0 and np.shape(v)[0] == n else v
                        for k, v in entries.items()}  # fmt: skip
-    return _phase_jax(entries, hkls, F2)
+    n_pad = _bucket(n)
+    out = {}
+    for k, v in entries.items():
+        v = np.asarray(v)
+        if k in _PER_ENTRY and v.ndim > 0 and v.shape[0] == n:  # one value per entry: pad the entries
+            fill = np.nan if k == "ubi" else 0
+            if k == "grain":
+                fill = len(entries["grain_ubi"])  # the padding grain
+            v = np.concatenate([v, np.full((n_pad - n, *v.shape[1:]), fill, v.dtype)])
+        elif k == "grain_ubi":  # the grains, and at least one padding grain (NaN: it never diffracts)
+            v = np.concatenate([v, np.full((_bucket(len(v) + 1) - len(v), 3, 3), np.nan, v.dtype)])
+        out[k] = v
+    hkls, F2 = _pad_hkls(hkls, F2, entries, out)
+    return _grain_stats(*_phase_jax(out, hkls, F2))
+
+
+def _pad_hkls(hkls: ArrayLike, F2: ArrayLike, entries: dict, out: dict) -> tuple[np.ndarray, np.ndarray]:
+    """Pad hkls (NaN), F2 (0) and the entries' "extinction", per reflection (into out), to a size from _bucket."""
+    hkls, F2 = np.asarray(hkls, float), np.asarray(F2, float)
+    n_h = _bucket(len(hkls))
+    if "extinction" in entries:  # per reflection: padded with the hkls
+        x, X, gaussian = entries["extinction"]
+        out["extinction"] = tuple(np.concatenate([np.asarray(a, float), np.zeros(n_h - len(hkls))]) for a in (x, X)) + (
+            gaussian,
+        )
+    return np.concatenate([hkls, np.full((n_h - len(hkls), 3), np.nan)]), np.concatenate([F2, np.zeros(n_h - len(F2))])
+
+
+def _grain_stats(ent: dict, hkls: jax.Array, F2: jax.Array) -> tuple[dict, jax.Array, jax.Array]:
+    """Add each grain's count and box to a grain map's entries on the device, once per map, not on every splat call."""
+    if "grain" in ent:
+        n_g = ent["grain_ubi"].shape[0]
+        ent["grain_count"] = _grain_counts(ent["grain"], n_g)[0]
+        ent["grain_lo"], ent["grain_hi"] = _grain_boxes(ent["pos"], ent["grain"], n_g)
+    return ent, hkls, F2
+
+
+@partial(jax.jit, static_argnames=("n_pad", "has_density"))
+def _expand_volume(labels: jax.Array, dims: jax.Array, origin: jax.Array, step: jax.Array, n_empty: jax.Array,
+                   n: jax.Array, pad_grain: jax.Array, density: jax.Array, n_pad: int, has_density: bool) -> tuple:  # fmt: skip
+    """List a flat label volume's voxels on the device, sorted by grain (stably), padded to n_pad.
+
+    ``labels`` is the volume's labels in C order, padded with -1 (empty) to a size from _bucket; ``dims`` its [3]
+    shape, ``n_empty`` the empty voxels (padding included) and ``n`` the labelled ones, as data: one compile per pair
+    of sizes, not per volume. Returns pos [n_pad, 3], grain [n_pad] (padding: pad_grain) and density [n_pad]
+    (padding: 0).
+    """
+    iota = jnp.arange(labels.shape[0], dtype=jnp.int32)
+    lab, idx = jax.lax.sort((labels, iota), num_keys=1, is_stable=True)  # empty (-1) first
+    lab = jax.lax.dynamic_slice(jnp.concatenate([lab, jnp.full(n_pad, -1, lab.dtype)]), (n_empty,), (n_pad,))
+    idx = jax.lax.dynamic_slice(jnp.concatenate([idx, jnp.zeros(n_pad, idx.dtype)]), (n_empty,), (n_pad,))
+    real = jnp.arange(n_pad) < n
+    ijk = jnp.stack([idx // (dims[1] * dims[2]), (idx // dims[2]) % dims[1], idx % dims[2]], 1)
+    pos = jnp.where(real[:, None], origin + ijk.astype(origin.dtype) * step, 0.0)
+    dens = density[idx] if has_density else jnp.ones(n_pad, origin.dtype)
+    return pos, jnp.where(real, lab, pad_grain), jnp.where(real, dens, 0.0)
+
+
+def _volume_to_device(entries: dict, hkls: ArrayLike, F2: ArrayLike) -> tuple[dict, jax.Array, jax.Array]:
+    """:func:`to_device` for a grain map's volume (:func:`grain_entries`): its voxels listed on the device."""
+    labels = np.asarray(entries["labels"], np.int32)
+    flat = labels.ravel()
+    n_total, n = flat.size, int(np.count_nonzero(flat >= 0))
+    nb, n_pad = _bucket(n_total), _bucket(n)
+    grain_ubi = np.asarray(entries["grain_ubi"], float)
+    n_g = len(grain_ubi)
+    grain_ubi = np.concatenate([grain_ubi, np.full((_bucket(n_g + 1) - n_g, 3, 3), np.nan)])  # padding grains
+    ubi = jnp.asarray(grain_ubi)
+    dtype = ubi.dtype
+    d = np.asarray(entries.get("density", 1.0), float)  # a volume, or one value for every voxel
+    has_density = d.ndim > 0
+    density = jnp.zeros(1, dtype)
+    if has_density:
+        density = jnp.asarray(np.concatenate([d.ravel(), np.zeros(nb - n_total)]), dtype=dtype)
+    pos, grain, dens = _expand_volume(
+        jnp.asarray(np.concatenate([flat, np.full(nb - n_total, -1, np.int32)])), jnp.asarray(labels.shape, jnp.int32),
+        jnp.asarray(entries["origin"], dtype), jnp.asarray(entries["step"], dtype), jnp.int32(nb - n), jnp.int32(n),
+        jnp.int32(n_g), density, n_pad, has_density,
+    )  # fmt: skip
+    out: dict = {"grain_ubi": ubi, "grain": grain, "pos": pos, "density": dens if has_density else dens * float(d)}
+    hkls, F2 = _pad_hkls(hkls, F2, entries, out)
+    if "extinction" in out:
+        x, X, gaussian = out["extinction"]
+        out["extinction"] = (jnp.asarray(x, dtype=dtype), jnp.asarray(X, dtype=dtype), jnp.asarray(bool(gaussian)))
+    return _grain_stats(out, jnp.asarray(hkls, dtype=dtype), jnp.asarray(F2, dtype=dtype))
+
+
+def _bucket(n: int) -> int:
+    """Return the smallest size m x 2^k (m from 9 to 16) at least n: 8 sizes per octave, at most 1/8 padding."""
+    if n <= 16:
+        return max(int(n), 1)
+    step = 1 << ((int(n) - 1).bit_length() - 4)
+    return -(-int(n) // step) * step
 
 
 def _phase_jax(entries: dict, hkls: ArrayLike, F2: ArrayLike) -> tuple[dict, jax.Array, jax.Array]:
-    """One phase's entries, hkls and ``|F|^2`` as JAX arrays, in the dtype of the entries' UBIs (see :func:`_as_jax`)."""
+    """One phase's entries, hkls and ``|F|^2`` as JAX arrays, in the dtype of the entries' UBIs (see :func:`_as_jax`).
+
+    A grain map's volume (:func:`grain_entries`) is listed voxel by voxel on the host (:func:`grain_voxels`): give
+    it to :func:`to_device` instead to list it on the device, once.
+    """
+    if "labels" in entries:
+        entries = {**grain_voxels(entries), **{k: v for k, v in entries.items() if k == "extinction"}}
     if ("ubi" in entries) == ("grain" in entries) or ("grain" in entries) != ("grain_ubi" in entries):
         msg = 'give entries either "ubi" (one per entry) or "grain" and "grain_ubi" (one per grain), see render_row'
         raise ValueError(msg)
@@ -1204,6 +1483,9 @@ def _phase_jax(entries: dict, hkls: ArrayLike, F2: ArrayLike) -> tuple[dict, jax
     if "extinction" in entries:  # likewise, per reflection of the phase
         x, X, gaussian = entries["extinction"]
         out["extinction"] = (jnp.asarray(x, dtype=dtype), jnp.asarray(X, dtype=dtype), jnp.asarray(bool(gaussian)))
+    for k in ("grain_count", "grain_lo", "grain_hi"):  # per grain, from to_device
+        if k in entries:
+            out[k] = jnp.asarray(entries[k])
     return out, jnp.asarray(hkls, dtype=dtype), jnp.asarray(F2, dtype=dtype)
 
 
@@ -1287,10 +1569,39 @@ def _peak_classes(
     return peak_class
 
 
-# Voxel peaks per device per call of _splat_add, and spots per device per call of _splat_kernels: fixed sizes, so
-# the numbers of voxels and spots never compile a new shape
+# Voxel peaks per device per call of _splat_add: a fixed size, so the number of voxels never compiles a new shape.
+# Spots per device per call of _splat_kernels: on GPUs always 4096, one shape per window class; on CPUs the smallest
+# of 64, 256, 1024 and 4096 that holds a window class's spots, as padding costs there. A call's kernels are ~ 4 x wo
+# x ws x wf bytes a spot (25 MB at 4096 x 31 x 7 x 7): a box beam's ~1e5 spots a call take tens of calls, not
+# thousands, each with its own transfers to the host, while on CPUs a DCT map's tens of spots a call are not padded
+# to thousands
 _SPLAT_CHUNK = 2**15
-_SPLAT_SPOTS = 64
+# Voxel peaks per step of _splat_add's loop on GPUs, where each step costs ~0.1 ms to launch whatever its size (at 2^15,
+# 270k steps took 35 s of a 1 um DCT scan): with every frame's weight (x wo frames: ~20 bytes a voxel peak and frame),
+# and on the factored path (one frame)
+_SPLAT_CHUNK_GPU = 2**17
+_SPLAT_CHUNK_GPU_FLAT = 2**20
+# Sparse pixels a splat render on one GPU holds before merging them there (bytes: frame, pixel and value, 12 a pixel)
+_DEVICE_MERGE_BYTES = 2**31
+_SPLAT_SPOTS = (2**6, 2**8, 2**10, 2**12)
+
+
+def _flat_spot(ent: dict, e: jax.Array, om_fr: jax.Array, fclip: jax.Array, g: dict, r: dict) -> jax.Array:
+    """Whether entry e's grain stays in the beam's flat top over a spot's window frames.
+
+    If it does, the spot's voxels can be added factored (:func:`_splat_add`): every voxel has the reference voxel's
+    frame weights. The beam's weight is
+    log-concave in the lab position, so if it is at its central value at the grain box's 8 corners in every frame, it
+    is throughout the box. False without boxes (not from :func:`to_device`) or with absorption (per voxel).
+    """
+    if "grain_lo" not in ent or "optical_depth" in ent:
+        return jnp.zeros((), bool)
+    corners = np.array(list(np.ndindex(2, 2, 2)), bool)
+    gi = ent["grain"][e]
+    pts = jnp.where(corners, ent["grain_hi"][gi], ent["grain_lo"][gi])  # [8, 3]
+    w = jax.vmap(lambda p: _frame_weights(p, om_fr, fclip, r, g))(pts)  # [8, wo]
+    w_centre = _frame_weights(jnp.zeros(3, pts.dtype), om_fr, fclip, r, g)  # on the beam's centre line: its maximum
+    return jnp.all(w >= w_centre * (1.0 - 1e-6))
 
 
 @partial(jax.jit, static_argnames=("window", "det_shape", "mesh"))
@@ -1319,7 +1630,9 @@ def _splat_kernels(
         kernel [nd S, wo, ws, wf]; each window frame's sorted frame (fclip) and mean omega (om_fr), and first slow and
         fast pixel of the kernel at cell (0, 0) (i0, j0), [nd S, wo] each; which window frames are in the scan
         [nd S, wo]; captured and in_range [nd S], as render_peaks gives them; the light beyond each face of the
-        kernel's window and its decay [nd S, 6] (:func:`_faces`)
+        kernel's window and its decay [nd S, 6] (:func:`_faces`); whether the spot can be added factored [nd S]
+        (:func:`_flat_spot`); the Jacobian [nd S, 2, 3] of the spot's detector centroid (slow, fast) in the voxel's
+        position and its value at the origin [nd S, 2], for :func:`_splat_add`
     """
     wo = window[0]
     nfr = row["omega_sorted"].shape[0]
@@ -1339,12 +1652,21 @@ def _splat_kernels(
             captured = jnp.sum(jnp.where(real[:, None, None], frac, 0.0))
             kernel = jnp.where(real[:, None, None] & valid, frac * f2[h] * _peak_factors(ubi, hkl, etasign, g), 0.0)
             face = jnp.concatenate([f_o, jnp.sum(f_fr, 0)])
-            return kernel, fclip, om_fr, i0, j0, real, captured, in_range, face, decay
+
+            # the spot's centroid is affine in the voxel's position (see _spot_bounds): its value at the origin and its
+            # (exact) Jacobian, for _splat_add, rather than the Ewald solution and the ray for every voxel
+            def cen2(p: jax.Array) -> jax.Array:
+                return _centroid(ubi, p, hkl, etasign, g["wavelength"], 0.0, 0.0, r["dty_mid"], g)[0][:2]
+
+            zero = jnp.zeros(3, ent["pos"].dtype)
+            jac, c0 = jax.jacfwd(cen2)(zero), cen2(zero)
+            flat = _flat_spot(ent, e, om_fr, fclip, g, r)
+            return kernel, fclip, om_fr, i0, j0, real, captured, in_range, face, decay, flat, jac, c0
 
         return jax.vmap(one)(se, sh, sb, so)
 
     specs = (P("d"),) * 4 + (P(),) * 5
-    return shard_map(local, mesh=mesh, in_specs=specs, out_specs=(P("d"),) * 10)(
+    return shard_map(local, mesh=mesh, in_specs=specs, out_specs=(P("d"),) * 13)(
         spot_entry, spot_hkl, spot_branch, spot_origin, entries, hkls, F2, geom, row
     )
 
@@ -1355,25 +1677,37 @@ def _splat_tiles(shape: tuple, dtype: Any, mesh: Mesh) -> jax.Array:  # noqa: AN
     return jax.lax.with_sharding_constraint(jnp.zeros(shape, dtype), jax.sharding.NamedSharding(mesh, P("d")))
 
 
-@partial(jax.jit, static_argnames=("mesh",), donate_argnums=(0,))
+@partial(jax.jit, static_argnames=("use_perm", "flat", "mesh"), donate_argnums=(0,))
 def _splat_add(
     tiles: jax.Array, spot_hkl: jax.Array, spot_branch: jax.Array, spot_origin: jax.Array, fclip: jax.Array,
-    om_fr: jax.Array, entry: jax.Array, spot: jax.Array, live: jax.Array, entries: dict, hkls: jax.Array, geom: dict,
-    row: dict, mesh: Mesh,
+    om_fr: jax.Array, jac: jax.Array, c0: jax.Array, start: jax.Array, count: jax.Array, live: jax.Array,
+    perm: jax.Array, entries: dict, hkls: jax.Array, geom: dict, row: dict, use_perm: bool, flat: bool, mesh: Mesh,
 ) -> jax.Array:  # fmt: skip
-    """Add voxel peaks onto their spots' tiles: each voxel's weight in every frame, shared between the 4 pixels around it.
+    """Add every voxel peak of the live spots onto their tiles: each voxel's weight per frame, on the 4 pixels around it.
 
-    Bilinear sharing keeps each voxel's intensity and centroid. ``entry``, ``spot`` and ``live`` are [nd x
-    _SPLAT_CHUNK]: each device's voxel peaks, the index of each one's spot among the device's spots, and False for
-    padding. The other per-spot inputs are as from :func:`_splat_kernels`.
+    Bilinear sharing keeps each voxel's intensity and centroid. Per spot [nd x S]: its grain's slice of the entries
+    sorted by grain (``start``, ``count``; through ``perm`` [N] if ``use_perm``) and whether it is added (``live``).
+    Each device numbers its live spots' voxel peaks 0, 1, ... (a cumulative sum of the counts, so at most 2^31 - 1:
+    the caller splits larger batches) and works through them a chunk at a time in one loop on the device (_SPLAT_CHUNK;
+    on GPUs _SPLAT_CHUNK_GPU, or _SPLAT_CHUNK_GPU_FLAT on the factored path), so no voxel peak is ever listed on the
+    host. With ``flat`` (static; the caller's promise that :func:`_splat_kernels` found every live spot flat), the
+    factored path, else every voxel's weight per frame: each compiled program holds one of the two loops. The other
+    per-spot inputs, among them each spot's affine centroid (``jac``, ``c0``: a voxel at p lands at jac p + c0), are
+    as from :func:`_splat_kernels`.
     """
 
-    def local(t: jax.Array, sh: jax.Array, sb: jax.Array, so: jax.Array, fc: jax.Array, om: jax.Array, pe: jax.Array,
-              ps: jax.Array, pl: jax.Array, ent: dict, hk: jax.Array, g: dict, r: dict) -> jax.Array:  # fmt: skip
+    def local(t: jax.Array, sh: jax.Array, sb: jax.Array, so: jax.Array, fc: jax.Array, om: jax.Array,
+              jac: jax.Array, c0: jax.Array, st: jax.Array, cn: jax.Array, lv: jax.Array, pm: jax.Array, ent: dict,
+              hk: jax.Array, g: dict, r: dict) -> jax.Array:  # fmt: skip
+        n = jnp.where(lv, cn, 0)
+        cum = jnp.cumsum(n)  # voxel peaks up to and including each spot
+        total = cum[-1]
+        ref = pm[st] if use_perm else st  # each spot's grain's first entry
+
         def one(e: jax.Array, k: jax.Array) -> tuple:
             # where the voxel's peak lands, and its weight in each frame of its spot's window
             ubi, hkl, etasign, pos = _entry_ubi(ent, e), hk[sh[k]], 1.0 - 2.0 * sb[k], ent["pos"][e]
-            cen, _ = _centroid(ubi, pos, hkl, etasign, g["wavelength"], 0.0, 0.0, r["dty_mid"], g)
+            cen = jac[k] @ pos + c0[k]
             w = ent["density"][e] * _frame_weights(pos, om[k], fc[k], r, g)
             if "optical_depth" in ent:
                 w = w * _transmission(ent["optical_depth"][e], ubi, hkl, etasign, om[k], g)
@@ -1381,34 +1715,76 @@ def _splat_add(
             u0 = jnp.floor(u)
             return w, u0.astype(jnp.int32), u - u0
 
-        w, u0, d = jax.vmap(one)(pe, ps)
-        w = jnp.where(pl[:, None], w, 0.0)  # [P, wo]
-        fr = jnp.arange(w.shape[1])[None, :]
-        for a in (0, 1):
-            for c in (0, 1):
-                share = (d[:, 0] if a else 1.0 - d[:, 0]) * (d[:, 1] if c else 1.0 - d[:, 1])
-                t = t.at[ps[:, None], fr, (u0[:, 0] + a)[:, None], (u0[:, 1] + c)[:, None]].add(
-                    w * share[:, None], mode="drop"
-                )
-        return t
+        gpu = mesh.devices.flat[0].platform != "cpu"
+        chunk_full = _SPLAT_CHUNK_GPU if gpu else _SPLAT_CHUNK
+        chunk_flat = _SPLAT_CHUNK_GPU_FLAT if gpu else _SPLAT_CHUNK
 
-    specs = (P("d"),) * 9 + (P(),) * 4
+        def items(i: jax.Array, chunk: int) -> tuple:
+            """Voxel peaks i * chunk, ...: their spots, entries, and which are real."""
+            idx = i * chunk + jnp.arange(chunk, dtype=cum.dtype)
+            ok = idx < total
+            k = jnp.minimum(jnp.searchsorted(cum, idx, side="right"), cum.shape[0] - 1)  # each voxel peak's spot
+            e = jnp.where(ok, st[k] + idx - (cum[k] - n[k]), 0)  # its entry
+            return k, (pm[e] if use_perm else e), ok
+
+        def body(i: jax.Array, t: jax.Array) -> jax.Array:
+            k, e, ok = items(i, chunk_full)
+            w, u0, d = jax.vmap(one)(e, k)
+            w = jnp.where(ok[:, None], w, 0.0)  # [chunk, wo]
+            fr = jnp.arange(w.shape[1])[None, :]
+            for a in (0, 1):
+                for c in (0, 1):
+                    share = (d[:, 0] if a else 1.0 - d[:, 0]) * (d[:, 1] if c else 1.0 - d[:, 1])
+                    t = t.at[k[:, None], fr, (u0[:, 0] + a)[:, None], (u0[:, 1] + c)[:, None]].add(
+                        w * share[:, None], mode="drop"
+                    )
+            return t
+
+        if not flat:
+            return jax.lax.fori_loop(0, (total + chunk_full - 1) // chunk_full, body, t)
+
+        # Every live spot's grain stays in the beam's flat top over its window (_flat_spot): every voxel has the
+        # reference voxel's frame weights, so each voxel adds its density once, on a single frame, and the frames are
+        # its weights times that (4 adds a voxel instead of 4 per frame)
+        w_ref = jax.vmap(lambda e, o, f: _frame_weights(ent["pos"][e], o, f, r, g))(ref, om, fc)  # [S, wo]
+
+        def body_flat(i: jax.Array, t2: jax.Array) -> jax.Array:
+            k, e, ok = items(i, chunk_flat)
+            cen = jax.vmap(lambda e_, k_: jac[k_] @ ent["pos"][e_] + c0[k_])(e, k)
+            u = cen - so[k].astype(cen.dtype)
+            u0 = jnp.floor(u)
+            d = u - u0
+            u0 = u0.astype(jnp.int32)
+            w = jnp.where(ok, ent["density"][e], 0.0)
+            for a in (0, 1):
+                for c in (0, 1):
+                    share = (d[:, 0] if a else 1.0 - d[:, 0]) * (d[:, 1] if c else 1.0 - d[:, 1])
+                    t2 = t2.at[k, u0[:, 0] + a, u0[:, 1] + c].add(w * share, mode="drop")
+            return t2
+
+        n_flat = (total + chunk_flat - 1) // chunk_flat
+        t2 = jax.lax.fori_loop(0, n_flat, body_flat, jnp.zeros_like(t[:, 0]))  # from t: varying over devices
+        return t + t2[:, None] * w_ref[:, :, None, None].astype(t.dtype)
+
+    specs = (P("d"),) * 11 + (P(),) * 5
     return shard_map(local, mesh=mesh, in_specs=specs, out_specs=P("d"))(
-        tiles, spot_hkl, spot_branch, spot_origin, fclip, om_fr, entry, spot, live, entries, hkls, geom, row
+        tiles, spot_hkl, spot_branch, spot_origin, fclip, om_fr, jac, c0, start, count, live, perm, entries, hkls,
+        geom, row,
     )
 
 
-@partial(jax.jit, static_argnames=("det_shape", "mesh"))
+@partial(jax.jit, static_argnames=("det_shape", "mesh", "compact"))
 def _splat_out(
     tiles: jax.Array, kernel: jax.Array, i0: jax.Array, j0: jax.Array, fclip: jax.Array, real: jax.Array,
-    spot_live: jax.Array, row: dict, det_shape: tuple[int, int], mesh: Mesh,
+    spot_live: jax.Array, row: dict, det_shape: tuple[int, int], mesh: Mesh, compact: bool = False,
 ) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:  # fmt: skip
     """Convolve every frame of every tile with its spot's kernel, and return the sparse pixels, as _render_sharded does.
 
     A full convolution (correlation with the kernel flipped): a voxel at tile cell (u, v) puts the kernel's cell
-    (a, b) of frame k at pixel (i0[k] + u + a, j0[k] + v + b).
+    (a, b) of frame k at pixel (i0[k] + u + a, j0[k] + v + b). The pixels are merged (:func:`_merge`, GPUs) or only
+    compacted (:func:`_compact`, CPUs, or ``compact``: merged later, once, by :func:`_merge_device`).
     """
-    reduce = _compact if mesh.devices.flat[0].platform == "cpu" else _merge
+    reduce = _compact if compact or mesh.devices.flat[0].platform == "cpu" else _merge
     ns, nf = det_shape
 
     def local(t: jax.Array, kern: jax.Array, i0: jax.Array, j0: jax.Array, fc: jax.Array, re: jax.Array,
@@ -1508,72 +1884,71 @@ def _render_windows(
 
 
 def _render_spots(
-    sel: np.ndarray, window: tuple[int, int, int], cells_per_peak: int, peaks: tuple, spots: tuple, entries: dict,
-    hkls: jax.Array, F2: jax.Array, geom: dict, row: dict, det_shape: tuple[int, int], mesh: Mesh, batch: int,
-    stats: dict,
-) -> list:  # fmt: skip
-    """Render the spots sel (indices into spots) whole, as render_row's splat, with one window size.
+    sel: np.ndarray, window: tuple[int, int, int], cells_per_peak: int, spots: dict, sink: Callable, compact: bool,
+    entries: dict, hkls: jax.Array, F2: jax.Array, geom: dict, row: dict, det_shape: tuple[int, int], mesh: Mesh,
+    batch: int, stats: dict,
+) -> None:  # fmt: skip
+    """Render the spots sel (indices into spots, from :func:`_splat_spots`) whole, as render_row's splat, one window.
 
-    ``peaks`` is (entry, hkl, branch) of every peak, ``spots`` (first, count, origin, tile): each spot's first peak
-    (its reference), number of peaks, tile origin and tile size. First every spot's kernel and per-frame values,
-    _SPLAT_SPOTS per device at a time (on the host: they are small). Then, for each tile size, nd x S spots at a time
-    (S a power of 4, few compiles), with about as many window cells as ``batch`` peaks of ``cells_per_peak`` cells
-    would use without splat: their tiles (:func:`_splat_tiles`), their voxel peaks added onto the tiles _SPLAT_CHUNK
-    at a time (:func:`_splat_add`), then the convolution (:func:`_splat_out`). Every shape is fixed by (window, tile,
-    S), whatever the voxels. Fills stats "captured", "in_range", "face_light" and "face_decay" (each spot's kernel's,
-    given to its peaks), and returns each batch's sparse pixels.
+    First every spot's kernel and per-frame values, at its reference voxel, up to _SPLAT_SPOTS[-1] per device at a
+    time (on the host: they are small). Then, for each tile size, nd x S spots at a time, S a power of 4 whose window
+    cells are at most about as many as ``batch`` peaks of ``cells_per_peak`` cells would use without splat, the last
+    batch padded (on GPUs the largest such S, so that a scan compiles each (window, tile) once; on CPUs the smallest
+    that holds the spots): their tiles (:func:`_splat_tiles`), every voxel peak of their grains added onto them on the
+    device (:func:`_splat_add`, once per 2^30 voxel peaks per device), then the convolution (:func:`_splat_out`).
+    Fills stats "captured", "in_range", "face_light" and "face_decay" at sel (each spot's kernel's), and gives each
+    batch's sparse pixels, on the device, to sink(frame, pixel, value, count, per_shard): merged, or with ``compact``
+    only compacted (the sink merges them).
     """
     nd = mesh.size
-    e, h, b = peaks
-    first, count, origin, tile = spots
+    h, b, origin, tile, ref = (spots[k] for k in ("hkl", "branch", "origin", "tile", "ref"))
+    use_perm = spots["perm"] is not None
+    perm = jnp.asarray(spots["perm"]) if use_perm else jnp.zeros(1, jnp.int32)
     wo, ws, wf = window
-    kern = [[] for _ in range(10)]
-    size = nd * _SPLAT_SPOTS
+    kern = [[] for _ in range(13)]
+    # GPUs: always the largest size, one shape per window class (a class with few spots in one call and many in the
+    # next would compile again, for 10-30 s). CPUs: the smallest that holds the spots, padding costs there
+    cpu = mesh.devices.flat[0].platform == "cpu"
+    size = nd * next((s for s in _SPLAT_SPOTS if nd * s >= sel.size or not cpu), _SPLAT_SPOTS[-1])
     for a in range(0, sel.size, size):
         these = np.resize(sel[a : a + size], size)  # padding repeats spots, then is discarded
-        out = _splat_kernels(e[first[these]], h[first[these]], b[first[these]], origin[these], entries, hkls, F2, geom,
-                             row, window, det_shape, mesh)  # fmt: skip
+        out = _splat_kernels(ref[these], h[these], b[these], origin[these], entries, hkls, F2, geom, row, window,
+                             det_shape, mesh)  # fmt: skip
         for x, y in zip(kern, out):
             x.append(np.asarray(y)[: min(size, sel.size - a)])
     kern = [np.concatenate(x) for x in kern]
-    place = np.zeros(first.size, int)
+    place = np.zeros(h.size, int)
     place[sel] = np.arange(sel.size)  # each spot's row in kern
-    parts = []
     for t in np.unique(tile[sel]).tolist():
         sel_t = sel[tile[sel] == t]
         cells = wo * (t + ws - 1) * (t + wf - 1)
         fit = max(1, (batch // nd) * cells_per_peak // cells)  # spots per device the memory allows
+        # GPUs: always that many, one shape per (window, tile) whatever the number of spots (padded tiles cost little,
+        # a new shape seconds of compiling). CPUs: the smallest power of 4 that holds the spots, as convolving padded
+        # tiles costs there (a DCT map's few large tiles: 1.6x slower padded)
+        need = -(-sel_t.size // nd) if mesh.devices.flat[0].platform == "cpu" else fit
         per_device = 1
-        while per_device < -(-sel_t.size // nd) and 4 * per_device <= fit:
+        while per_device < need and 4 * per_device <= fit:
             per_device *= 4
         per_shard = per_device * cells
         for start in range(0, sel_t.size, per_device * nd):
             chunk = sel_t[start : start + per_device * nd]
             spot = np.pad(chunk, (0, per_device * nd - chunk.size))  # padding repeats spot 0, not live
             spot_live = np.arange(spot.size) < chunk.size
-            ref = first[spot]
-            kernel, fclip, om_fr, i0, j0, real, cap, inr, face, decay = (x[place[spot]] for x in kern)
-            spot_args = (h[ref], b[ref], origin[spot])
+            kernel, fclip, om_fr, i0, j0, real, cap, inr, face, decay, flat, jac, c0 = (x[place[spot]] for x in kern)
+            flat = bool(np.all(flat | ~spot_live))  # the factored path's program, if every live spot allows it
             tiles = _splat_tiles((spot.size, wo, t, t), kernel.dtype, mesh)
-            # each device's voxel peaks, numbered by their spot's place on the device, _SPLAT_CHUNK at a time
-            n_c = np.where(spot_live, count[spot], 0)
-            peak_of = np.repeat(ref, n_c) + np.arange(n_c.sum()) - np.repeat(np.cumsum(n_c) - n_c, n_c)
-            local = np.repeat(np.arange(spot.size) % per_device, n_c)
-            per_dev = n_c.reshape(nd, per_device).sum(1)
-            dev_start = np.cumsum(per_dev) - per_dev
-            for c0 in range(0, int(per_dev.max()), _SPLAT_CHUNK):
-                j = np.arange(_SPLAT_CHUNK)
-                have = c0 + j[None, :] < per_dev[:, None]  # [nd, chunk]
-                idx = np.where(have, dev_start[:, None] + c0 + j[None, :], 0).ravel()
-                tiles = _splat_add(tiles, *spot_args, fclip, om_fr, e[peak_of[idx]], local[idx], have.ravel(),
-                                   entries, hkls, geom, row, mesh)  # fmt: skip
-            fr, px, val, cnt = _splat_out(tiles, kernel, i0, j0, fclip, real, spot_live, row, det_shape, mesh)
-            parts.append(_shard_pixels(fr, px, val, cnt, per_shard))
-            stats["captured"][peak_of] = np.repeat(np.asarray(cap)[: chunk.size], count[chunk])
-            stats["in_range"][peak_of] = np.repeat(np.asarray(inr)[: chunk.size], count[chunk])
-            stats["face_light"][peak_of] = np.repeat(np.asarray(face)[: chunk.size], count[chunk], 0)
-            stats["face_decay"][peak_of] = np.repeat(np.asarray(decay)[: chunk.size], count[chunk], 0)
-    return parts
+            # the voxel peaks, numbered per device on the device: in groups of at most 2^30 per device (int32)
+            n_c = np.where(spot_live, spots["count"][spot], 0).reshape(nd, per_device)
+            group = ((np.cumsum(n_c, 1) - n_c) >> 30).ravel()
+            for gr in range(int(group.max()) + 1):
+                tiles = _splat_add(tiles, h[spot], b[spot], origin[spot], fclip, om_fr, jac, c0,
+                                   spots["start"][spot].astype(np.int32), spots["count"][spot].astype(np.int32),
+                                   spot_live & (group == gr), perm, entries, hkls, geom, row, use_perm, flat,
+                                   mesh)  # fmt: skip
+            sink(*_splat_out(tiles, kernel, i0, j0, fclip, real, spot_live, row, det_shape, mesh, compact), per_shard)
+            for k, v in (("captured", cap), ("in_range", inr), ("face_light", face), ("face_decay", decay)):
+                stats[k][chunk] = v[: chunk.size]
 
 
 def render_row(
@@ -1657,9 +2032,13 @@ def render_row(
         per voxel than integrating each peak over its window. The bilinear sharing keeps each voxel's intensity and
         centroid, and widens it by at most 1/4 pixel^2 (less than a detector's point spread, usually); a voxel larger
         than a pixel is a point, as without splat (``sig_psf`` stands in for its footprint). sig_rot, if given, must
-        be the same for every voxel of a grain. stats gains "n_spots"; "captured" and "in_range" are each spot's,
-        given to each of its peaks. Tiles are as large as the spot (a power of 2 in pixels): ``batch`` sets how many
-        spots render at once through the window cells they hold, about as many as ``batch`` peaks without splat
+        be the same for every voxel of a grain. Spots are found per grain (omega) and bounded by their grain's box
+        (detector), and every voxel of a spot's grain is added on the device: no voxel peak is listed on the host,
+        so maps of ~1e9 voxels fit, and voxels outside the beam or off the detector are added for nothing (weight 0,
+        pixels dropped). stats gains "n_spots", and its per-peak arrays ("captured", "in_range", "face_light",
+        "face_decay", "window_frames") are per spot; "n_peaks" counts every voxel of every spot. Tiles are as large
+        as the spot (a power of 2 in pixels): ``batch`` sets how many spots render at once through the window cells
+        they hold, about as many as ``batch`` peaks without splat
 
     Returns
     -------
@@ -1692,33 +2071,44 @@ def render_row(
     _, ws, wf = window
 
     # 1. Which peaks can reach this row, and the window size of each (with splat, of each spot)
-    if splat:
+    if splat:  # spots only: (grain, hkl, branch), their grains' slices of the entries, tiles; no voxel peak listed
         _check_splat(entries)
         classes = _window_classes(window, max_frames)
         margin = _select_margin((classes[-1], ws, wf), row_j, geom, dtype)
-        e, h, b, spot, det = _select_grains(entries, hkls_j, geom, row_j, margin, det_shape, mesh, select_chunk)
+        spots = _splat_spots(entries, hkls_j, geom, row_j, margin, det_shape)
+        n_rows = spots["hkl"].size  # stats are per spot
+        n_peaks = int(spots["count"].sum())
     else:
         e, h, b, cls, classes = row_peaks(entries, hkls_j, geom, row_j, det_shape, window, max_frames, mesh,
                                           select_chunk)  # fmt: skip
-    n_peaks = e.size
-    stats = {"n_peaks": n_peaks, "captured": np.zeros(n_peaks), "in_range": np.zeros(n_peaks),
-             "face_light": np.zeros((n_peaks, 6)), "face_decay": np.zeros((n_peaks, 6))}  # fmt: skip
+        n_rows = n_peaks = e.size
+    stats = {"n_peaks": n_peaks, "captured": np.zeros(n_rows), "in_range": np.zeros(n_rows),
+             "face_light": np.zeros((n_rows, 6)), "face_decay": np.zeros((n_rows, 6))}  # fmt: skip
     if splat:
-        stats["n_spots"] = 0
-    if n_peaks == 0:
+        stats["n_spots"] = n_rows
+    if n_rows == 0:
         empty = np.zeros(0, np.int32)
         return empty, empty, np.zeros(0), stats
-    if splat:  # each spot: its peaks (consecutive), reference peak (the first), window class, tile origin and size
-        first = np.flatnonzero(np.r_[True, spot[1:] != spot[:-1]])
-        count = np.diff(np.r_[first, n_peaks])
-        cls = _peak_classes(entries, hkls_j, e[first], h[first], b[first], geom, row_j, classes)
-        origin = np.floor(np.stack([np.minimum.reduceat(det[:, i], first) for i in (0, 1)], 1)).astype(np.int32)
-        extent = np.stack([np.maximum.reduceat(det[:, i], first) for i in (0, 1)], 1) - origin
-        tile = np.maximum(8, 1 << np.ceil(np.log2(np.floor(extent.max(1)) + 2)).astype(int))  # a power of two
-        stats["n_spots"] = first.size
+    if splat:  # each spot's window class, from its reference voxel's peak
+        cls = _peak_classes(entries, hkls_j, spots["ref"], spots["hkl"], spots["branch"], geom, row_j, classes)
 
-    # 2. Render one window size at a time (and, with "psf_mix", one point-spread component at a time)
+    # 2. Render one window size at a time (and, with "psf_mix", one point-spread component at a time). Splat on one
+    # GPU keeps the batches' pixels there and merges them there (held merged past _DEVICE_MERGE_BYTES); otherwise
+    # each batch goes to the host
     parts = []
+    on_device = splat and mesh.size == 1 and mesh.devices.flat[0].platform != "cpu"
+    held: list = []
+    cells = row_j["omega_sorted"].shape[0] * det_shape[0] * det_shape[1]
+    npix = det_shape[0] * det_shape[1] if cells < 2**31 - 1 else 0  # the merge's one-key sort, when the keys fit
+
+    def sink(frame: jax.Array, pixel: jax.Array, value: jax.Array, count: jax.Array, per_shard: int) -> None:
+        if not on_device:
+            parts.append(_shard_pixels(frame, pixel, value, count, per_shard))
+            return
+        held.append((frame, pixel, value, count))
+        if sum(it[0].size for it in held) * 12 > _DEVICE_MERGE_BYTES:
+            held[:] = [_merge_device(held, npix)]
+
     for frac, sd in psf_mix or [(1.0, None)]:
         ent_k, geom_k, stats_k = entries, geom, stats
         if psf_mix is not None:  # the same arrays and shapes: no new compile per component
@@ -1732,8 +2122,7 @@ def render_row(
             if sel.size == 0:
                 continue
             if splat:
-                parts += _render_spots(sel, (wo_k, ws, wf), window[0] * ws * wf, (e, h, b),
-                                       (first, count, origin, tile), *args)  # fmt: skip
+                _render_spots(sel, (wo_k, ws, wf), window[0] * ws * wf, spots, sink, on_device, *args)
             else:
                 parts += _render_windows(sel, (wo_k, ws, wf), (e, h, b), *args)
         if psf_mix is not None:  # a peak's captured fraction and face light: its components', by their shares of the
@@ -1743,12 +2132,19 @@ def render_row(
             stats["in_range"] = stats_k["in_range"]
 
     # 3. Merge batches and devices: sort by (frame, pixel), sum duplicates, then drop the pixels below min_value
-    frame, pixel, value = (np.concatenate(x) for x in zip(*parts))
-    frame, pixel, value = _merge_host(frame, pixel, value, det_shape[0] * det_shape[1])
+    if on_device and not held:
+        frame, pixel, value = np.zeros(0, np.int32), np.zeros(0, np.int32), np.zeros(0, np.float32)
+    elif on_device:
+        f, p, v, n = _merge_device(held, npix)
+        n = np.asarray([int(n)])
+        frame, pixel, value = (_valid_from_shards(x, n, x.size) for x in (f, p, v))
+    else:
+        frame, pixel, value = (np.concatenate(x) for x in zip(*parts))
+        frame, pixel, value = _merge_host(frame, pixel, value, det_shape[0] * det_shape[1])
     frame, pixel, value = _at_least(frame, pixel, value, min_value)
     if len(classes) > 1:
         frames = np.asarray(classes)[cls]
-        stats["window_frames"] = np.repeat(frames, count) if splat else frames
+        stats["window_frames"] = frames
     return frame, pixel, value, stats
 
 

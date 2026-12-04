@@ -2060,6 +2060,125 @@ def test_split_precond():
     assert is_zero(sp.simplify((L.inv() * M * L.inv()) * (L * N * L) - L.inv() * (M * N) * L))
 
 
+def test_render_equiv():
+    """rf-render-equiv. (1) A quadratic p in two dimensions (general coefficients) against a discrete measure of three
+    points (symbolic weights and places) equals M (p(m) + tr(H S) / 2), M, m, S the measure's mass, mean and
+    covariance; the Gaussian of the same mean and covariance gives the same (its moments, symbolic). (2) So for any h,
+    int h dQ - M E[h] = int (h - T2 h) d(Q - M N): the identity of linear functionals given (1). (3) l_k = max |d^3(s^k
+    e^{-s^2/2}) / ds^3|: the derivative's polynomial part, its critical points as the real roots of a polynomial, the
+    largest value at 30 digits (k = 0, 1, 2: 1.3801 at s^2 = 3 - sqrt 6, 3 at 0, 4.4560), and the limit 0 at infinity.
+    (4) max b^n e^{-b^2/2} = e^{-1/2} (n = 1, b = 1) and 2 e^{-1} (n = 2, b = sqrt 2). (5) On a line z_perp + s v
+    (z_perp . v = 0, |v| = 1) in whitened coordinates: |z|^2 = b^2 + s^2, and the metric's feature's coefficients
+    in s, symbolic (2 x 2 L^-1). (6) E|y|^4 = (tr S)^2 + 2 tr S^2 for y ~ N(0, S) (Isserlis, 2 x 2 symbolic), and
+    E|y|^3 <= (E|y|^4)^(3/4) (Lyapunov: Jensen for the convex t^(4/3))."""
+    # (1) a quadratic against a three-point measure and against the moment-matched Gaussian
+    w = sp.symbols("w0:3", positive=True)
+    X = [sp.Matrix(sp.symbols(f"x{i}0 x{i}1", real=True)) for i in range(3)]
+    a0, a1, a2, h00, h01, h11 = sp.symbols("a0 a1 a2 h00 h01 h11", real=True)
+    H = sp.Matrix([[h00, h01], [h01, h11]])
+    p = lambda x: a0 + a1 * x[0] + a2 * x[1] + (x.T * H * x)[0] / 2
+    M = sum(w)
+    m = sum((wi * xi for wi, xi in zip(w, X)), sp.zeros(2, 1)) / M
+    S = sum((wi * (xi - m) * (xi - m).T for wi, xi in zip(w, X)), sp.zeros(2, 2)) / M
+    lhs = sum(wi * p(xi) for wi, xi in zip(w, X))
+    assert is_zero(sp.simplify(lhs - M * (p(m) + (H * S).trace() / 2)))
+    # the Gaussian: E[x] = m, E[x x^T] = S + m m^T, so E[p] = p(m) + tr(H S) / 2 exactly for a quadratic
+    s00, s01, s11 = sp.symbols("s00 s01 s11", real=True)
+    Sg, mg = sp.Matrix([[s00, s01], [s01, s11]]), sp.Matrix(sp.symbols("m0 m1", real=True))
+    Ep = a0 + a1 * mg[0] + a2 * mg[1] + ((H * (Sg + mg * mg.T)).trace()) / 2
+    assert is_zero(sp.expand(Ep - (p(mg) + (H * Sg).trace() / 2)))
+    # (2) the difference's form: T2 h is a quadratic, so it integrates equally against Q and M N
+    hq, hn, t2q, t2n = sp.symbols("hq hn t2q t2n", real=True)  # int h dQ, E[h], int T2h dQ, E[T2h]
+    assert is_zero(sp.expand((hq - M * hn) - ((hq - t2q) - M * (hn - t2n))).subs(t2q, M * t2n))
+    # (3) the constants l_k
+    s = sp.Symbol("s")
+    expect = {0: sp.Float("1.3801190461607491117"), 1: sp.Integer(3), 2: sp.Float("4.4560137993783941335")}
+    for k in range(3):
+        poly = sp.expand(sp.simplify(sp.diff(s**k * sp.exp(-(s**2) / 2), s, 3) * sp.exp(s**2 / 2)))
+        dpoly = sp.expand(sp.diff(poly, s) - s * poly)
+        crit = [sp.re(r) for r in sp.Poly(dpoly, s).nroots(n=30) if abs(sp.im(r)) < 1e-25]
+        best = max(abs(poly.subs(s, r)) * sp.exp(-(r**2) / 2) for r in crit)
+        assert abs(best - expect[k]) < sp.Float("1e-18")
+        assert sp.limit(poly * sp.exp(-(s**2) / 2), s, sp.oo) == 0
+        if k == 0:  # the closed form: s^2 = 3 - sqrt 6
+            r0 = sp.sqrt(3 - sp.sqrt(6))
+            assert abs(sp.N((3 * r0 - r0**3) * sp.exp(-(r0**2) / 2), 30) - best) < sp.Float("1e-25")
+    # (4) b^n e^{-b^2/2}
+    b = sp.Symbol("b", positive=True)
+    for n, top, at in ((1, sp.exp(-sp.Rational(1, 2)), 1), (2, 2 * sp.exp(-1), sp.sqrt(2))):
+        f = b**n * sp.exp(-(b**2) / 2)
+        assert sp.solve(sp.diff(f, b), b) == [at]
+        assert is_zero(sp.simplify(f.subs(b, at) - top))
+    # (5) the line in whitened coordinates, and the metric's coefficients
+    zp = sp.Matrix(sp.symbols("z0 z1", real=True))
+    v = sp.Matrix([-zp[1], zp[0]]) / sp.sqrt(zp[0] ** 2 + zp[1] ** 2)  # unit, normal to z_perp
+    z = zp + s * v
+    assert is_zero(sp.simplify((z.T * z)[0] - ((zp.T * zp)[0] + s**2)))
+    Li = sp.Matrix(2, 2, sp.symbols("l0:4", real=True))  # L^-1
+    cv = sp.Matrix(sp.symbols("c0 c1", real=True))
+    metric = sp.expand(2 * (cv.T * Li * z)[0] + ((Li * z).T * (Li * z))[0])  # |x|^2 - |c|^2 with x = c + L^-1 z
+    q = sp.Poly(metric, s).all_coeffs()[::-1]
+    assert is_zero(sp.simplify(q[0] - (2 * (cv.T * Li * zp)[0] + ((Li * zp).T * (Li * zp))[0])))
+    assert is_zero(sp.simplify(q[1] - (2 * (cv.T * Li * v)[0] + 2 * ((Li * zp).T * (Li * v))[0])))
+    assert is_zero(sp.simplify(q[2] - ((Li * v).T * (Li * v))[0]))
+    # (6) the Gaussian's fourth absolute moment (Isserlis), 2 x 2
+    E4 = 3 * s00**2 + 3 * s11**2 + 2 * (s00 * s11 + 2 * s01**2)  # E y0^4 + E y1^4 + 2 E y0^2 y1^2
+    assert is_zero(sp.expand(E4 - ((Sg.trace()) ** 2 + 2 * (Sg * Sg).trace())))
+    t = sp.Symbol("t", positive=True)
+    assert sp.diff(t ** sp.Rational(4, 3), t, 2).subs(t, 1) > 0  # convex: (E|y|^3)^(4/3) <= E|y|^4
+
+
+def test_block_precond():
+    """rf-block-precond. (0) Population j's light in box k: Y1 g0 - V c = D g0 + V (g0 - c) with D = Y1 - V I
+    (symbolic). (1) Two unknowns of correlation rho, scaled by their diagonal: eigenvalues 1 +- rho, kappa
+    (1 + rho) / (1 - rho). (2) The similarity: (T^T B T)^-1 T^T A T = T^-1 (B^-1 A) T for T = blockdiag(T1, T2) and B
+    A's block diagonal (A symmetric 4 x 4, T_p general 2 x 2, symbolic). (3) [[I, K], [K^T, I]] = L diag(I, I - K^T K)
+    L^T with L = [[I, 0], [K^T, I]], and the determinant identity det((x-1)^2 I - K^T K) (K 2 x 2, symbolic). (4) The
+    block Gershgorin bound and the eigenvalues in [0, max_p sum_q |C_pq|], on A = G^T G with G an integer 9 x 6 matrix
+    (three blocks of two), the eigenvalues and norms to 30 digits."""
+    # (0) the first moment about the box's centre in the difference form
+    Y1 = sp.Matrix(3, 3, sp.symbols("y0:9", real=True))
+    V = sp.Symbol("V", real=True)
+    g0, cc = vec("g"), vec("c")
+    D = Y1 - V * sp.eye(3)
+    assert is_zero(sp.expand(Y1 * g0 - V * cc - (D * g0 + V * (g0 - cc))))
+    # (1) diagonal scaling keeps a correlation
+    x, rho = sp.Symbol("x"), sp.Symbol("rho", real=True)
+    assert is_zero(sp.factor(sp.Matrix([[1, rho], [rho, 1]]).charpoly(x).as_expr() - (x - 1 - rho) * (x - 1 + rho)))
+    # (2) the similarity under a change of each block's unknowns
+    A = sp.Matrix(4, 4, lambda i, j: sp.Symbol(f"a{min(i, j)}{max(i, j)}", real=True))
+    B = sp.diag(A[:2, :2], A[2:, 2:])
+    T1, T2 = sp.Matrix(2, 2, sp.symbols("s0:4", real=True)), sp.Matrix(2, 2, sp.symbols("t0:4", real=True))
+    T = sp.diag(T1, T2)
+    lhs = (T.T * B * T).inv() * (T.T * A * T)
+    rhs = T.inv() * (B.inv() * A) * T
+    assert is_zero(sp.simplify(lhs - rhs))
+    # (3) the congruence and the determinant identity
+    K = sp.Matrix(2, 2, sp.symbols("k0:4", real=True))
+    I2, Z2 = sp.eye(2), sp.zeros(2)
+    Cm = sp.Matrix(sp.BlockMatrix([[I2, K], [K.T, I2]]))
+    L = sp.Matrix(sp.BlockMatrix([[I2, Z2], [K.T, I2]]))
+    assert is_zero(sp.expand(Cm - L * sp.diag(I2, I2 - K.T * K) * L.T))
+    assert is_zero(sp.expand((x * sp.eye(4) - Cm).det() - ((x - 1) ** 2 * I2 - K.T * K).det()))
+    # (4) the bound on an exact example: three populations of two unknowns, coupled
+    G = sp.Matrix(
+        [[3, 1, 2, 0, 0, 0], [1, 2, 1, 1, 0, 0], [0, 1, 3, 2, 1, 0], [2, 0, 0, 1, 2, 1], [0, 0, 1, 0, 3, 2],
+         [1, 1, 0, 0, 1, 3], [0, 2, 0, 1, 0, 1], [1, 0, 1, 0, 0, 2], [0, 0, 2, 1, 1, 0]]
+    )  # fmt: skip
+    A = G.T * G
+    blocks = [slice(0, 2), slice(2, 4), slice(4, 6)]
+    Bi = sp.diag(*[A[b, b].inv() for b in blocks])
+    lam = sorted(sp.Poly((Bi * A).charpoly(x).as_expr(), x).nroots(n=30))
+    norms = [[sp.sqrt(max(sp.Poly((A[p, p].inv() * A[p, q] * A[q, q].inv() * A[q, p]).charpoly(x).as_expr(), x).nroots(n=30)))
+              for q in blocks] for p in blocks]  # fmt: skip
+    for p in range(3):
+        assert abs(norms[p][p] - 1) < sp.Float("1e-25")
+        assert all(norms[p][q] <= 1 for q in range(3))
+    bound = max(sum(row) for row in norms)
+    assert lam[0] > 0 and lam[-1] <= bound
+    assert all(abs(sp.im(v)) < sp.Float("1e-25") for v in lam)
+
+
 def test_stop():
     """rf-stop. (1) chi^2(Y + e) - chi^2(Y) - e^T A e - 2 e^T G^T W (G Y - T) = 0 as a polynomial (G 4 x 2, W
     symmetric, all symbolic): the excess is |e|_A^2 wherever the normal equations hold, at any rank. (2) c = A w:

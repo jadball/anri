@@ -430,9 +430,17 @@ Simulated data
 sparse counts; nor can the noise and the correlations of :eq:`rec-cov` be had without drawing the counts.
 :func:`anri.simulate.stages.record` draws each rendered cell's count from :math:`\operatorname{Poisson}(\lambda_p)`
 (:eq:`rec-poisson`), then keeps and records pixels by :eq:`rec-recorded` (:func:`anri.io.imaged11.segment`), with
-:math:`c = 1`, :math:`m = 3` by default, as real data. The draws are reproducible: row :math:`i` of a render with
-seed :math:`s` uses numpy's default generator seeded with :math:`(s, i)`, the same whichever rows a job renders, and
-the seed is in the render stage's provenance.
+:math:`c = 1`, :math:`m = 3` by default, as real data. The draws are reproducible: the count of pixel :math:`p` in
+frame :math:`f` (numbered in the whole row) of row :math:`i` of a render with seed :math:`s` is drawn with a JAX key
+folded from :math:`(s, i, f, p)` alone, so it is the same whichever rows a job renders and however a row's frames are
+split between calls, and the seed is in the render stage's provenance. Below :math:`\lambda = 10` a count is drawn by
+inversion, the least :math:`k` whose cumulative probability reaches one uniform (stopped at
+:math:`\lambda + 12\sqrt\lambda + 12`, beyond which the probability is below :math:`10^{-25}`); from 10, by the
+transformed rejection of ``jax.random.poisson``, each attempt's uniforms keyed by the cell's key and the attempt's
+number. For :math:`m \le 3` the group rule is decided
+from each kept pixel's kept neighbours, without labelling the groups: a pixel's group has at least two pixels iff it
+has a kept neighbour, and at least three iff it has two, or has one that itself has two (a third pixel can only be
+reached through that one neighbour). Larger :math:`m` labels the groups (:func:`anri.io.imaged11.segment`).
 
 For tests that need a fixed file, ``noise="round"`` writes :math:`\operatorname{round}(\lambda_p)` through the same
 cut and group rule. That is neither a realisation nor :math:`\operatorname{E}[r_p]`: a cell of :math:`\lambda = 1.4`

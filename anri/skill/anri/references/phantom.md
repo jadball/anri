@@ -30,7 +30,7 @@ tmap.to_h5("my_phantom_tmap.h5")
 ```
 
 `anri.phantom.polycrystal` returns the truth maps ("U", "grain", "cell", "twin", "inside", and "sig_rot" with an
-intrinsic spread); `anri.phantom.tensormap` turns them into an ImageD11 TensorMap that `python -m anri.simulate run`
+intrinsic spread); `anri.phantom.tensormap` turns them into an ImageD11 TensorMap (with density and IPF colours, `to_paraview` for ParaView) that `python -m anri.simulate run`
 renders, with each voxel's "misorientation" from its grain's mean. Read the parameters from the docstrings, not from
 memory.
 
@@ -57,6 +57,9 @@ are the ranges real materials span; agree the values with the human.
 | deformed FCC/BCC (dislocation cells) | `cell_size` 0.5-2 µm, `cell_spread_deg` for each cell's own turn, `cell_walk_deg` for misorientation that accumulates like a random walk, `cell_sig_deg` for the spread inside a cell |
 | additively manufactured (solidification cells) | `cell_size` 0.3-1 µm, `cell_spread_deg` ≲ 0.5; drift along a column only as `bend_grains` (columns and melt pools are not modelled) |
 | lattice curvature with one dominant axis, elastic bending | `bend_grains`, `bend_deg` (degrees per `radius` of distance) |
+| granular rocks (sandstone), sintered or porous materials | `nz` (3D), `cell_spread_deg=0`, `twin_grains=0`, `hard_core` ~0.5 and `size_sigma` ~0.2 for well-sorted grains (Laguerre cells, `anri.phantom.laguerre`), `porosity` for pores where grains meet |
+| elastic strain per grain (to test strain fitting) | `strain_rms`: each grain's strain, isotropic in distribution, applied to the TensorMap's UBI |
+| a 3D sample | `nz` layers at z = (k - (nz - 1) / 2) step; `tensormap` writes a (nz, n, n) TensorMap. About 500 bytes per voxel at the peak: a 20 mm x 10 mm cylinder at 50 um (16 M voxels, 170 k grains) takes ~8 GB and 1.5 minutes with its TensorMap |
 
 The repository's `tests/data/phantoms` holds three made this way, each with a README giving the call that made it:
 `am316l` (cells and twins), `def316l` (accumulating cells, intrinsic spread, bent grains, twins) and a quartz one.
@@ -64,10 +67,10 @@ Start from these when they fit.
 
 **What the generator cannot make.** Say so, and ask before building any of these by hand:
 
-- a third dimension: it is one 2D slice;
 - several phases: `anri.phantom.tensormap` writes one phase (the renderer takes several, from any TensorMap);
-- strain: every UBI is a rotation of the nominal lattice, so peaks do not move in 2θ;
-- density changes: every voxel has the same density;
+- strain beyond one random strain per grain (`strain_rms`): no gradients inside grains, no stress field;
+- density changes other than pores: every voxel holding crystal has density 1;
+- twins other than lamellae (e.g. Dauphiné domains in quartz);
 - martensite, bainite or α-lath variants related by an orientation relationship;
 - an anisotropic spread inside a voxel: `cell_sig_deg` is the same for each rotation component (bent grains and the
   cells' rotations give anisotropy between voxels).

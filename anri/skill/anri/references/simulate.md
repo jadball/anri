@@ -15,8 +15,11 @@ python -m anri.simulate show <any stage file> --log
 
 The map is an ImageD11 TensorMap (every phase in it; each needs a space group) or the `_entries.npz` the indexer's
 populations stage writes, so an indexed map can be rendered back and compared with its data. A grain map (one UBI per
-grain, e.g. from DCT: `anri.fwd.render.grain_entries` from a label volume) is an `.npz` with "grain" and "grain_ubi"
-instead of "ubi"; it assumes no orientation spread and one strain per grain, so use it only where that holds.
+grain, e.g. from DCT) is an `.npz` of its label volume: `np.savez(path, **anri.fwd.render.grain_entries(labels,
+grain_ubi, step), voxel_size=step, lattice=..., space_group=..., phase=...)`, 4 bytes a voxel ("labels", "origin",
+"grain_ubi"); a TensorMap whose grains each have one UBI is read as one too, but its whole UBI map is read to check
+that. It assumes no orientation spread and one strain per grain, so use it only where that holds. Render it with
+`--splat`, and a box beam's rotation with `--frames-per-call` (e.g. 100).
 `<pars>` is an ImageD11 `.par` file or `pars.json`.
 
 ## Choices
@@ -26,13 +29,14 @@ instead of "ubi"; it assumes no orientation spread and one strain per grain, so 
 | prepare | `--optics`, `--divergence`, `--bandwidth`, `--beam-fwhm` | the beamline's optics: ask the human (see [physics](physics.md)). The default bandwidth is the monochromator's nominal 2e-3; spots on an undeformed Si cube show at most ~3e-4 across the ring (not settled) | |
 | prepare | `--psf`, `--psf-wing`, `--sensor` | the detector: a photon-counting CdTe is a sharp core plus a wing of ~1 px (fluorescence counted when the lower threshold, about half the photon energy, is below the Cd / Te K lines), and a thick sensor smears spots outward. Measured on isolated spots of an undeformed crystal; Eiger2 CdTe, 750 um, at 43.6 keV: `--psf 0.29 --psf-wing 0.32 1.28 --sensor 111 750`. Ask the human for the energy and detector | |
 | prepare | `--beam`, `--beam-size` | the experiment: `pencil` scans rows of dty (scanning 3DXRD); `box` lights the whole sample, one rotation at y0, cubes for a 3D map (DCT). Ask the human for a box beam's size if it does not cover the sample | |
+| prepare | `--beam-z`, `--layer` | part of a 3D map: `--beam-z` centres a box beam lower than the map (with `--beam-size`) at that height, and only the layers it reaches are read; `--layer` renders one layer alone as a 2D map (e.g. a slice of a 3D phantom in a pencil beam). A 3D TensorMap whose grains each have one UBI renders grain by grain | `anri.simulate.stages.map_layers` |
 | prepare | `--dty-step`, `--margin` | every voxel inside the radius the rows reach at every ω | `footprint`; `plot_footprint` |
 | prepare | `--tth-max` | the share of each ring on the detector: a ring running off it loses spots an indexer reads as weak reflections | `ring_coverage`; `plot_rings` |
 | prepare | `--dataset` | simulate a measured scan exactly: its frames' ω and dty, detector, y0 and geometry | |
 | prepare | `--cif`, `--mu`, `--mu-map`, `--no-absorption` | absorption along the incoming and diffracted paths, as the indexer's fit models it: from each phase's CIF, a coefficient per phase, or a map (e.g. from absorption tomography). Ask the human for the sample's composition | |
 | render | `--cut`, with prepare's `--density` | how much of each peak the recording keeps at each density (expected value: Poisson counts, the cut and the group rule): below the density where peaks stop disappearing, small and thin features vanish | `probe_rows`; `plot_survival` |
 | render | `--pixels-in-spot` | the segmentation of the data you mimic: ImageD11 records kept pixels only in 8-connected groups of at least this many per frame (default 3, as ImageD11) | |
-| render | `--noise`, `--seed` | `poisson` (default): each pixel's count drawn, a realisation of what the detector records; `round` is for tests only, neither a realisation nor the expected value. Change `--seed` for another realisation (row i uses (seed, i)) | |
+| render | `--noise`, `--seed` | `poisson` (default): each pixel's count drawn, a realisation of what the detector records; `round` is for tests only, neither a realisation nor the expected value. Change `--seed` for another realisation (each pixel's count is keyed by (seed, row, frame, pixel): the same however the frames are split) | |
 | render | `--window`, `--max-frames` | the share of each peak its window misses; peaks broad in ω (near η = 0 and 180°, or with a spread) need more frames | `probe_rows`; `plot_capture` |
 | render | `--splat` | grain maps only (one UBI per grain, e.g. DCT): renders whole spots, 10-20x faster, totals within ~1e-3 of the per-voxel render | |
 | render | `--frames-per-call` | a box beam's one long rotation: render it in chunks of frames (e.g. 10°) so its peaks fit in memory | |
@@ -65,8 +69,9 @@ quartz).
   [n_peaks, 6], the light beyond each face of the window (frames below, above; rows below, above; columns below,
   above), with `face_decay`, so that the light n cells beyond a face is at most face_light x face_decay^n. A fit must
   leave out, or account for, the cells next to a face whose light is above its tolerance.
-- `anri.fwd.render.grain_entries`: map entries from a label volume and one UBI per grain. The same pixels as giving
-  every voxel its grain's UBI, with the peaks that reach a row found grain by grain first (faster).
+- `anri.fwd.render.grain_entries`: a grain map as its label volume and one UBI per grain (`anri.fwd.render.grain_voxels`
+  lists its voxels on the host, `anri.fwd.render.to_device` on the device). The same pixels as giving every voxel its
+  grain's UBI, with the peaks that reach a row found grain by grain first (faster).
   `render_row(..., splat=True)` renders a grain map spot by spot, 10-20x faster: each voxel added at its own detector
   position onto the spot's tile, then one peak shape per spot. Totals agree with the per-voxel render to ~1e-3, pixels
   to a few % of the brightest. It needs one `sig_rot` per grain. Use it for DCT-like maps with many voxels per grain.

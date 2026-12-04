@@ -2196,6 +2196,64 @@ form.
 form; the reduction to it by :math:`\matr{A}^{-1/2}` and :math:`C^{-1/2}`; the Schur complement; the similarity under
 any block-diagonal :math:`\matr{\Lambda}`, symbolic).
 
+**A block per population.** A population's 16 unknowns, :math:`V`, :math:`\matr{D} = \matr{Y}^{(1)} - V\matr{I}` and
+the metric's :math:`\matr{E}`, are measured from its own reference :math:`\vec{g}_{0j}`, and a box's first moment from
+its centre :math:`\vec{c}_k`. Population :math:`j`'s light in population :math:`k`'s box gives that moment
+:math:`\matr{Y}^{(1)}_j\vec{g}_{0j} - V_j\vec{c}_k = \matr{D}_j\vec{g}_{0j} + V_j(\vec{g}_{0j} - \vec{c}_k)`, times
+its weight there. So :math:`V_j`'s column carries the light's offset from the box's centre: zero in its own box, and in
+a neighbour's the difference of their references, a rotation of :math:`\vec{g}_{0j}` by their misorientation and
+starting errors. After the box's weights, that part is :math:`r = |\vec{g}_{0j} - \vec{c}_k|/a` times the count's
+(:math:`a` the light's width), up to about 5 in the cell bed's merged boxes (:eq:`rf-features`). The part of it common
+to all of :math:`j`'s boxes, :math:`j`'s own starting error, is a column of :math:`\matr{D}_j` too. So :math:`V` and
+:math:`\matr{D}` of one population are correlated, as are the rotation and the strain within :math:`\matr{D}` and the
+features within one box. Scaling each unknown by its diagonal cannot remove a correlation: two unknowns with
+correlation :math:`\rho` keep :math:`\kappa = (1 + \rho)/(1 - \rho)` after it. Precondition instead by each
+population's whole block of the normal operator, :math:`\matr{A}_{\text{b}} = \operatorname{blockdiag}_p
+\matr{A}_{pp}`, and write :math:`\matr{C} = \matr{A}_{\text{b}}^{-1/2}\matr{A}\matr{A}_{\text{b}}^{-1/2}`:
+
+.. math::
+    :label: rf-block-precond
+
+    \matr{T} = \operatorname{blockdiag}_p\matr{T}_p:\
+    (\matr{T}^T\matr{A}_{\text{b}}\matr{T})^{-1}\,\matr{T}^T\matr{A}\matr{T}
+    = \matr{T}^{-1}(\matr{A}_{\text{b}}^{-1}\matr{A})\,\matr{T};
+    \qquad
+    \matr{C}_{pp} = \matr{I},\ \ \|\matr{C}_{pq}\| \le 1,\ \
+    \operatorname{eig}(\matr{A}_{\text{b}}^{-1}\matr{A}) \subset \big[\lambda_{\min}(\matr{C}),\
+    \max_p \textstyle\sum_q \|\matr{C}_{pq}\|\big];
+    \qquad
+    \det\begin{pmatrix} (x - 1)\matr{I} & -\matr{K} \\ -\matr{K}^T & (x - 1)\matr{I}\end{pmatrix}
+    = \det\big((x - 1)^2\matr{I} - \matr{K}^T\matr{K}\big).
+
+The first: any invertible change of each population's own unknowns (its units, :math:`V` mixed into :math:`\matr{D}`,
+the rotation and the strain) leaves the preconditioned operator similar to itself, so the population's own scales and
+correlations drop out of the iteration, as the weak block's scale does in :eq:`rf-split-precond`. Diagonal scaling has
+this only for diagonal :math:`\matr{T}_p`. The second: :math:`\matr{C}` is positive semidefinite, so each principal
+submatrix :math:`\left(\begin{smallmatrix}\matr{I} & \matr{K} \\ \matr{K}^T & \matr{I}\end{smallmatrix}\right)`,
+:math:`\matr{K} = \matr{C}_{pq}`, is too. It is congruent to :math:`\operatorname{diag}(\matr{I}, \matr{I} -
+\matr{K}^T\matr{K})`, so :math:`\|\matr{K}\| \le 1`. For an eigenvector, take :math:`p` with the largest
+:math:`\|\vec{x}_p\|`: :math:`|\lambda|\,\|\vec{x}_p\| \le \sum_q \|\matr{C}_{pq}\|\,\|\vec{x}_q\| \le \sum_q
+\|\matr{C}_{pq}\|\,\|\vec{x}_p\|`. So the largest eigenvalue is at most the number of populations whose light meets
+:math:`p`'s in some box or row, itself included. The third: two populations alone have eigenvalues :math:`1 \pm
+\sigma_i`, with :math:`\sigma_i` the singular values of :math:`\matr{C}_{pq}`, their columns' canonical correlations,
+which generalises :eq:`rf-split-precond`'s :math:`1 \pm \rho`. With the ramp, :math:`\matr{M} =
+\matr{A}_{\text{b}}^{-1/2}\matr{F}\matr{A}_{\text{b}}^{-1/2}` (:math:`\matr{F}` :eq:`rf-cost`'s filter on the voxel grid,
+the same for every component) is symmetric positive definite by congruence, and is :math:`\matr{A}_{\text{b}}^{-1}` at
+:math:`\matr{F} = \matr{I}`.
+
+What a block leaves is the coupling between populations: through the rays they share (the tomography, which the ramp
+treats) and through light they share in boxes (the :math:`\sigma_i`). A block also leaves the weak combinations
+(:eq:`rf-amplify`): they depend on the frequency, through :math:`\hat{\vec{\xi}}(\vec{k})`, not on one population, so
+:math:`\matr{A}_{pp}`, which pools every direction, sees them at full weight and the factors :math:`1/\sin^2\theta` and
+:math:`1/\sin^4\theta` of :eq:`rf-cost` remain. :eq:`rf-split-precond` removes those. Not derived here:
+:math:`\lambda_{\min}(\matr{C})`, the composition with the ramp in closed form, and the composition with the split.
+
+**Proof:** ``tests/theory/test_refiner.py::test_block_precond`` (the first moment's split into
+:math:`\matr{D}_j\vec{g}_{0j}` and the offset, symbolic; :math:`(1 + \rho)/(1 - \rho)` after diagonal scaling; the
+similarity, two blocks of 2, symbolic; the congruence to :math:`\operatorname{diag}(\matr{I}, \matr{I} -
+\matr{K}^T\matr{K})` and the determinant identity, :math:`\matr{K}` 2 × 2 symbolic; the block Gershgorin bound on an
+exact rational example of three blocks).
+
 **When the solve has converged.** The solve minimises :math:`\chi^2(\vec{Y}) = (\matr{G}\vec{Y} -
 \vec{T})^T\matr{W}(\matr{G}\vec{Y} - \vec{T})` with symmetric positive definite weights :math:`\matr{W}`, by conjugate
 gradients on :math:`\matr{A}\vec{Y} = \matr{G}^T\matr{W}\vec{T}`, :math:`\matr{A} = \matr{G}^T\matr{W}\matr{G}` (the
@@ -3014,6 +3072,66 @@ only.
 dimensions; the three features' terms from :math:`\nabla(\phi f)` by differentiation, for any :math:`\phi`; the
 Lorentz factor for a vertical axis and its logarithmic derivatives, symbolic; the bandwidth's exact division,
 symbolic).
+
+**One forward model.** The statistics' model and the renderer (:mod:`anri.fwd.render`) must be one model, not two
+that each approximate the same physics. The renderer gives every cell :math:`p` of a peak's window, in one dty row, its
+expected light :math:`\lambda_p`: the peak's amplitude (density, :math:`|F|^2`, Lorentz and polarisation, the beam's
+weight folded over its omega profile and each frame's residual of it, transmission) times the cell's share of its
+Gaussian (point spread, bandwidth, convergence, the population's own spread), and nothing outside the window
+(:func:`anri.fwd.render.render_peaks`). A source (one population's peak in one row, :eq:`rf-blocks`) is read by a box
+as :math:`T_k[f] = \sum_p u_p\,\lambda_p\,\phi_k(\vec{g}_p)f_k(\vec{g}_p)` without the cut and the noise
+(:eq:`rf-statistic`): :math:`\vec{g}_p` and :math:`u_p` are the cell's reading and the factor it is divided by. So the
+statistic is :math:`\int h\,dQ` with :math:`h = \phi_k f_k` and :math:`Q = \sum_p u_p\lambda_p\,\delta_{\vec{g}_p}`,
+the source's light as the statistics read it. Let :math:`M`, :math:`\vec{m}` and :math:`\matr{S}` be :math:`Q`'s mass,
+mean and covariance. The model replaces :math:`Q` by :math:`M\,\mathcal{N}(\vec{m}, \matr{S})` and takes each
+feature in closed form (:eq:`rf-kernel-exact`). For every polynomial :math:`p` of degree at most 2, :math:`\int p\,dQ =
+M\operatorname{E}_{\mathcal{N}}[p]`, since both are :math:`M(p(\vec{m}) + \tfrac{1}{2}\operatorname{tr}(\nabla^2 p\,
+\matr{S}))`. So, with :math:`T_2h` the second-order Taylor polynomial of :math:`h` at :math:`\vec{m}`,
+:math:`\|\vec{v}\|_W = (\vec{v}^T\matr{\Sigma}_W^{-1}\vec{v})^{1/2}` and :math:`W` the window's largest sd,
+
+.. math::
+    :label: rf-render-equiv
+
+    \Delta_f = \int h\,dQ - M\operatorname{E}_{\mathcal{N}}[h] = \int (h - T_2h)\,d(Q - M\mathcal{N}), \qquad
+    |\Delta_f| \le \frac{L_f}{6}\Big(\sum_p u_p\lambda_p\|\vec{g}_p - \vec{m}\|_W^3 + M\big((\operatorname{tr}\matr{S}_W)^2
+    + 2\operatorname{tr}\matr{S}_W^2\big)^{3/4}\Big),
+
+    L_1 = \ell_0, \qquad L_{\vec{x} - \vec{c}} = \frac{W}{|\vec{c}|}\big(e^{-1/2}\ell_0 + \ell_1\big), \qquad
+    L_{|\vec{x}|^2 - |\vec{c}|^2} = \frac{2W|\vec{c}|(e^{-1/2}\ell_0 + \ell_1) + W^2(2e^{-1}\ell_0 + 2e^{-1/2}\ell_1 +
+    \ell_2)}{|\vec{c}|^2},
+
+with :math:`\matr{S}_W = \matr{\Sigma}_W^{-1}\matr{S}` and :math:`\ell_k = \max_s |d^3(s^ke^{-s^2/2})/ds^3|`:
+:math:`\ell_0 = 1.3801` (at :math:`s^2 = 3 - \sqrt{6}`), :math:`\ell_1 = 3` (at 0), :math:`\ell_2 = 4.4560`. The bound is
+Taylor's remainder, :math:`|h - T_2h| \le \tfrac{1}{6}L_f\|\vec{x} - \vec{m}\|_W^3`, with :math:`L_f` bounding
+:math:`h`'s third derivative along any line, per unit of :math:`\|\cdot\|_W`. In the window's whitened coordinates a line
+is :math:`\vec{z}_\perp + s\hat{\vec{v}}`, with :math:`b = |\vec{z}_\perp|` its distance from the box's centre. On it
+:math:`\phi = e^{-b^2/2}e^{-s^2/2}` and :math:`f` is a polynomial in :math:`s` of degree :math:`k \le 2`, whose
+coefficients are at most :math:`W b` and :math:`W` (:math:`\vec{x} - \vec{c}`, over :math:`|\vec{c}|`), or
+:math:`2|\vec{c}|Wb + W^2b^2`, :math:`2|\vec{c}|W + 2W^2b` and :math:`W^2` (the metric's, over
+:math:`|\vec{c}|^2`); :math:`b^ne^{-b^2/2}` is at most :math:`e^{-1/2}` (:math:`n = 1`) and :math:`2e^{-1}` (:math:`n = 2`).
+The Gaussian's third absolute moment is at most its fourth's to the power 3/4, which is the bracket's second term.
+
+So the model and the renderer have the same mass, mean and covariance in every source by construction, and differ in
+each feature only by :math:`Q`'s departure from its moment-matched Gaussian under the window, of third order in
+:math:`\|\vec{g} - \vec{m}\|_W`: the light's extent over the window's width, cubed. Everything the renderer puts into
+:math:`Q` (the beam's fold and residuals, the pixels and frames, every factor and every spread, and its own
+approximations, such as its window and its joint of slow, fast and omega) is then in the model too. The model computes
+none of it again. :eq:`rf-kernel-beam`, :eq:`rf-bin-cov`, :eq:`rf-kernel-lp` and :eq:`rf-parallax-exact` describe what
+:math:`Q`'s moments hold and give their sizes; they are not separate paths of the code. The bound is the worst case,
+over the sign of every term; where :math:`Q` is symmetric about :math:`\vec{m}` the third-order term vanishes and the
+difference is of fourth order. Two more terms, each bounded as before: the window's truncation (:eq:`rf-truncate`;
+the model's window is not truncated, so it differs from the statistic by at most :math:`e^{-R^2/2}\sum u_p\lambda_p
+|f(\vec{g}_p)|` over the cells beyond :math:`R`), and light of another block's sources (:eq:`rf-blocks`). Whether the
+renderer's cells are right is the renderer's question, settled against an exact integral of its Gaussian, not here.
+
+The model stays linear in the unknowns as before: :math:`M`, :math:`\vec{m}` and :math:`\matr{S}` are taken from the
+renderer at the current state, once per outer step (:eq:`rf-mean-omega`), and :eq:`rf-kernel-exact`'s linearisation
+applies to them.
+
+**Proof:** ``tests/theory/test_refiner.py::test_render_equiv`` (a polynomial of degree 2 against a discrete measure and
+against the Gaussian of the same mass, mean and covariance, symbolic; the difference's form; the three
+:math:`\ell_k` from the roots of their derivatives, at 30 digits; :math:`b^ne^{-b^2/2}`'s maxima; the coefficients on a
+line, symbolic; the Gaussian's fourth absolute moment, symbolic, and Lyapunov's inequality).
 
 The cost per iteration is set by :math:`F` and the reflections per voxel. Sub-populations per bin
 (:eq:`rf-bin-moments`) multiply :math:`F` by the bins each voxel lights. The iterations are set by the beam's

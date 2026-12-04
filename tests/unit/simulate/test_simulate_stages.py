@@ -40,6 +40,77 @@ def two_phase_map(folder):
     return path
 
 
+def clustered_pixels(rng, n_frames=6, det_shape=(40, 50), n_blobs=60):
+    """Sparse pixels sorted by (frame, pixel): blobs of 1 to 9 pixels, some touching, and their light."""
+    ns, nf = det_shape
+    cells = set()
+    for _ in range(n_blobs):
+        f, r, c = rng.integers(0, n_frames), rng.integers(0, ns), rng.integers(0, nf)
+        h, w = rng.integers(1, 4, 2)
+        cells.update((f, (r + i) * nf + (c + j)) for i in range(h) for j in range(w) if r + i < ns and c + j < nf)
+    frame, pixel = np.array(sorted(cells)).T
+    return frame, pixel, rng.uniform(0.0, 4.0, frame.size)  # many counts at or below the cuts
+
+
+class TestRecord(unittest.TestCase):
+    """record on the device: ImageD11's segmentation (as segment), and counts reproducible from the seed."""
+
+    def test_same_as_segment(self):
+        from anri.io.imaged11 import segment
+
+        rng = np.random.default_rng(4)
+        shape = (40, 50)
+        frame, pixel, lam = clustered_pixels(rng, det_shape=shape)
+        for cut in (0, 1, 2):
+            for m in (1, 2, 3, 4):
+                counts, keep = sim.stages.record(frame, pixel, lam, shape, cut, m, noise="round")
+                np.testing.assert_array_equal(counts, np.round(lam))
+                np.testing.assert_array_equal(keep, segment(frame, pixel, counts, shape, cut, m), (cut, m))
+        self.assertGreater(segment(frame, pixel, np.round(lam), shape, 1, 3).sum(), 30)
+
+    def test_reproducible_however_split(self):
+        rng = np.random.default_rng(5)
+        shape = (40, 50)
+        frame, pixel, lam = clustered_pixels(rng, det_shape=shape)
+        lam = lam * 20
+        whole = sim.stages.record(frame, pixel, lam, shape, seed=(7, 2))
+        again = sim.stages.record(frame, pixel, lam, shape, seed=(7, 2))
+        np.testing.assert_array_equal(whole[0], again[0])
+        split = 3  # frames 0-2, then 3-5 numbered from 0 in their own call
+        a, b = frame < split, frame >= split
+        first = sim.stages.record(frame[a], pixel[a], lam[a], shape, seed=(7, 2))
+        second = sim.stages.record(frame[b] - split, pixel[b], lam[b], shape, seed=(7, 2), frame0=split)
+        np.testing.assert_array_equal(np.concatenate([first[0], second[0]]), whole[0])
+        np.testing.assert_array_equal(np.concatenate([first[1], second[1]]), whole[1])
+        other = sim.stages.record(frame, pixel, lam, shape, seed=(8, 2))
+        self.assertFalse(np.array_equal(other[0], whole[0]))
+
+    def test_poisson(self):
+        n, lam = 200_000, 30.0
+        frame = np.zeros(n, int)
+        pixel = np.arange(n)
+        counts, _ = sim.stages.record(frame, pixel, np.full(n, lam), (1000, 1000), seed=3)
+        sd_mean = np.sqrt(lam / n)  # the sample mean's standard deviation
+        self.assertLess(abs(counts.mean() - lam), 5 * sd_mean)
+        self.assertLess(abs(counts.var() / lam - 1.0), 5 * np.sqrt(2 / n))  # the variance's, relative
+
+    def test_poisson_distribution(self):
+        """Each branch of the sampler (inversion below 10, rejection from 10) draws Poisson counts: a chi-square test
+        of the histogram against the pmf, bins of expected count >= 20 (tails pooled), at a fixed seed."""
+        from scipy import stats
+
+        n = 100_000
+        for lam in (0.05, 1.0, 9.9, 10.0, 40.0, 2000.0):
+            counts, _ = sim.stages.record(np.zeros(n, int), np.arange(n), np.full(n, lam), (1000, 1000), seed=5)
+            lo, hi = (int(x) for x in stats.poisson.ppf([1e-3, 1 - 1e-3], lam))
+            edges = np.arange(lo, hi + 2)  # k = lo .. hi, then tails pooled into the end bins
+            expect = n * np.diff(np.r_[0.0, stats.poisson.cdf(edges[1:-1] - 1, lam), 1.0])
+            seen = np.bincount(np.clip(counts, lo, hi) - lo, minlength=edges.size - 1)
+            p = stats.chisquare(seen[expect >= 20], expect[expect >= 20] * seen[expect >= 20].sum()
+                                / expect[expect >= 20].sum()).pvalue  # fmt: skip
+            self.assertGreater(p, 1e-4, f"lam {lam}")
+
+
 class TestCommandLine(unittest.TestCase):
     def test_run_dataset_names(self):
         # run's positional output dataset and --dataset (an input DataSet to simulate) are separate (issue #25)
@@ -130,7 +201,7 @@ class TestRenderStages(unittest.TestCase):
 
 class TestGrainMap(unittest.TestCase):
     def test_prepare_and_render(self):
-        """A grain map .npz (grain, grain_ubi) goes through prepare and render with its grains, absorption included."""
+        """A grain map .npz (a label volume) goes through prepare and render with its grains, absorption included."""
         from anri.fwd.render import grain_entries
 
         lp = np.array([2.8665] * 3 + [90.0] * 3)
@@ -149,7 +220,7 @@ class TestGrainMap(unittest.TestCase):
                                             dty_step=8.0, margin=0.25, mu=0.01, log=lambda m: None)  # fmt: skip
             entries = sim.stages.load_prepare(prep)["phases"][0][0]
             self.assertEqual(sorted(entries), ["density", "grain", "grain_ubi", "optical_depth", "pos"])
-            np.testing.assert_array_equal(entries["grain"], labels[labels >= 0])
+            np.testing.assert_array_equal(entries["grain"], np.sort(labels[labels >= 0]))  # listed for absorption
             np.testing.assert_allclose(entries["grain_ubi"], ubi)
             out = sim.stages.stage_render(prep, rows="1:2", log=lambda m: None)
             self.assertGreater(anri.io.provenance.read_provenance(out)["results"]["pixels"], 0)
@@ -221,6 +292,67 @@ class TestBoxBeam(unittest.TestCase):
 
             args = parse_args(shlex.split(sim.stages.run_command(out))[3:])
             self.assertEqual((args.beam, args.splat, args.frames_per_call), ("box", True, 50))
+
+
+class TestLayers(unittest.TestCase):
+    """A 3D TensorMap: read whole or in part, grain by grain when each label has one UBI; one layer, or a low beam."""
+
+    def phantom(self, folder, cells):
+        import anri.phantom
+
+        ph = anri.phantom.polycrystal(11, 2.0, 10.0, 6, nz=6, cell_size=4.0, cell_spread_deg=0.2 if cells else 0.0,
+                                      twin_grains=0, porosity=0.1, seed=1)  # fmt: skip
+        tm = anri.phantom.tensormap(ph, np.array([2.8665] * 3 + [90.0] * 3), 229, "Fe", 2.0, ipf=False)
+        path = os.path.join(folder, f"fe3d_{cells}.h5")
+        tm.to_h5(path)
+        return ph, path
+
+    def test_read_map(self):
+        from anri.fwd.render import grain_voxels
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ph, path = self.phantom(tmp, cells=False)
+            voxel, heights = sim.stages.map_layers(path)
+            self.assertEqual(voxel, 2.0)
+            np.testing.assert_array_equal(heights, (np.arange(6) - 2.5) * 2.0)
+            (p,), _ = sim.stages.read_map(path)
+            self.assertIn("labels", p["entries"])  # one UBI per label: a grain map, kept as its volume
+            e = grain_voxels(p["entries"])
+            self.assertEqual(len(e["pos"]), ph["inside"].sum())
+            np.testing.assert_array_equal(np.unique(e["pos"][:, 2]), heights)
+            (p,), _ = sim.stages.read_map(path, (heights[1], heights[2]))
+            e = grain_voxels(p["entries"])
+            self.assertEqual(len(e["pos"]), ph["inside"][1:3].sum())
+            np.testing.assert_array_equal(np.unique(e["pos"][:, 2]), heights[1:3])
+            _, path = self.phantom(tmp, cells=True)
+            (p,), _ = sim.stages.read_map(path)
+            self.assertIn("ubi", p["entries"])  # cells: UBIs vary inside a grain, voxel by voxel
+            self.assertNotIn("labels", p["entries"])
+
+    def test_layer_and_beam_z(self):
+        from anri.fwd.render import grain_voxels
+
+        quiet = {"omega_step": 2.0, "dty_step": 4.0, "absorption": False, "log": lambda m: None}
+        with tempfile.TemporaryDirectory() as tmp:
+            parfile = os.path.join(tmp, "geometry.par")
+            anri.io.imaged11.write_par(parfile, PARS)
+            ph, path = self.phantom(tmp, cells=False)
+            one = sim.stages.load_prepare(sim.stages.stage_prepare(
+                path, parfile, os.path.join(tmp, "a_prepare.h5"), layer=4, **quiet))  # fmt: skip
+            e = grain_voxels(one["phases"][0][0])
+            self.assertEqual(len(e["pos"]), ph["inside"][4].sum())
+            np.testing.assert_array_equal(e["pos"][:, 2], 0.0)
+            self.assertFalse(one["geom"]["voxel_3d"])
+            low = sim.stages.load_prepare(sim.stages.stage_prepare(
+                path, parfile, os.path.join(tmp, "b_prepare.h5"), beam="box", beam_size=(30.0, 2.0), beam_z=-3.0,
+                beam_fwhm=0.5, **quiet))  # fmt: skip
+            e = grain_voxels(low["phases"][0][0])  # the beam [-4, -2] +- 3 x 0.5 + 1 reaches layers 0-2, at -5, -3 and -1
+            np.testing.assert_array_equal(np.unique(e["pos"][:, 2]), [-2.0, 0.0, 2.0])  # from the beam's centre
+            self.assertEqual(len(e["pos"]), ph["inside"][0:3].sum())
+            self.assertTrue(low["geom"]["voxel_3d"])
+            self.assertEqual(low["prov"]["options"]["beam_z"], -3.0)
+            with self.assertRaises(ValueError):
+                sim.stages.stage_prepare(path, parfile, os.path.join(tmp, "c_prepare.h5"), beam_z=0.0, **quiet)
 
 
 class TestAbsorption(unittest.TestCase):

@@ -822,15 +822,16 @@ def prefetch(chunks: Iterable, depth: int = 2) -> Iterator:
 
 
 def tensormap_from_recon(
-    maps: dict, lattice_parameters: ArrayLike, spacegroup: int, phase_name: str, step: float
+    maps: dict, lattice_parameters: ArrayLike, spacegroup: int, phase_name: str, step: float, layered: bool = False
 ) -> TensorMap:
-    """Build a single-phase 2D ImageD11 TensorMap from maps in reconstruction order.
+    """Build a single-phase ImageD11 TensorMap from maps in reconstruction order, one layer or several.
 
     Parameters
     ----------
     maps
         ``{name: [n, n, ...] array}`` in reconstruction order (e.g. on the grid of :func:`anri.geom.scan.recon_to_step`),
-        including "UBI" [n, n, 3, 3] (NaN outside the sample) and "phase_ids" [n, n] (0 inside, -1 outside)
+        including "UBI" [n, n, 3, 3] (NaN outside the sample) and "phase_ids" [n, n] (0 inside, -1 outside); with
+        ``layered``, ``[nz, n, n, ...]``: nz such layers, from the lowest z up
     lattice_parameters
         a, b, c, alpha, beta, gamma
     spacegroup
@@ -838,25 +839,34 @@ def tensormap_from_recon(
     phase_name
         Name of the phase
     step
-        Voxel size
+        Voxel size (cubes)
+    layered
+        Whether the maps have a leading layer axis
 
     Returns
     -------
     TensorMap
-        ``ImageD11.sinograms.tensor_map.TensorMap`` with shape (1, n, n)
+        ``ImageD11.sinograms.tensor_map.TensorMap`` with shape (1, n, n), or (nz, n, n) with ``layered``: layer k at
+        z = (k - (nz - 1) / 2) x step (:func:`entries_from_tensormap`)
     """
     from ImageD11.sinograms.tensor_map import TensorMap
     from ImageD11.unitcell import unitcell
 
-    tmap = TensorMap(
-        maps={k: TensorMap.recon_order_to_map_order(np.asarray(v)) for k, v in maps.items()}, steps=[step] * 3
-    )
+    def to_map(v: np.ndarray) -> np.ndarray:
+        if not layered:
+            return TensorMap.recon_order_to_map_order(np.asarray(v))
+        return np.concatenate([TensorMap.recon_order_to_map_order(np.asarray(layer)) for layer in v])
+
+    tmap = TensorMap(maps={k: to_map(v) for k, v in maps.items()}, steps=[step] * 3)
     tmap.phases = {0: unitcell(list(np.asarray(lattice_parameters, float)), int(spacegroup), name=phase_name)}
     return tmap
 
 
 def entries_from_tensormap(tmap: TensorMap, phase_id: int = 0, z_layer: int = 0) -> dict:
-    """Map entries for one phase of a 2D ImageD11 TensorMap, at sample-frame positions.
+    """Map entries for one phase of one layer of an ImageD11 TensorMap, at sample-frame positions.
+
+    Layer k of nz is at sample height z = (k - (nz - 1) / 2) x the map's z step: the layers are centred on the origin,
+    as :func:`tensormap_from_recon` writes them (z = 0 for a 2D map).
 
     Uses ImageD11's map -> reconstruction -> sample conventions (:func:`anri.geom.scan.recon_to_sample`), so a
     simulation from this map lines up with what ImageD11 reconstructs. Density comes from an optional "density" map (e.g. for pores),
@@ -875,14 +885,15 @@ def entries_from_tensormap(tmap: TensorMap, phase_id: int = 0, z_layer: int = 0)
     Returns
     -------
     entries: dict
-        "ubi" [N, 3, 3], "pos" [N, 3] and "density" [N]; "sig_rot" [N] if the map has it
+        "ubi" [N, 3, 3], "pos" [N, 3] and "density" [N]; "sig_rot" [N] and "labels" [N] (grains) if the map has them
     """
     from ImageD11.sinograms.tensor_map import TensorMap
 
     from anri.maths.utils import float64
 
-    _, ny, nx = tmap.shape
+    nz, ny, nx = tmap.shape
     ystep = float(tmap.steps[1])
+    z = (z_layer - (nz - 1) / 2) * float(tmap.steps[0])
     if not np.isclose(ystep, tmap.steps[2]):
         msg = "voxels must be square in the slice"
         raise ValueError(msg)
@@ -897,11 +908,13 @@ def entries_from_tensormap(tmap: TensorMap, phase_id: int = 0, z_layer: int = 0)
         density = np.ones(ri.size)
     out = {
         "ubi": ubi[ri, rj],
-        "pos": np.stack([sx, sy, np.zeros_like(sx)], 1).astype(float),
+        "pos": np.stack([sx, sy, np.full_like(sx, z)], 1).astype(float),
         "density": density,
     }
     if "sig_rot" in tmap.maps:
         out["sig_rot"] = TensorMap.map_order_to_recon_order(tmap["sig_rot"], z_layer)[ri, rj].astype(float)
+    if "labels" in tmap.maps:
+        out["labels"] = TensorMap.map_order_to_recon_order(tmap["labels"], z_layer)[ri, rj].astype(np.int64)
     return out
 
 

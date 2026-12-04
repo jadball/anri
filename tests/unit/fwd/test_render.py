@@ -553,7 +553,11 @@ class TestGrainMap(unittest.TestCase):
         B = np.asarray(anri.crystal.lattice.lpars_to_B(jnp.array([2.8694, 2.8694, 2.8694, 90.0, 90.0, 90.0])))
         U = np.stack([np.asarray(anri.maths.rotation.rot_z(a) @ anri.maths.rotation.rot_x(b))
                       for a, b in ((10, 20), (70, -35), (130, 50))])  # fmt: skip
-        self.grains = grain_entries(labels, np.linalg.inv(U @ B), step)
+        self.volume = grain_entries(labels, np.linalg.inv(U @ B), step)
+        # the voxels in the volume's order (C order, not sorted by grain), as grain maps were listed before volumes
+        ijk = np.argwhere(labels >= 0)
+        self.grains = {"pos": self.volume["origin"] + ijk * step, "density": np.ones(len(ijk)),
+                       "grain": labels[tuple(ijk.T)].astype(np.int32), "grain_ubi": self.volume["grain_ubi"]}  # fmt: skip
         g = self.grains
         g["sig_rot"] = np.where(g["grain"] == 1, 2e-3, 0.0)  # per entry, as for any map
         self.voxels = {"ubi": g["grain_ubi"][g["grain"]], **{k: g[k] for k in ("pos", "density", "sig_rot")}}
@@ -569,6 +573,34 @@ class TestGrainMap(unittest.TestCase):
         self.det_shape = (512, 512)
         omega = np.arange(0.0, 30.0, 0.1) + 0.05
         self.row = make_row(omega, np.zeros_like(omega))
+
+    def test_volume(self):
+        """The volume, listed on the host (grain_voxels) or the device (to_device), is the grain map's voxels."""
+        from anri.fwd.render import grain_volume, grain_voxels, to_device
+
+        v = grain_voxels(self.volume)
+        order = np.lexsort((self.grains["pos"][:, 2], self.grains["pos"][:, 1], self.grains["pos"][:, 0],
+                            self.grains["grain"]))  # fmt: skip
+        np.testing.assert_array_equal(v["grain"], self.grains["grain"][order])  # sorted by grain, C order within
+        np.testing.assert_array_equal(v["pos"], self.grains["pos"][order])
+        back = grain_volume(v["pos"], v["grain"], v["grain_ubi"], self.volume["step"])
+        np.testing.assert_array_equal(back["labels"], self.volume["labels"])
+        np.testing.assert_array_equal(back["origin"], self.volume["origin"])
+        F2 = np.ones(len(self.hkls))
+        dev, _, _ = to_device(self.volume, self.hkls, F2)
+        host, _, _ = to_device(self.grains, self.hkls, F2)
+        for k in ("pos", "density", "grain", "grain_ubi", "grain_count", "grain_lo", "grain_hi"):
+            np.testing.assert_array_equal(np.asarray(dev[k]), np.asarray(host[k]))
+        kw = {"window": (3, 7, 7), "max_frames": 7, "batch": BATCH}
+        grains = {k: self.grains[k] for k in ("pos", "density", "grain", "grain_ubi")}
+        for splat in (False, True):
+            a = render_row(grains, self.hkls, F2, self.geom, self.row, self.det_shape, splat=splat, **kw)
+            b = render_row(dev, *to_device(self.volume, self.hkls, F2)[1:], self.geom, self.row, self.det_shape,
+                           splat=splat, **kw)  # fmt: skip
+            np.testing.assert_array_equal(a[0], b[0])
+            np.testing.assert_array_equal(a[1], b[1])
+            np.testing.assert_allclose(b[2], a[2], rtol=np.bincount(grains["grain"]).max() * 7 * 49
+                                       * np.finfo(b[2].dtype).eps)  # splat's factored frames: see test_to_device
 
     def test_positions(self):
         g = self.grains
@@ -605,8 +637,11 @@ class TestGrainMap(unittest.TestCase):
         kw = {"window": (3, 7, 7), "max_frames": 7, "min_value": 0.0, "batch": BATCH}
         a = render_row(self.grains, self.hkls, F2, self.geom, self.row, self.det_shape, **kw)
         b = render_row(self.grains, self.hkls, F2, self.geom, self.row, self.det_shape, splat=True, **kw)
-        self.assertEqual(b[3]["n_peaks"], a[3]["n_peaks"])
+        # splat renders every voxel of each spot's grain (none tested on the host): those off the detector or out of the
+        # beam add nothing, so the same pixels from at least as many voxel peaks
+        self.assertGreaterEqual(b[3]["n_peaks"], a[3]["n_peaks"])
         self.assertGreater(b[3]["n_spots"], 10)
+        self.assertEqual(b[3]["captured"].shape, (b[3]["n_spots"],))  # stats per spot
         npix = self.det_shape[0] * self.det_shape[1]
         size = len(self.row["order"]) * npix
         dense = [np.bincount(o[0].astype(np.int64) * npix + o[1], o[2], minlength=size) for o in (a, b)]
@@ -614,7 +649,7 @@ class TestGrainMap(unittest.TestCase):
         per_frame = [d.reshape(-1, npix).sum(1) for d in dense]
         np.testing.assert_allclose(per_frame[1], per_frame[0], rtol=0, atol=2e-3 * per_frame[0].max())
         self.assertLess(np.abs(dense[1] - dense[0]).max(), 0.05 * dense[0].max())
-        for st in (a[3], b[3]):  # per peak (with splat, its spot's kernel's): the window and its faces are the scan's
+        for st in (a[3], b[3]):  # per peak (with splat, per spot, its kernel's): the window and its faces are the scan's
             np.testing.assert_allclose(st["captured"] + st["face_light"].sum(1), st["in_range"], rtol=0, atol=16 * EPS)
         with self.assertRaises(ValueError):  # one kernel per spot: sig_rot must be the same over a grain
             render_row({**self.grains, "sig_rot": np.arange(len(self.grains["pos"])) * 1e-5}, self.hkls, F2,
@@ -622,22 +657,64 @@ class TestGrainMap(unittest.TestCase):
         with self.assertRaises(ValueError):  # a grain map only
             render_row(self.voxels, self.hkls, F2, self.geom, self.row, self.det_shape, splat=True)
 
+    def test_splat_tiles_hold_every_voxel(self):
+        """A spot's tile, from its grain's box's corners, holds the centroid of every voxel of the grain."""
+        from anri.fwd.render import _as_jax, _centroid, _select_margin, _splat_spots
+
+        ent, hk, _, geom, row = _as_jax(self.grains, self.hkls, np.ones(len(self.hkls)), self.geom, self.row)
+        margin = _select_margin((7, 7, 7), row, geom, ent["pos"].dtype)
+        sp = _splat_spots(ent, hk, geom, row, margin, self.det_shape)
+        self.assertGreater(sp["hkl"].size, 10)
+        grain = np.asarray(ent["grain"])
+        for s in range(sp["hkl"].size):
+            vox = np.flatnonzero(grain == sp["grain"][s])
+            cen = jax.vmap(lambda p, s=s: _centroid(ent["grain_ubi"][sp["grain"][s]], p, hk[sp["hkl"][s]],
+                                                    1.0 - 2.0 * sp["branch"][s], geom["wavelength"], 0.0, 0.0,
+                                                    row["dty_mid"], geom)[0][:2])(ent["pos"][vox])  # fmt: skip
+            cen = np.asarray(cen)
+            self.assertEqual(len(vox), sp["count"][s])
+            self.assertTrue(np.all(cen >= sp["origin"][s] - 1e-3))  # float32 centroids: a thousandth of a pixel
+            self.assertTrue(np.all(cen <= sp["origin"][s] + sp["tile"][s] - 1))
+
     def test_to_device(self):
-        """Entries put on the device once, sorted by grain, render the same pixels as the host arrays."""
-        from anri.fwd.render import to_device
+        """Entries put on the device once, sorted by grain and padded, render the same pixels as the host arrays."""
+        from anri.fwd.render import _bucket, to_device
 
         F2 = np.ones(len(self.hkls))
         self.assertTrue(np.any(np.diff(self.grains["grain"]) < 0))  # the labels are not sorted by grain
         ent, hkls, F2_j = to_device(self.grains, self.hkls, F2)
+        n, n_g = len(self.grains["pos"]), len(self.grains["grain_ubi"])
         self.assertTrue(np.all(np.diff(np.asarray(ent["grain"])) >= 0))
         for k in ("pos", "density", "sig_rot"):  # every per-entry array moved with its grain label
-            np.testing.assert_array_equal(np.sort(np.asarray(ent[k]), 0), np.sort(self.grains[k], 0))  # moved, not changed
+            np.testing.assert_array_equal(np.sort(np.asarray(ent[k])[:n], 0), np.sort(self.grains[k], 0))  # moved, not changed
+        # padded to buckets: the padding is its own grain after the real ones, NaN UBI, density 0; NaN hkls, |F|^2 0
+        self.assertEqual((len(ent["pos"]), len(ent["grain_ubi"]), len(hkls)), (_bucket(n), _bucket(n_g + 1),
+                                                                              _bucket(len(self.hkls))))  # fmt: skip
+        np.testing.assert_array_equal(np.asarray(ent["grain"])[n:], n_g)
+        np.testing.assert_array_equal(np.asarray(ent["density"])[n:], 0.0)
+        self.assertTrue(np.isnan(np.asarray(ent["grain_ubi"])[n_g:]).all() and np.isnan(np.asarray(hkls)[len(self.hkls):]).all())
+        np.testing.assert_array_equal(np.asarray(F2_j)[len(self.hkls):], 0.0)
         kw = {"window": (3, 7, 7), "max_frames": 7, "batch": BATCH}
         for splat in (False, True):
             a = render_row(self.grains, self.hkls, F2, self.geom, self.row, self.det_shape, splat=splat, **kw)
             b = render_row(ent, hkls, F2_j, self.geom, self.row, self.det_shape, splat=splat, **kw)
-            for x, y in zip(a[:3], b[:3]):
-                np.testing.assert_array_equal(x, y)
+            np.testing.assert_array_equal(a[0], b[0])
+            np.testing.assert_array_equal(a[1], b[1])
+            if not splat:
+                np.testing.assert_array_equal(a[2], b[2])
+                continue
+            # these grains sit in the beam's flat top, so on the device (grain boxes known) splat factors each spot's
+            # frames out of its voxels (_splat_add): the same sum per pixel, its terms grouped otherwise, so equal to
+            # eps x terms: at most a grain's voxels times the kernel's cells
+            terms = np.bincount(self.grains["grain"]).max() * kw["max_frames"] * kw["window"][1] * kw["window"][2]
+            np.testing.assert_allclose(b[2], a[2], rtol=terms * np.finfo(b[2].dtype).eps, atol=0)
+        # a voxel map: padded with NaN UBIs, the same pixels
+        ent, hkls, F2_j = to_device(self.voxels, self.hkls, F2)
+        self.assertEqual(len(ent["ubi"]), _bucket(len(self.voxels["ubi"])))
+        a = render_row(self.voxels, self.hkls, F2, self.geom, self.row, self.det_shape, **kw)
+        b = render_row(ent, hkls, F2_j, self.geom, self.row, self.det_shape, **kw)
+        for x, y in zip(a[:3], b[:3]):
+            np.testing.assert_array_equal(x, y)
 
 
 class TestCheckRender(unittest.TestCase):
@@ -758,16 +835,37 @@ class TestMerge(unittest.TestCase):
         pixel = rng.integers(0, npix, n).astype(np.int32)  # few pixels, so many duplicates
         value = rng.exponential(1.0, n)
         value[::7] = 0.0  # zeros are dropped
-        fr, px, val, count = (np.asarray(x) for x in _merge(frame, pixel, value))
         c_fr, c_px, c_val, c_count = (np.asarray(x) for x in _compact(frame, pixel, value))
         h_fr, h_px, h_val = _merge_host(c_fr[:c_count], c_px[:c_count], c_val[:c_count], npix)
-        np.testing.assert_array_equal(fr[:count], h_fr)
-        np.testing.assert_array_equal(px[:count], h_px)
-        np.testing.assert_allclose(val[:count], h_val, rtol=16 * EPS)  # sums of the same values, in another order
+        for key in (0, npix):  # sorted on (frame, pixel), or on one key frame x npix + pixel
+            fr, px, val, count = (np.asarray(x) for x in _merge(frame, pixel, value, key))
+            np.testing.assert_array_equal(fr[:count], h_fr)
+            np.testing.assert_array_equal(px[:count], h_px)
+            np.testing.assert_allclose(val[:count], h_val, rtol=16 * EPS)  # sums of the same values, in another order
         self.assertTrue(np.all(h_fr >= 0) and np.all(np.diff(h_fr.astype(np.int64) * npix + h_px) > 0))
         # merging the device's output again on the host changes nothing (render_row does both on GPUs)
         again = _merge_host(fr[:count], px[:count], val[:count], npix)
         np.testing.assert_allclose(again[2], h_val, rtol=16 * EPS)
+
+    def test_merge_on_device(self):
+        """Batches merged on the device (splat on one GPU) give what all their entries give merged on the host."""
+        from anri.fwd.render import _merge_device
+
+        rng = np.random.default_rng(1)
+        npix, items, everything = 40, [], []
+        for n in (3000, 500, 4096):  # batches of different sizes, each merged (_merge) as a batch leaves the render
+            frame = rng.integers(-1, 6, n).astype(np.int32)
+            pixel = rng.integers(0, npix, n).astype(np.int32)
+            value = rng.exponential(1.0, n).astype(np.float32)
+            items.append(_merge(frame, pixel, value))
+            keep = (frame >= 0) & (value > 0)
+            everything.append((frame[keep], pixel[keep], value[keep]))
+        h_fr, h_px, h_val = _merge_host(*(np.concatenate(x) for x in zip(*everything)), npix)
+        for key in (0, npix):  # two keys, or one
+            f, p, v, n = (np.asarray(x) for x in _merge_device(items, key))
+            np.testing.assert_array_equal(f[:n], h_fr)
+            np.testing.assert_array_equal(p[:n], h_px)
+            np.testing.assert_allclose(v[:n], h_val, rtol=64 * np.finfo(np.float32).eps)  # float32 sums, another order
 
     def test_valid_from_shards_compiles_few_shapes(self):
         """The valid elements of each shard, sliced in a few bucketed lengths, not one per count (issue #35)."""

@@ -15,6 +15,7 @@ the ImageD11 files stay as ImageD11 writes them, and the assemble file records h
 
 from __future__ import annotations
 
+import functools
 import glob
 import os
 import re
@@ -46,25 +47,103 @@ BANDWIDTH = 2e-3  # FWHM of d(lambda) / lambda: ID11's double Laue Si(111) monoc
 EIGER_4M = (2162, 2068)
 NOISE = ("poisson", "round")  # how simulated counts are made from the expected light (record)
 _SCAN = re.compile(r"^\d+\.1$")
-_ENTRY_KEYS = ("ubi", "grain", "grain_ubi", "pos", "density", "sig_rot")  # what a map's entries may hold
+_ENTRY_KEYS = ("ubi", "grain", "grain_ubi", "pos", "density", "sig_rot", "labels", "origin", "step")  # map entries
 
 
-def read_map(map_file: str) -> tuple[list[dict], float]:
+def _n_voxels(entries: dict) -> int:
+    """Return the number of voxels of a map's entries: listed, or a grain map's volume."""
+    if "labels" in entries:
+        return int(np.count_nonzero(np.asarray(entries["labels"]) >= 0))
+    return len(entries["pos"])
+
+
+def _extent(entries: dict) -> tuple[float, np.ndarray]:
+    """Return the largest distance of a voxel from the rotation axis, and the heights of the layers holding voxels."""
+    if "labels" not in entries:
+        pos = np.asarray(entries["pos"])
+        return float(np.linalg.norm(pos[:, :2], axis=1).max()), pos[:, 2]
+    full = np.asarray(entries["labels"]) >= 0
+    origin, step = np.asarray(entries["origin"], float), float(entries["step"])
+    xy = origin[:2] + np.argwhere(full.any(2)) * step
+    return float(np.linalg.norm(xy, axis=1).max()), origin[2] + np.flatnonzero(full.any((0, 1))) * step
+
+
+def map_layers(map_file: str) -> tuple[float, np.ndarray]:
+    """Return a map's voxel size and the sample height z of each of its layers, lowest first, without reading it.
+
+    A TensorMap's layer k of nz is at z = (k - (nz - 1) / 2) x its z step (:func:`anri.io.imaged11.entries_from_tensormap`);
+    a ``.npz`` map's layers are its entries' distinct heights.
+    """
+    if map_file.endswith(".npz"):
+        z = np.load(map_file)
+        voxel = float(z["voxel_size"])
+        if "labels" in z:  # a grain map's volume: every layer of it
+            return voxel, float(z["origin"][2]) + np.arange(z["labels"].shape[2]) * voxel
+        heights = np.asarray(z["pos"])[:, 2]
+        return voxel, np.unique(np.round(heights / voxel)) * voxel
+    with h5py.File(map_file, "r") as h:
+        g = h["TensorMap"]
+        steps = g["step"][()]
+        nz = g["maps/phase_ids"].shape[0]
+    return float(steps[1]), (np.arange(nz) - (nz - 1) / 2) * float(steps[0])
+
+
+def _grains_from_labels(entries: dict, step: float) -> dict:
+    """Return the entries as a grain map's volume if every grain label has one UBI and no spread; else as they are.
+
+    A grain map (:func:`anri.fwd.render.grain_entries`) renders grain by grain, and its volume is 4 bytes a voxel. The
+    labels are dropped either way.
+    """
+    labels = entries.pop("labels", None)
+    if labels is None or "sig_rot" in entries or np.any(labels < 0):
+        return entries
+    _, first, grain = np.unique(labels, return_index=True, return_inverse=True)
+    ubi = entries["ubi"]
+    if not np.array_equal(ubi, ubi[first][grain.ravel()]):
+        return entries
+    from anri.fwd.render import grain_volume
+
+    return grain_volume(entries["pos"], grain.ravel(), ubi[first], step, entries["density"])
+
+
+def read_map(map_file: str, z_range: tuple | None = None) -> tuple[list[dict], float]:
     """Read a map as one dict per phase: "name", "entries" (:func:`anri.fwd.render.render_row`), "lattice", "space_group".
+
+    A TensorMap may have several layers (z), each at its own height (:func:`map_layers`); only the layers in
+    ``z_range`` are read from the file. If it has grain labels and every grain has one UBI (as a DCT map or a grain
+    phantom does), the entries are a grain map, which renders grain by grain.
 
     Parameters
     ----------
     map_file
         An ImageD11 TensorMap (``.h5``; every phase in it), or the entries the indexer writes (``_entries.npz``, one
-        phase, with its voxel size, lattice, space group and name). A ``.npz`` grain map has "grain" and "grain_ubi"
-        (:func:`anri.fwd.render.grain_entries`) instead of "ubi"
+        phase, with its voxel size, lattice, space group and name). A ``.npz`` grain map is a label volume ("labels",
+        "origin", "grain_ubi", optionally "density": :func:`anri.fwd.render.grain_entries`), or the voxels' "pos",
+        "density", "grain" and "grain_ubi" (read as a volume); either way it is kept as a volume, 4 bytes a voxel
+    z_range
+        (lowest, highest) sample height of the voxel centres to keep (default: all)
 
     Returns
     -------
     phases, voxel_size
     """
     if map_file.endswith(".npz"):
+        from anri.fwd.render import grain_entries, grain_volume
+
         z = np.load(map_file)
+        meta = {"lattice": [float(v) for v in z["lattice"]], "space_group": int(z["space_group"])}
+        voxel = float(z["voxel_size"])
+        if "labels" in z:  # a grain map's volume: only the layers in z_range
+            labels, origin = np.asarray(z["labels"]), np.asarray(z["origin"], float)
+            density = np.asarray(z["density"]) if "density" in z else None
+            if z_range is not None:
+                heights = origin[2] + np.arange(labels.shape[2]) * voxel
+                rows = np.flatnonzero((heights >= z_range[0]) & (heights <= z_range[1]))
+                k0, k1 = (int(rows[0]), int(rows[-1]) + 1) if len(rows) else (0, 0)
+                labels, origin = labels[:, :, k0:k1], origin + [0.0, 0.0, k0 * voxel]
+                density = None if density is None or density.ndim == 0 else density[:, :, k0:k1]
+            entries = grain_entries(labels, z["grain_ubi"], voxel, density, origin)
+            return [{"name": str(z["phase"]), "entries": entries, **meta}], voxel
         orient = ("grain", "grain_ubi") if "grain" in z else ("ubi",)
         need = (*orient, "pos", "density", "voxel_size", "lattice", "space_group", "phase")
         missing = [k for k in need if k not in z]
@@ -77,19 +156,39 @@ def read_map(map_file: str) -> tuple[list[dict], float]:
         entries = {k: np.asarray(z[k], float) for k in _ENTRY_KEYS if k in z}
         if "grain" in entries:
             entries["grain"] = entries["grain"].astype(np.int32)
-        phase = {"name": str(z["phase"]), "entries": entries, "lattice": [float(v) for v in z["lattice"]],
-                 "space_group": int(z["space_group"])}  # fmt: skip
-        return [phase], float(z["voxel_size"])
+        if z_range is not None:
+            keep = (entries["pos"][:, 2] >= z_range[0]) & (entries["pos"][:, 2] <= z_range[1])
+            entries = {k: v if k == "grain_ubi" else v[keep] for k, v in entries.items()}
+        if "grain" in entries and "sig_rot" not in entries:  # a grain map listed voxel by voxel: as its volume
+            entries = grain_volume(entries["pos"], entries["grain"], entries["grain_ubi"], voxel, entries["density"])
+        return [{"name": str(z["phase"]), "entries": entries, **meta}], voxel
+    from ImageD11 import unitcell
     from ImageD11.sinograms.tensor_map import TensorMap
 
     from anri.io.imaged11 import entries_from_tensormap
 
-    tmap = TensorMap.from_h5(map_file)
+    _, heights = map_layers(map_file)
+    rows = np.flatnonzero((heights >= z_range[0]) & (heights <= z_range[1])) if z_range else np.arange(len(heights))
+    k0, k1 = (int(rows[0]), int(rows[-1]) + 1) if len(rows) else (0, 0)
+    with h5py.File(map_file, "r") as h:  # only the layers wanted, as TensorMap.from_h5 reads them all
+        g = h["TensorMap"]
+        maps = {k: g[f"maps/{k}"][k0:k1] for k in g["maps"]}
+        cells = {}
+        for pid in g.get("phases", []):
+            cells[int(pid)] = unitcell.cellfromstring(g[f"phases/{pid}"][()].decode("utf-8"))
+            cells[int(pid)].name = g[f"phases/{pid}"].attrs["phase_name"]
+        steps = g["step"][()]
+    tmap = TensorMap(maps=maps, phases=cells, steps=steps)
     phases = []
     for pid, cell in sorted(tmap.phases.items()):
-        entries = entries_from_tensormap(tmap, pid)
-        if len(entries["ubi"]) == 0:
+        layers = []
+        for k in range(k1 - k0):
+            e = entries_from_tensormap(tmap, pid, k)
+            e["pos"][:, 2] = heights[k0 + k]  # the layer's height in the whole map
+            layers.append(e)
+        if not layers or sum(len(e["ubi"]) for e in layers) == 0:
             continue
+        entries = _grains_from_labels({k: np.concatenate([e[k] for e in layers]) for k in layers[0]}, float(steps[1]))
         try:
             sg = int(cell.symmetry)
         except (TypeError, ValueError):
@@ -97,7 +196,7 @@ def read_map(map_file: str) -> tuple[list[dict], float]:
             raise ValueError(msg) from None
         phases.append({"name": str(cell.name), "entries": entries,
                        "lattice": [float(v) for v in cell.lattice_parameters], "space_group": sg})  # fmt: skip
-    return phases, float(tmap.steps[1])
+    return phases, float(steps[1])
 
 
 def _cif_of(cif: str | dict | None, name: str, n_phases: int) -> str | None:
@@ -125,8 +224,8 @@ def stage_prepare(
     map_file: str, pars_file: str | None, out: str, *, dataset: str | None = None, remap: dict | None = None,
     cif: str | dict | None = None, optics: str = "al-crl", divergence: float | None = None,
     bandwidth: float = BANDWIDTH, beam: str = "pencil", beam_size: tuple | None = None,
-    beam_fwhm: float | None = None, psf: float = 0.5, psf_wing: tuple | None = None, sensor: tuple | None = None,
-    pol_factor: float = 1.0,
+    beam_fwhm: float | None = None, beam_z: float | None = None, layer: int | None = None, psf: float = 0.5,
+    psf_wing: tuple | None = None, sensor: tuple | None = None, pol_factor: float = 1.0,
     y0: float | None = None, omega_range: tuple = (0.0, 180.0), omega_step: float = 0.05,
     dty_step: float | None = None, margin: float = 3.0, density: float = 1.0, det_shape: tuple = EIGER_4M,
     tth_max: float | None = None, absorption: bool = True, mu: float | dict | None = None, mu_map: str | None = None,
@@ -170,6 +269,13 @@ def stage_prepare(
     beam_fwhm
         FWHM of the beam across dty (default: the dty step); for a box beam, of the blur of its edges (default: the
         voxel size)
+    beam_z
+        Box beam only: the sample height (z, in the map's frame: :func:`map_layers`) of the beam's centre, for a beam
+        lower than a 3D map (give beam_size): only the voxels it reaches, edges included, are kept, at heights from
+        the beam's centre. Default: the beam is centred on the map
+    layer
+        One layer of a 3D map (its index, lowest 0: :func:`map_layers`), rendered alone as a 2D map (columns at z = 0),
+        e.g. a slice of a 3D phantom in a scanning pencil beam. Default: every layer
     psf
         Standard deviation of the detector's point spread (pixels); with psf_wing, its core
     psf_wing
@@ -239,7 +345,8 @@ def stage_prepare(
         raise ValueError(msg)
     options = {"map": os.path.abspath(map_file), "pars": os.path.abspath(pars_file), "optics": optics,
                "divergence": divergence, "bandwidth": bandwidth, "beam": beam,
-               "beam_size": None if beam_size is None else list(beam_size), "beam_fwhm": beam_fwhm, "psf": psf,
+               "beam_size": None if beam_size is None else list(beam_size), "beam_fwhm": beam_fwhm,
+               "beam_z": beam_z, "layer": layer, "psf": psf,
                "psf_wing": None if psf_wing is None else list(psf_wing),
                "sensor": None if sensor is None else list(sensor),
                "pol_factor": pol_factor, "y0": y0, "omega_range": list(omega_range), "omega_step": omega_step,
@@ -255,9 +362,37 @@ def stage_prepare(
     if divergence is None and optics not in OPTICS:
         msg = f"optics must be one of {sorted(OPTICS)}, not {optics!r} (or give divergence)"
         raise ValueError(msg)
+    if beam_z is not None and (beam != "box" or beam_size is None or layer is not None):
+        msg = "beam_z is for a box beam lower than the map: give beam_size, and no layer"
+        raise ValueError(msg)
     pars = read_geometry(pars_file)
     wl = float(pars["wavelength"])
-    phases, voxel = read_map(map_file)
+    voxel, heights = map_layers(map_file)
+    z_range = None
+    if layer is not None:
+        if not 0 <= layer < len(heights):
+            msg = f"layer {layer}: the map has layers 0 to {len(heights) - 1}"
+            raise ValueError(msg)
+        z_range = (heights[layer] - voxel / 4, heights[layer] + voxel / 4)
+    elif beam_z is not None:  # the voxels the beam's flat top and its blurred edges reach
+        height = 0.0 if beam_size is None else beam_size[1]
+        reach = height / 2 + 3 * (voxel if beam_fwhm is None else beam_fwhm) + voxel / 2
+        z_range = (beam_z - reach, beam_z + reach)
+    phases, voxel = read_map(map_file, z_range)
+    if not any(_n_voxels(p["entries"]) for p in phases):
+        msg = f"no voxels of {map_file} in z {z_range}"
+        raise ValueError(msg)
+    for p in phases:  # heights from the beam's centre; a layer alone is a 2D map, at z = 0
+        e = p["entries"]
+        z = e["origin"][2:3] if "labels" in e else e["pos"][:, 2]  # a view: the volume's origin, or each voxel's
+        if layer is not None:
+            z[...] = 0.0
+        elif beam_z is not None:
+            z[...] -= beam_z
+    if z_range is not None:
+        n_lit = sum(_n_voxels(p["entries"]) for p in phases)
+        what = f"layer {layer}" if layer is not None else f"the beam at z = {beam_z:g}"
+        log(f"{what}: {n_lit} voxels with z in [{z_range[0]:.4g}, {z_range[1]:.4g}] of the map's {len(heights)} layers")
     if dty_step is not None:
         ystep = dty_step
     else:
@@ -269,8 +404,9 @@ def stage_prepare(
     div = OPTICS[optics] if divergence is None else divergence
     tth = _tth_max(pars, det_shape) if tth_max is None else tth_max
     dsmax = 2 * np.sin(np.radians(tth / 2)) / wl
-    radius = max(float(np.linalg.norm(p["entries"]["pos"][:, :2], axis=1).max()) for p in phases)
-    z = np.concatenate([p["entries"]["pos"][:, 2] for p in phases])
+    extents = [_extent(p["entries"]) for p in phases if _n_voxels(p["entries"])]
+    radius = max(r_ for r_, _ in extents)
+    z = np.concatenate([z_ for _, z_ in extents])
     voxel_3d = beam == "box" and np.unique(np.round(z / voxel)).size > 1
     size = None
     if beam == "box":
@@ -342,11 +478,16 @@ def stage_prepare(
             F2 = np.ones(len(hkls)) if path is None else structure_factors(Dans_Diffraction.Crystal(path), hkls, wl)
             g = h.create_group(f"phases/{p['name']}")
             write_attrs(g, {"lattice": p["lattice"], "space_group": p["space_group"], "cif": path})
-            for k, v in p["entries"].items():
-                g.create_dataset(k, data=v * density if k == "density" else v, compression="lzf")
+            ent = dict(p["entries"])  # the counts scale: a grain map's volume may keep its density a scalar
+            ent["density"] = density * np.asarray(ent.get("density", 1.0), float)
+            for k, v in ent.items():
+                v = np.asarray(v)
+                g.create_dataset(k, data=v, compression="lzf" if v.ndim and v.size > 1 else None)
             g["hkls"], g["F2"] = hkls, F2
-            n_grains = f" in {len(p['entries']['grain_ubi'])} grains" if "grain" in p["entries"] else ""
-            log(f"phase {p['name']}: {len(p['entries']['pos'])} entries{n_grains}, {len(hkls)} reflections, "
+            grain_map = "grain" in ent or "labels" in ent
+            n_grains = f" in {len(ent['grain_ubi'])} grains" if grain_map else ""
+            form = " (a label volume)" if "labels" in ent else ""
+            log(f"phase {p['name']}: {_n_voxels(ent)} entries{n_grains}{form}, {len(hkls)} reflections, "
                 + ("|F|^2 = 1" if path is None else f"|F|^2 from {path}"))  # fmt: skip
     log(f"-> {out}")
     write_log(out, lines)
@@ -379,9 +520,10 @@ def load_prepare(path: str) -> dict:
             phases.append((entries, g["hkls"][()], g["F2"][()]))
             cells[name] = cell_from_lattice(a["lattice"], a["space_group"])
         mu_map = h["absorption/mu_map"][()] if "absorption/mu_map" in h else None
-    if r.get("absorption"):
-        from anri.fwd.render import add_absorption
+    if r.get("absorption"):  # per voxel: a grain map's volume is listed (on the host) first
+        from anri.fwd.render import add_absorption, grain_voxels
 
+        phases = [(grain_voxels(e) if "labels" in e else e, hk, f2) for e, hk, f2 in phases]
         mus = dict(v.split("=", 1) for v in r.get("mu") or [])
         mu = np.array([float(mus[n]) for n in r["phases"]]) if mus else None
         phases = add_absorption(phases, r["voxel_size"], mu, mu_map)
@@ -653,12 +795,16 @@ def simulate_sparse(
 
 def record(
     frame: np.ndarray, pixel: np.ndarray, lam: np.ndarray, det_shape: tuple[int, int], cut: float = 1,
-    pixels_in_spot: int = PIXELS_IN_SPOT, noise: str = "poisson", seed: int | tuple = 0,
+    pixels_in_spot: int = PIXELS_IN_SPOT, noise: str = "poisson", seed: int | tuple = 0, frame0: int = 0,
 ) -> tuple[np.ndarray, np.ndarray]:  # fmt: skip
     """Record a row's expected light as the detector and ImageD11's segmentation record it.
 
-    A photon count per cell, then the cut and the group rule (:func:`anri.io.imaged11.segment`), as the theory page
-    "What the detector records" models them.
+    A photon count per cell, then the cut and the group rule (:func:`anri.io.imaged11.segment`, as ImageD11's
+    ``lima_segmenter`` does), as the theory page "What the detector records" models them. On the device, a block of
+    frames at a time (:func:`_record_block`): each count is drawn from a key of (seed, frame0 + frame, pixel) alone, so
+    the same seed gives the same counts however the frames are split between calls. The group rule for groups of up
+    to 3 pixels is decided from each pixel's kept neighbours (:func:`_record_block`); larger ones go through
+    :func:`anri.io.imaged11.segment` on the host.
 
     Parameters
     ----------
@@ -676,7 +822,9 @@ def record(
         realisation nor the expected recorded value (which is not an integer, and cannot be written as sparse
         counts): never compare a method's model with rounded data
     seed
-        Seed of the draws (numpy's default generator; anything ``np.random.default_rng`` takes, e.g. (seed, row))
+        Seed of the draws: a non-negative int, or a tuple of them (e.g. (seed, row)), folded into one JAX key
+    frame0
+        Frame number of frame 0 in the whole row (the frames' numbers in the draws' keys)
 
     Returns
     -------
@@ -685,16 +833,164 @@ def record(
     keep: np.ndarray
         [n] bool, the cells recorded
     """
-    if noise == "poisson":
-        counts = np.random.default_rng(seed).poisson(np.asarray(lam, np.float64))
-    elif noise == "round":
-        counts = np.round(np.asarray(lam, np.float64))
-    else:
+    import jax
+
+    if noise not in NOISE:
         msg = f"noise {noise!r}: one of {NOISE}"
         raise ValueError(msg)
-    from anri.io.imaged11 import segment
+    frame, pixel, lam = np.asarray(frame), np.asarray(pixel), np.asarray(lam)
+    n = frame.size
+    counts, keep = np.zeros(n, np.int64), np.zeros(n, bool)
+    if n == 0:
+        return counts, keep
+    key = jax.random.key(0)
+    for k, s in enumerate(np.atleast_1d(np.asarray(seed, np.int64))):
+        key = jax.random.key(int(s)) if k == 0 else jax.random.fold_in(key, int(s))
+    ns, nf = det_shape
+    # frames whose (frame, pixel) keys fit int32, and whose dense neighbour arrays (one byte a cell) take <= 512 MB
+    per_block = max(1, min((2**31 - 1) // (ns * nf) - 1, 2**29 // (ns * nf)))
+    group = int(pixels_in_spot) if pixels_in_spot <= 3 else 1  # larger groups: the host's segment below
+    edges = np.flatnonzero(np.diff((frame - frame[0]) // per_block)) + 1
+    for a, b in zip(np.r_[0, edges], np.r_[edges, n]):
+        size = 1 << max(10, int(b - a - 1).bit_length())  # a power of 2: few compiles
+        pad = size - (b - a)
+        f0 = int(frame[a])
+        fr = np.concatenate([frame[a:b] - f0, np.full(pad, per_block + 1)]).astype(np.int32)  # padding sorts last
+        px = np.concatenate([pixel[a:b], np.zeros(pad)]).astype(np.int32)
+        lm = np.concatenate([lam[a:b], np.zeros(pad)]).astype(np.float32)
+        nfr = 1 << int(frame[b - 1] - f0).bit_length()  # frames spanned, up to a power of 2: few compiles
+        c, kp = _record_block(fr, px, lm, b - a, key, frame0 + f0, float(cut), ns, nf, nfr, group,
+                              noise == "poisson")  # fmt: skip
+        counts[a:b], keep[a:b] = np.asarray(c)[: b - a], np.asarray(kp)[: b - a]
+    if pixels_in_spot > 3:
+        from anri.io.imaged11 import segment
 
-    return counts, segment(frame, pixel, counts, det_shape, cut, pixels_in_spot)
+        keep = segment(frame, pixel, counts, det_shape, cut, pixels_in_spot)
+    return counts, keep
+
+
+def _record_block(
+    frame: np.ndarray, pixel: np.ndarray, lam: np.ndarray, n: int, key: Any, frame0: int, cut: float, ns: int,  # noqa: ANN401
+    nf: int, nfr: int, group: int, poisson: bool,
+) -> tuple:  # fmt: skip
+    """Return the counts and the recorded mask of one block of frames, on the device (see :func:`record`).
+
+    ``frame`` is relative to the block's first frame (whose number in the row is ``frame0``), so that frame x
+    pixels-per-frame + pixel fits int32; the first n cells are real, the rest padding (sorted last). The group rule
+    for ``group`` <= 3 is local: a kept pixel's 8-connected group of kept pixels has at least 2 pixels if it has a
+    kept neighbour, and at least 3 if it has two, or one neighbour that has two (its group then reaches a third pixel
+    through that neighbour, its only way out); so ``segment`` is not needed for ImageD11's default of 3. Neighbours
+    are read from a dense array of the block's ``nfr`` frames (static: a power of 2 at least the frames spanned).
+    """
+    return _record_jit()(frame, pixel, lam, n, key, frame0, cut, ns, nf, nfr, group, poisson)
+
+
+@functools.cache
+def _record_jit() -> Callable:
+    """Build the jitted body of :func:`_record_block`, once, on first use (no JAX at import time)."""
+    import jax
+    import jax.numpy as jnp
+
+    def uniforms(keys: jax.Array, i: int | jax.Array, n: int, dtype: Any) -> jax.Array:  # noqa: ANN401
+        """[m, n] uniforms in [0, 1) from each cell's key folded with i (a draw's own stream), in lam's dtype."""
+        return jax.vmap(lambda k: jax.random.uniform(jax.random.fold_in(k, i), (n,), dtype))(keys)
+
+    def _poisson(keys: jax.Array, lam: jax.Array) -> jax.Array:
+        """One Poisson count per cell [m], each from its own key: inversion below lam = 10, else rejection.
+
+        Below 10: X = min {k : u <= F(k)} from one uniform u, the cdf summed term by term (no further random numbers;
+        jax.random.poisson's Knuth branch draws one per step, and under vmap runs both its branches on every cell).
+        Each cell stops at lam + 12 sqrt(lam) + 12 (P(X >= that) < 1e-25), so a u above the cdf's float32 rounding
+        cannot run on. From 10: the transformed rejection of jax.random.poisson (the same constants), attempt j's two
+        uniforms from the cell's key folded with j + 1, until every cell has accepted (acceptance > 0.85 an attempt).
+        """
+        small = lam < 10.0
+        lam_s = jnp.where(small, lam, 0.0)
+        k_max = jnp.ceil(lam_s + 12.0 * jnp.sqrt(lam_s) + 12.0)
+        u = uniforms(keys, 0, 1, lam.dtype)[:, 0]
+
+        def inv_cond(c: tuple) -> jax.Array:
+            return jnp.any(c[4])
+
+        def inv_body(c: tuple) -> tuple:
+            k, x, p, cdf, go = c
+            x = x + go  # u > F(k): X > k
+            k = k + 1.0
+            p = p * lam_s / k
+            cdf = cdf + p
+            return k, x, p, cdf, go & (u > cdf) & (k < k_max)
+
+        p0 = jnp.exp(-lam_s)
+        x = jax.lax.while_loop(inv_cond, inv_body, (0.0, jnp.zeros_like(lam), p0, p0, small & (u > p0)))[1]
+
+        big = ~small
+        lam_r = jnp.where(big, lam, 1e5)
+        log_lam = jnp.log(lam_r)
+        b = 0.931 + 2.53 * jnp.sqrt(lam_r)
+        a = -0.059 + 0.02483 * b
+        inv_alpha = 1.1239 + 1.1328 / (b - 3.4)
+        v_r = 0.9277 - 3.6224 / (b - 2)
+
+        def rej_cond(c: tuple) -> jax.Array:
+            return jnp.any(~c[2])
+
+        def rej_body(c: tuple) -> tuple:
+            j, k_out, done = c
+            uv = uniforms(keys, j + 1, 2, lam.dtype)
+            uu, v = uv[:, 0] - 0.5, uv[:, 1]
+            us = 0.5 - jnp.abs(uu)
+            k = jnp.floor((2 * a / us + b) * uu + lam_r + 0.43)
+            s_ = jnp.log(v * inv_alpha / (a / (us * us) + b))
+            t = -lam_r + k * log_lam - jax.scipy.special.gammaln(k + 1)
+            accept = ((us >= 0.07) & (v <= v_r)) | (~((k < 0) | ((us < 0.013) & (v > us))) & (s_ <= t))
+            take = accept & ~done
+            return j + 1, jnp.where(take, k, k_out), done | accept
+
+        k_rej = jax.lax.while_loop(rej_cond, rej_body, (0, jnp.zeros_like(lam), small))[1]
+        return jnp.where(lam > 0, jnp.where(small, x, k_rej), 0.0).astype(jnp.int32)
+
+    @functools.partial(jax.jit, static_argnames=("ns", "nf", "nfr", "group", "poisson"))
+    def body(frame: jax.Array, pixel: jax.Array, lam: jax.Array, n: jax.Array, key: jax.Array, frame0: jax.Array,
+             cut: jax.Array, ns: int, nf: int, nfr: int, group: int, poisson: bool) -> tuple:  # fmt: skip
+        real = jnp.arange(frame.shape[0]) < n
+        if poisson:  # one key per (frame number in the row, pixel): the same draw however the frames are split
+            keys = jax.vmap(lambda f, p: jax.random.fold_in(jax.random.fold_in(key, frame0 + f), p))(frame, pixel)
+            counts = _poisson(keys, jnp.where(real, lam, 0.0))
+        else:
+            counts = jnp.round(lam).astype(jnp.int32)
+        counts = jnp.where(real, counts, 0)
+        kept = real & (counts > cut)
+        if group <= 1:
+            return counts, kept
+        # neighbours looked up in a dense per-cell array of the block's frames (one read each, not a search): first
+        # whether each is kept, giving deg; then deg + 1 of the kept ones, to see a deg == 1 pixel's neighbour's deg
+        cell = frame * (ns * nf) + pixel
+        size = nfr * ns * nf
+        r, c = pixel // nf, pixel % nf
+        steps = [(dr, dc) for dr in (-1, 0, 1) for dc in (-1, 0, 1) if (dr, dc) != (0, 0)]
+
+        def look(dense: jax.Array) -> list:
+            return [jnp.where((r + dr >= 0) & (r + dr < ns) & (c + dc >= 0) & (c + dc < nf),
+                              dense.at[cell + dr * nf + dc].get(mode="fill", fill_value=0), 0)
+                    for dr, dc in steps]  # fmt: skip
+
+        # each cell written once (cells are unique and sorted; padding sent past the end, each to its own index, and
+        # dropped): a plain write, no atomics
+        at = jnp.where(real, cell, size + jnp.arange(frame.shape[0], dtype=cell.dtype))
+
+        def dense_of(x: jax.Array) -> jax.Array:
+            return jnp.zeros(size, jnp.uint8).at[at].set(x.astype(jnp.uint8), mode="drop", unique_indices=True,
+                                                         indices_are_sorted=True)  # fmt: skip
+
+        dense = dense_of(kept)
+        deg = jnp.where(kept, sum(x.astype(jnp.int32) for x in look(dense)), 0)
+        if group == 2:
+            return counts, kept & (deg >= 1)
+        dense = dense_of(jnp.where(kept, deg + 1, 0))
+        two = jnp.any(jnp.stack([x >= 3 for x in look(dense)]), 0)  # a kept neighbour with two kept neighbours
+        return counts, kept & ((deg >= 2) | ((deg == 1) & two))
+
+    return body
 
 
 def _pad_frames(
@@ -757,7 +1053,8 @@ def write_rendered_rows(
         within the scan's omega range that its window holds, and "n_outside", the peaks selected beyond the ends of
         the scan, centred outside its omega range (left out of captured_min). Rows not rendered: 0, 0, 1 and 0. With
         frames_per_call, peaks and peaks outside are counted per call, so a peak on the edge of two calls counts twice,
-        and a padded last call also counts the peaks that reach its padding
+        and a padded last call also counts the peaks that reach its padding. With splat, "n_outside" and
+        "captured_min" are per spot (:func:`anri.fwd.render.render_row`)
     """
     from anri.fwd.render import make_row, render_phases, to_device
     from anri.io.imaged11 import write_scan
@@ -783,18 +1080,18 @@ def write_rendered_rows(
             row = make_row(om, dt, tr)
             frame, pixel, value, rstats = render_phases(phases, geom, row, det_shape, **render_kwargs)
             real = frame < b - a  # padding frames are dropped (frames are sorted)
-            parts.append((frame[real] + a, pixel[real], value[real]))
+            frame, pixel, value = frame[real], pixel[real], value[real]
+            counts, keep = record(frame, pixel, value, det_shape, cut, pixels_in_spot, noise, (seed, i), a)
+            parts.append((frame[keep] + a, pixel[keep], counts[keep]))  # each call's frames recorded as they come
             stats["n_peaks"][i] += rstats["n_peaks"]
             inside = np.asarray(rstats["in_range"]) >= 0.5
             stats["n_outside"][i] += int(np.sum(~inside))
             if inside.any():
                 share = (np.asarray(rstats["captured"])[inside] / rstats["in_range"][inside]).min()
                 stats["captured_min"][i] = min(stats["captured_min"][i], share)
-        frame, pixel, value = (np.concatenate(x) for x in zip(*parts))  # frames in order: still sorted
-        counts, keep = record(frame, pixel, value, det_shape, cut, pixels_in_spot, noise, (seed, i))
+        frame, pixel, counts = (np.concatenate(x) for x in zip(*parts))  # frames in order: still sorted
         stats["n_pixels"][i] = write_scan(
-            hout, f"{i + 1}.1", frame[keep], pixel[keep], counts[keep], omega[i], dty[i], det_shape, omega_motor,
-            dty_motor,
+            hout, f"{i + 1}.1", frame, pixel, counts, omega[i], dty[i], det_shape, omega_motor, dty_motor
         )
         if log is not None:
             log(f"row {i} (dty {float(np.mean(dty[i])):.4g}): {stats['n_peaks'][i]} peaks ({stats['n_outside'][i]} "
