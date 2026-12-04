@@ -781,9 +781,9 @@ def plot_main_population(fig: Figure, completeness: np.ndarray, ipf: np.ndarray 
 def plot_phases(fig: Figure, maps: dict) -> Callable:
     """Draw each phase's volume fraction, and ``update(window)``: where that window's light is left out.
 
-    With a fit beside the phase map (:func:`anri.index.diagnostics.phase_maps` with ``fit_file``), also the main
-    phase's volume less the indexer's occupancy, each scaled to its 99th percentile: positive where the indexer holds
-    less than the phase map, e.g. grains it missed.
+    Fractions are drawn only where the voxel holds material. With a fit beside the phase map
+    (:func:`anri.index.diagnostics.phase_maps` with ``fit_file``), also the main phase's volume less the indexer's
+    occupancy on one scale: positive where the indexer holds less than the phase map, e.g. grains it missed.
 
     Parameters
     ----------
@@ -819,7 +819,7 @@ def plot_phases(fig: Figure, maps: dict) -> Callable:
         im_d = ax[1, 2].imshow(diff, origin="lower", cmap="RdBu_r", vmin=-1, vmax=1)
         ax[1, 2].sharex(first)
         ax[1, 2].sharey(first)
-        ax[1, 2].set(title=f"{maps['names'][0]} volume - indexed occupancy (scaled)", xticks=[], yticks=[])
+        ax[1, 2].set(title=f"{maps['names'][0]} volume - indexed occupancy (one scale)", xticks=[], yticks=[])
         fig.colorbar(im_d, ax=ax[1, 2], shrink=0.8)
     for a in ax[1, 2 + cmp :]:
         a.set_axis_off()
