@@ -37,7 +37,7 @@ def dty_scale(dtymotor: str, dty_unit: str | None = None) -> float:
     ----------
     dtymotor
         The motor's name (a DataSet's ``dtymotor``): its unit is that of the dty stage of its instrument
-        (:func:`anri.geom.instrument.dty_unit`: ``dty`` in µm on NSCOPE, ``diffty`` in mm on TDXRD and ID03)
+        (:func:`anri.geom.instrument.motor_unit`: ``dty`` in µm on NSCOPE, ``diffty`` in mm on TDXRD and ID03)
     dty_unit
         The readings' unit (``"um"``, ``"mm"``, ...), for a motor no instrument names; overrides the instrument's
 
@@ -48,7 +48,7 @@ def dty_scale(dtymotor: str, dty_unit: str | None = None) -> float:
     """
     unit = dty_unit
     if unit is None:
-        unit = anri.geom.instrument.dty_unit(dtymotor)
+        unit = anri.geom.instrument.motor_unit(dtymotor)
     return anri.geom.instrument.to_internal(1.0, unit, False)
 
 

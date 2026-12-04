@@ -33,12 +33,12 @@ class TestBliss(unittest.TestCase):
 
     def test_positions(self):
         _master(self.path, self.motors)
-        p = bliss.positions(self.path, "1.1", self.inst)
+        p = bliss.positions(self.path, "1.1", self.inst, skip=("diffrz", "diffty"))
         self.assertNotIn("diffrz", p)  # scanned
         self.assertNotIn("diffty", p)
         self.assertEqual(p["difftz"], -33.1)
         self.assertEqual(p["samtz"], 0.0)  # an array: its first value
-        frame = instrument.frame(self.inst, p)
+        frame = instrument.frame(self.inst, "diffrz", "diffty", p)
         self.assertEqual(set(frame), {"R_L", "t_L", "d", "R_A", "t_A"})
 
     def test_units_disagree(self):
@@ -57,7 +57,7 @@ class TestBliss(unittest.TestCase):
         nscope = instrument.load("NSCOPE")
         _master(self.path, {"dty": (1.0, "um"), "rot": (0.0, "deg"), "ntx": (1.0, "mm"), "nty": (2.0, None),
                             "ntz": (3.0, None), "px": (50.0, "um")})  # fmt: skip
-        p = bliss.positions(self.path, "1.1", nscope)
+        p = bliss.positions(self.path, "1.1", nscope, skip=("rot", "dty"))
         self.assertEqual(p, {"px": 50.0, "ntx": 1.0, "nty": 2.0, "ntz": 3.0})
 
 

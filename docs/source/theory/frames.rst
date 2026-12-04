@@ -307,9 +307,9 @@ with the four stages of ``anri.geom.gonio.DEFAULT_STACK``).
 **Instruments.** An instrument is a stack with its motors: for each stage, from the floor up, its kind, axis, pivot
 and motor (its name and unit in the data files), or no motor. Stages have no names: a stage is its place in the stack.
 A reading is converted to degrees or micrometres when it is read, and a stage with no motor reads zero. Its coordinate
-is the reading plus a calibration offset (the :math:`-m_0` of :eq:`frm-stage`), one per stage. An instrument also names
-two motors, ω (turned by a scan) and dty (stepped between rows, below ω; its offset is :math:`-y_0`). The ID11
-stations, from the floor up (all motors right-handed; translations along :math:`\hat{x}_l`, :math:`\hat{y}_l`,
+is the reading plus a calibration offset (the :math:`-m_0` of :eq:`frm-stage`), one per stage. An instrument does not
+say which motors a scan moves: the scan does. A scanning 3DXRD scan turns one rotation (ω) and steps one translation
+below it between rows (dty; its offset is :math:`-y_0`); a box-beam or DCT scan has no dty. The ID11 stations, from the floor up (all motors right-handed; translations along :math:`\hat{x}_l`, :math:`\hat{y}_l`,
 :math:`\hat{z}_l` as named; pivots at the origin):
 
 - **NSCOPE:** dty (y, µm), a tilt about y and one about x (no motors), rot (ω, about z), px, py, pz (µm, not always
@@ -321,7 +321,8 @@ stations, from the floor up (all motors right-handed; translations along :math:`
   translations move along the axes of the turntable's top whatever its tilts, so they sit below the tilts in the
   stack, and the tilts turn about the point the translations carry (pivots at the origin).
 
-With every motor but ω and dty at zero, each is :eq:`frm-stack`: the stages that read zero are the identity, and those
+For a scanning 3DXRD scan (ω and dty: rot and dty on NSCOPE, diffrz and diffty on TDXRD, omega and diffty on ID03),
+with every other motor at zero, each is :eq:`frm-stack`: the stages that read zero are the identity, and those
 left are the default stack's, with :math:`-y_0` on dty and the offsets of the tilts below ω about :math:`\pm\hat{y}_l`
 and :math:`\pm\hat{x}_l` at wedge and chi, each signed by its axis, as :math:`\matr{R}(-\hat{a}, q) = \matr{R}(\hat{a},
 -q)` (ID03's mu holds minus wedge). Old files name their ω and dty motors (ImageD11's ``omegamotor`` and

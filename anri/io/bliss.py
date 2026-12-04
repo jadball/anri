@@ -21,8 +21,8 @@ def _unit_size(unit: str, rotation: bool) -> float | None:
         return None
 
 
-def positions(masterfile: str, scan: str, inst: dict) -> dict:
-    """Read the positions, at a scan's start, of every motor of an instrument but the scanned ones (omega and dty).
+def positions(masterfile: str, scan: str, inst: dict, skip: tuple = ()) -> dict:
+    """Read the positions, at a scan's start, of every motor of an instrument but those the scan moves.
 
     Parameters
     ----------
@@ -32,6 +32,8 @@ def positions(masterfile: str, scan: str, inst: dict) -> dict:
         The scan's group, e.g. ``"1.1"``
     inst
         The instrument, from :func:`anri.geom.instrument.load`
+    skip
+        The motors the scan moves (e.g. its omega and dty), not read
 
     Returns
     -------
@@ -44,7 +46,7 @@ def positions(masterfile: str, scan: str, inst: dict) -> dict:
         group = h[scan]["instrument/positioners_start"]
         for s in inst["stages"]:
             m = s["motor"]
-            if m is None or m in (inst["omega"], inst["dty"]):
+            if m is None or m in skip:
                 continue
             if m not in group:
                 if s["optional"]:

@@ -6,13 +6,11 @@
 # unit is the motor's (default deg or um); readings are converted to degrees and micrometres. optional = true: a data
 # file may lack the motor (it then reads zero).
 #
-# omega and dty are the motors a scan turns, and steps between rows. A stage without a motor holds a calibration
-# offset (e.g. a tilt of the rotation axis).
+# A stage without a motor holds a calibration offset (e.g. a tilt of the rotation axis). Which motors a scan moves
+# (omega, dty) is the scan's to say, not the instrument's.
 
 name = "ID11 TDXRD"
 description = "ESRF ID11, 3DXRD station. All motors right-handed; the pivots of samry and samrx are nominal."
-omega = "diffrz"
-dty = "diffty"
 
 [[stage]]
 motor = "difftz"

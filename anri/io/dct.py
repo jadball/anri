@@ -33,8 +33,8 @@ def instrument(path: str, beamline: str, endstation: str | None = None) -> dict:
     -------
     instrument: dict
         As :func:`anri.geom.instrument.load`: the rotations of ``rotation_sequence`` (degrees), then ``samtx``,
-        ``samty``, ``samtz`` (mm), each with its motor in ``motor_aliases`` (no motor where it has none). omega is
-        DCT's ``rotation``; there is no dty.
+        ``samty``, ``samtz`` (mm), each with its motor in ``motor_aliases`` (no motor where it has none). A scan
+        turns DCT's ``rotation`` (``motor_aliases["rotation"]``); DCT has no dty.
     """
     with open(path) as f:
         d = json.load(f)[beamline]
@@ -50,7 +50,4 @@ def instrument(path: str, beamline: str, endstation: str | None = None) -> dict:
               for s in d["rotation_sequence"]]  # fmt: skip
     for s, axis in (("samtx", [1, 0, 0]), ("samty", [0, 1, 0]), ("samtz", [0, 0, 1])):
         stages.append({"motor": aliases.get(s), "kind": "translation", "axis": axis, "unit": "mm"})
-    if "rotation" not in aliases:
-        msg = f"{beamline}: DCT names no motor for its rotation"
-        raise ValueError(msg)
-    return _instrument.check({"name": f"DCT {name}", "stages": stages, "omega": aliases["rotation"], "dty": None})
+    return _instrument.check({"name": f"DCT {name}", "stages": stages})

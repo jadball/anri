@@ -338,7 +338,7 @@ class TestDtyUnits(unittest.TestCase):
             self.assertEqual(ds["dty_scale"], 1000.0)
             self._dataset(path, "dty")  # NSCOPE: micrometres already
             self.assertEqual(read_dataset(path)["y0"], 0.5)
-            self._dataset(path, "samty")  # no instrument names it: the unit must be given
+            self._dataset(path, "foo")  # no instrument has it: the unit must be given
             with self.assertRaises(ValueError):
                 read_dataset(path)
             self.assertEqual(read_dataset(path, dty_unit="mm")["y0"], 500.0)

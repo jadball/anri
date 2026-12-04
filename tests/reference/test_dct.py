@@ -32,8 +32,9 @@ class TestDCT(unittest.TestCase):
             ours, theirs = instrument.load(station), dct.instrument(DEFINITIONS, "esrf_id11", endstation)
             pos = {s["motor"]: 0.0 for s in ours["stages"] if s["motor"]}
             pos.update(readings)
-            f_ours = instrument.frame(ours, pos)
-            f_theirs = instrument.frame(theirs, {k: v for k, v in pos.items() if k in readings})
+            omega = "diffrz" if station == "TDXRD" else "rot"
+            f_ours = instrument.frame(ours, omega, None, pos)
+            f_theirs = instrument.frame(theirs, omega, None, {k: v for k, v in pos.items() if k in readings})
             for _ in range(3):
                 v, om = r.normal(size=3) * 100, r.uniform(-180, 180)
                 a = gonio.scan_to_lab(v, f_ours, om, 0.0)

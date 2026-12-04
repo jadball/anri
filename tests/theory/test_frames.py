@@ -435,12 +435,16 @@ def _instrument_motion(inst: dict, coords: list) -> tuple:
     return compose(*stages)
 
 
-def _stack_coords(inst: dict, om, w, ch, y) -> list:
-    """Each stage's coordinate for frm-stack's omega, wedge, chi and dty - y0: omega on the omega motor, y on the dty
-    motor, w and ch on the one rotation about +-y and the one about +-x below omega, each signed by its axis
+# the motors an S3DXRD scan turns and steps on each instrument
+SCANS = {"NSCOPE": ("rot", "dty"), "TDXRD": ("diffrz", "diffty"), "ID03": ("omega", "diffty")}
+
+
+def _stack_coords(inst: dict, scan: tuple, om, w, ch, y) -> list:
+    """Each stage's coordinate for frm-stack's omega, wedge, chi and dty - y0: omega on the scan's omega motor, y on
+    its dty motor, w and ch on the one rotation about +-y and the one about +-x below omega, each signed by its axis
     (R(-a, q) = R(a, -q)); every other stage at zero."""
     motors = [s["motor"] for s in inst["stages"]]
-    k_om, k_y = motors.index(inst["omega"]), motors.index(inst["dty"])
+    k_om, k_y = (motors.index(m) for m in scan)
     coords: list = [0] * len(motors)
     coords[k_om] = om
     coords[k_y] = sp.nsimplify(inst["stages"][k_y]["axis"][1]) * y
@@ -459,7 +463,7 @@ def test_instruments():
     om, w, ch, dty, y0 = sp.symbols("omega w chi dty y0", real=True)
     for name in instrument.INSTRUMENTS:
         inst = instrument.load(name)
-        R, t = _instrument_motion(inst, _stack_coords(inst, om, w, ch, dty - y0))
+        R, t = _instrument_motion(inst, _stack_coords(inst, SCANS[name], om, w, ch, dty - y0))
         assert is_zero(R * v + t - stack(v, om, w, ch, dty, y0)), name
 
 
@@ -479,9 +483,9 @@ def test_instruments_code():
                          y0: r.normal() * 10})  # fmt: skip
             vs = np.array([vals[s] for s in v])
             lv = ev(lab, vals)
-            offs = [float(c) for c in _stack_coords(inst, 0, vals[w], vals[ch], -vals[y0])]
+            offs = [float(c) for c in _stack_coords(inst, SCANS[name], 0, vals[w], vals[ch], -vals[y0])]
             with float64():
-                frame = instrument.frame(inst, positions, offs)
+                frame = instrument.frame(inst, *SCANS[name], positions, offs)
             # a stage at zero is exact (Rodrigues at 0 is I; a translation by 0 adds 0), so as test_reduce_code with
             # the four stages of frm-stack: 16 ulps a stage, and scan_to_lab's three products
             t_ = tol(np.abs(lv).max() + np.abs(vs).max(), 16 * (4 + 2))

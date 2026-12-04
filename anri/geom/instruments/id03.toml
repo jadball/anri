@@ -6,8 +6,8 @@
 # unit is the motor's (default deg or um); readings are converted to degrees and micrometres. optional = true: a data
 # file may lack the motor (it then reads zero).
 #
-# omega and dty are the motors a scan turns, and steps between rows. A stage without a motor holds a calibration
-# offset (e.g. a tilt of the rotation axis).
+# A stage without a motor holds a calibration offset (e.g. a tilt of the rotation axis). Which motors a scan moves
+# (omega, dty) is the scan's to say, not the instrument's.
 #
 # ux, uy, uz, chi and phi are pseudomotors of a Symetrie hexapod on the turntable. Its translations move along the
 # turntable's axes whatever its tilts, so they sit below the tilts here, and the tilts turn about the point the
@@ -15,8 +15,6 @@
 
 name = "ID03"
 description = "ESRF ID03. Axes from DCT's esrf_id03 definition, with difftz and diffty below mu and the hexapod's translations below its tilts."
-omega = "omega"
-dty = "diffty"
 
 [[stage]]
 motor = "difftz"
