@@ -192,6 +192,14 @@ class TestRawStage(unittest.TestCase):
             msgs = []
             ix.stages.stage_filter(search, os.path.join(tmp, "f.h5"), min_comp=0.4, max_iter=5, log=msgs.append)
             self.assertTrue(any("no censoring" in m for m in msgs))
+            # light everywhere (many small grains): no orientation above chance; the default fits them all
+            with h5py.File(search, "r+") as h:
+                h["completeness"][...] = 1.0
+                h["provenance/results"].attrs["chance_completeness"] = 1.0
+                n_grid = len(h["completeness"])
+            msgs = []
+            ix.stages.stage_filter(search, os.path.join(tmp, "f2.h5"), max_iter=2, log=msgs.append)
+            self.assertTrue(any(f"all {n_grid} are fitted" in m for m in msgs))
 
 
 if __name__ == "__main__":

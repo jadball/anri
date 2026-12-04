@@ -1153,7 +1153,8 @@ def stage_filter(
         Output file (default: the input's name with ``_filter``)
     min_comp
         Completeness needed to be fitted. Default: the chance level (the grid's median completeness; raising it drops
-        decoys, and small grains, whose completeness is lower)
+        decoys, and small grains, whose completeness is lower). When no orientation is above chance (light nearly
+        everywhere), every orientation is fitted
     min_lr
         Likelihood ratio needed to keep an orientation (about 5 sigma at 25)
     keep
@@ -1196,6 +1197,11 @@ def stage_filter(
     t1 = time.perf_counter()
     min_comp_used = sr["chance_completeness"] if min_comp is None else min_comp
     fitted = np.flatnonzero(comp > min_comp_used)
+    if min_comp is None and len(fitted) == 0:  # nothing above chance: the lit map cannot rank (many small grains)
+        fitted = np.arange(len(comp))
+        log(f"no orientation's completeness is above chance ({min_comp_used:.2f}): the lit map cannot tell "
+            f"orientations apart (light nearly everywhere: many small grains); all {len(comp)} are fitted and the "
+            "likelihood ratio chooses")  # fmt: skip
     sc = d["scan"]
     data = d["H"].reshape(-1, sc["n_rows"]).sum(1)
     bg = None if d["bg"] is None else d["bg"].reshape(-1, sc["n_rows"]).sum(1)  # raw frames: as the data
