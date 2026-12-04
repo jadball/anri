@@ -434,3 +434,53 @@ def back_projection(d: dict, y0: float, nr: int | None = None, ddty: ArrayLike |
         log_sino = shift_rows(np.log1p(sino), dd[:, o], sc["ystep"])  # reconstruct takes log1p
         sino = np.expm1(np.maximum(log_sino, 0.0))
     return reconstruct(sino.ravel(), 1, 1, sino.shape[0], plain, b_s, nr)
+
+
+def phase_maps(phases_file: str, fit_file: str | None = None) -> dict:
+    """Read a phase map (:func:`anri.index.stages.stage_phases`), and set the indexer's map beside it.
+
+    Parameters
+    ----------
+    phases_file
+        A phases stage file
+    fit_file
+        Optional: a fit stage file on the same voxel grid; its total occupancy per voxel is compared with the main
+        (first) phase's volume, each scaled to its 99th percentile over the voxels the fit holds
+
+    Returns
+    -------
+    dict
+        "names" [n_p], "rho" and "fraction" [n_p, n, n], "unexplained" [n_w, n, n] (the share of the light through each
+        voxel the model leaves out), "windows" [n_w] labels, "left_out" [n_w] (each window's light the model leaves
+        out, a share of its data); with a fit, "indexed" [n, n] (its occupancy, scaled) and "main" [n, n] (the main
+        phase's volume, scaled the same way), "indexed_mask" [n, n] (the voxels the fit holds)
+    """
+    import h5py
+
+    from anri.io.provenance import read_provenance
+
+    prov_names = list(read_provenance(phases_file)["resolved"]["phases"])
+    with h5py.File(phases_file, "r") as h:
+        names = list(h["phase"].keys())
+        rho, frac, unexp = h["rho"][()], h["fraction"][()], h["unexplained"][()]
+        lo, hi = h["window_lo"][()], h["window_hi"][()]
+        S, mu = h["S"][()], h["model"][()]
+        held = {n: (h[f"phase/{n}/window"][()], h[f"phase/{n}/tth"][()]) for n in names}
+    labels = []
+    for i in range(len(lo)):
+        parts = [f"{n} {t:.2f}" for n in prov_names for w, t in zip(*held[n]) if w == i]
+        labels.append(f"{lo[i]:.2f}-{hi[i]:.2f}: " + ", ".join(parts))
+    out = {"names": prov_names, "rho": rho, "fraction": frac, "unexplained": unexp, "windows": labels,
+           "left_out": 1.0 - mu.sum((1, 2)) / np.maximum(S.sum((1, 2)), 1e-30)}  # fmt: skip
+    if fit_file is not None:
+        with h5py.File(fit_file, "r") as h:
+            tot, sel = h["f"][()].sum(1), h["mask"][()]
+        nr = rho.shape[1]
+        if tot.size != nr * nr:
+            msg = f"{fit_file}: {int(np.sqrt(tot.size))} voxels per side, the phase map {nr}: not the same grid"
+            raise ValueError(msg)
+        main = rho[0].ravel()
+        out["indexed"] = (tot / max(np.percentile(tot[sel], 99), 1e-30)).reshape(nr, nr)
+        out["main"] = (main / max(np.percentile(main[sel], 99), 1e-30)).reshape(nr, nr)
+        out["indexed_mask"] = sel.reshape(nr, nr)
+    return out

@@ -1364,3 +1364,84 @@ class TestPowder(unittest.TestCase):
             np.testing.assert_allclose(np.loadtxt(xye), [[1.0, 10.0, 1.0], [2.0, 20.0, 1.0]])
             with open(xye) as fh:
                 self.assertIn("wavelength 0.200000", fh.readline())
+
+
+class TestPhases(unittest.TestCase):
+    def test_sinogram_chunks(self):
+        """The phase sinogram does not depend on how the pixels are chunked."""
+        g = np.random.default_rng(81)
+        n = 3000
+        px = (g.uniform(0, 2000, n), g.uniform(0, 2000, n), g.uniform(0, 360, n), g.integers(0, 5, n),
+              g.uniform(1, 9, n))  # fmt: skip
+        lo, hi = np.array([3.0, 8.0]), np.array([7.0, 12.0])
+        geom = geometry()
+        one = ix.phases.sinogram([px], geom, lo, hi, 0.0, 30.0, 12, 5, 4096)
+        parts = [tuple(a[i : i + 700] for a in px) for i in range(0, n, 700)]
+        many = ix.phases.sinogram(parts, geom, lo, hi, 0.0, 30.0, 12, 5, 1024)
+        np.testing.assert_allclose(many, one, rtol=1e-5, atol=1e-5 * float(np.abs(one).max()))
+        self.assertGreater(float(one.sum()), 0.0)
+
+    def test_fit_recovers_its_own_model(self):
+        """MLEM on noise-free data made by the phase model returns the volumes that made them (two phases sharing a
+        window): the fit and its adjoint work, not a validation of the model."""
+        nr, n_o, n_k = 9, 60, 11
+        pos = np.asarray(anri.geom.scan.recon_positions(nr, 1.0), np.float32)
+        inside = np.hypot(pos[:, 0], pos[:, 1]) < 4.0
+        rho = np.zeros((2, nr * nr), np.float32)
+        rho[0, inside & (pos[:, 0] < 0.5)] = 2.0
+        rho[1, inside & (pos[:, 0] >= 0.5)] = 1.0
+        rho[0, inside & (pos[:, 0] >= 0.5) & (pos[:, 1] > 1)] = 0.5  # a mixed region
+        M = np.array([[3.0, 1.0, 0.0], [1.0, 0.0, 2.0]], np.float32)
+        om = (np.arange(n_o) + 0.5) * 6.0
+        dd = np.zeros((n_o, n_k), np.float32)
+        geo = (np.array([1.0, 0.0, 0.0]), 0.0, 0.0, 0.0, -5.0, 1.0)
+        scale = np.full((n_o, n_k), 6.0 / 360.0, np.float32)
+        geo_j = tuple(jnp.asarray(a, jnp.float32) for a in geo)
+        S = np.asarray(ix.phases.model(jnp.asarray(rho), jnp.asarray(M), jnp.asarray(scale), jnp.asarray(pos),
+                                       jnp.asarray(om, jnp.float32), jnp.asarray(dd), geo_j, n_k))  # fmt: skip
+        got, mu, _ = ix.phases.fit(S, M, scale, pos, om, dd, geo, n_iter=400, rtol=1e-9, log=lambda m: None)
+        np.testing.assert_allclose(mu.sum(), S.sum(), rtol=1e-3)
+        np.testing.assert_allclose(got[:, inside], rho[:, inside], atol=0.05 * rho.max())
+
+    def test_stage(self):
+        """The stage on a simulated one-phase (iron) scan, with a second phase (copper) that is not there: almost all
+        the volume is iron, inside the sample; the diagnostic and the plot read the file."""
+        import matplotlib
+
+        matplotlib.use("Agg")
+        import matplotlib.pyplot as plt
+
+        c, B, _ = iron()
+        rings = ix.data.ring_table(*c, PARS["wavelength"], 3)
+        U_true = rotations(2, 9)
+        i, j = np.mgrid[0:7, 0:7]
+        pos = np.stack([i.ravel() - 3.0, j.ravel() - 3.0, np.zeros(49)], 1)
+        grain = (pos[:, 0] > 0.5).astype(int)
+        entries = {"ubi": np.linalg.inv(U_true[grain] @ B), "pos": pos, "density": np.full(49, 30.0)}
+        omega, dty = anri.io.imaged11.motor_grid((0.0, 360.0), 1.0, (-5.0, 5.0), 1.0)
+        cells = {}
+        for name, a, sg in (("Fe", A_FE, 229), ("Cu", 3.615, 225)):
+            cells[name] = {"cell__a": a, "cell__b": a, "cell__c": a, "cell_alpha": 90.0, "cell_beta": 90.0,
+                           "cell_gamma": 90.0, "cell_lattice_[P,A,B,C,I,F,R]": sg}  # fmt: skip
+        with tempfile.TemporaryDirectory() as tmp:
+            sparse = os.path.join(tmp, "sparse.h5")
+            anri.simulate.stages.simulate_sparse(sparse, entries, rings["hkls"], np.ones(len(rings["hkls"])), geometry(),
+                                                 omega, dty, (2162, 2068), window=(5, 9, 9), pixels_in_spot=1)  # fmt: skip
+            parfile = anri.io.imaged11.write_pars(os.path.join(tmp, "pars"), PARS, cells)
+            anri.io.imaged11.write_dataset(sparse, tmp, "fe", "full", y0=0.0, parfile=parfile)
+            out = ix.stages.stage_phases(tmp, "fe", "full", os.path.join(tmp, "p.h5"), phases=["Fe", "Cu"],
+                                         tth_max=12.0, log=lambda m: None)  # fmt: skip
+            # the powder stage reads the detector the same way (the shared helper), check only
+            self.assertEqual(ix.stages.stage_powder(tmp, "fe", "full", phase="Fe", check=True, log=lambda m: None), "")
+            res = anri.io.provenance.read_provenance(out)["results"]
+            self.assertGreater(res["share_Fe"], 0.95)
+            maps = ix.diagnostics.phase_maps(out)
+            self.assertEqual(maps["names"], ["Fe", "Cu"])
+            nr = maps["rho"].shape[1]
+            p = np.asarray(anri.geom.scan.recon_positions(nr, 1.0))
+            inside = (np.abs(p[:, 0]) < 2.5) & (np.abs(p[:, 1]) < 2.5)
+            self.assertGreater(float(np.median(maps["fraction"][0].ravel()[inside])), 0.9)
+            fig = plt.figure()
+            update = ix.plots.plot_phases(fig, maps)
+            self.assertIn("window", update(0))
+            plt.close(fig)

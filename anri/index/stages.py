@@ -617,6 +617,32 @@ def stage_histogram(
 
 
 # --------------------------------------------------------------------------------------------- powder pattern (export)
+def _detector(d: dict, detector_mask: str | None) -> tuple[np.ndarray, str | None, float]:
+    """Return the measured pixels (True: measured), the mask file read, and the largest 2theta on the detector (deg)."""
+    import jax.numpy as jnp
+
+    import anri.io
+
+    from .data import pixel_angles
+
+    mask_file = detector_mask or d["ds"]["maskfile"]
+    if mask_file and not os.path.exists(mask_file):
+        msg = f"detector mask {mask_file} not found" + ("" if detector_mask else " (the DataSet's): give detector_mask")
+        raise FileNotFoundError(msg)
+    good = anri.io.imaged11.read_mask(mask_file) if mask_file else None
+    shape = good.shape if good is not None else d["detector_shape"]
+    if shape is None:
+        msg = "the detector's shape is unknown (no mask, and none in the sparse file): give detector_mask"
+        raise ValueError(msg)
+    if good is not None and d["detector_shape"] is not None and good.shape != d["detector_shape"]:
+        msg = f"detector mask {mask_file}: shape {good.shape}, frames {d['detector_shape']}"
+        raise ValueError(msg)
+    good = np.ones(shape, bool) if good is None else good
+    corners = np.array([[0, 0], [0, shape[1] - 1], [shape[0] - 1, 0], [shape[0] - 1, shape[1] - 1]], np.float32)
+    tth = pixel_angles(jnp.asarray(corners[:, 0]), jnp.asarray(corners[:, 1]), jnp.zeros(4), d["geom"])
+    return good, mask_file, float(np.max(tth[:, 0]))
+
+
 def stage_powder(
     analysisroot: str, sample: str, dataset: str, out: str | None = None, *, phase: str | None = None,
     parfile: str | None = None, monitor: str | None = None, detector_mask: str | None = None,
@@ -666,33 +692,13 @@ def stage_powder(
     str
         The file written
     """
-    import jax.numpy as jnp
-
-    import anri.io
-
-    from .data import detector_cake, pixel_angles, pixel_cake, powder_pattern
+    from .data import detector_cake, pixel_cake, powder_pattern
 
     log, lines = recorder(log)
     options, sources, parameter_file = record(stage_powder, locals(), origin, skip=())
     d = open_dataset(analysisroot, sample, dataset, phase=phase, parfile=parfile, monitor=monitor, log=log)
-    geom, ds = d["geom"], d["ds"]
-    mask_file = detector_mask or ds["maskfile"]
-    if mask_file and not os.path.exists(mask_file):
-        msg = f"detector mask {mask_file} not found" + ("" if detector_mask else " (the DataSet's): give detector_mask")
-        raise FileNotFoundError(msg)
-    good = anri.io.imaged11.read_mask(mask_file) if mask_file else None
-    shape = good.shape if good is not None else d["detector_shape"]
-    if shape is None:
-        msg = "the detector's shape is unknown (no mask, and none in the sparse file): give detector_mask"
-        raise ValueError(msg)
-    if good is not None and d["detector_shape"] is not None and good.shape != d["detector_shape"]:
-        msg = f"detector mask {mask_file}: shape {good.shape}, frames {d['detector_shape']}"
-        raise ValueError(msg)
-    good = np.ones(shape, bool) if good is None else good
-    corners = np.array([[0, 0], [0, shape[1] - 1], [shape[0] - 1, 0], [shape[0] - 1, shape[1] - 1]], np.float32)
-    tth_max = float(
-        np.max(pixel_angles(jnp.asarray(corners[:, 0]), jnp.asarray(corners[:, 1]), jnp.zeros(4), geom)[:, 0])
-    )
+    geom = d["geom"]
+    good, mask_file, tth_max = _detector(d, detector_mask)
     n_t = int(np.ceil((tth_max + 0.1) / tth_step))
     with h5py.File(d["sparsefile"], "r") as h:
         n_frames = sum(len(h[g]["nnz"]) for g in d["groups"])
@@ -761,6 +767,215 @@ def write_xye(powder_file: str, path: str | None = None, min_coverage: float = 0
               f"intensity {units}, esd from the spread over eta; bins with ring coverage >= {min_coverage:g}")  # fmt: skip
     np.savetxt(path, np.column_stack([tth[keep], y[keep], s[keep]]), fmt=["%.5f", "%.6g", "%.4g"], header=header)
     return path
+
+
+# ------------------------------------------------------------------------------------------ phase map (no orientations)
+PHASE_MIN_COVERAGE = 0.05  # rings recorded over less than this share (mean_coverage) are left out of the phase map
+
+
+def stage_phases(
+    analysisroot: str, sample: str, dataset: str, out: str | None = None, *, phases: list[str],
+    cifs: dict | None = None, parfile: str | None = None, monitor: str | None = None, dty_source: str = "dataset",
+    detector_mask: str | None = None, tth_tol: float | None = None, tth_max: float | None = None,
+    ring_merge: float = 1e-4, pol_factor: float = 1.0, intensity: str = INTENSITY[0], omega_bin: float | None = None,
+    y0: float | None = None, grid_pad: float = 0.0, max_iter: int | None = MAX_ITER, rtol: float = RTOL,
+    check: bool = False, command: str | None = None, log: Callable = print,
+) -> str:  # fmt: skip
+    """Map each phase's volume in every voxel without orientations, from its rings (theory page, phases).
+
+    Not a stage of the indexer's chain: it reads the dataset, as :func:`stage_histogram` does, a scan over 180 or 360
+    deg of omega (each Friedel pair crosses once per half turn). The pixels are binned
+    into windows around every phase's rings, by omega bin and dty row, summed over eta and divided by their Lorentz x
+    polarisation factor (:func:`anri.index.phases.sinogram`); over a turn a voxel then puts the same light into each
+    window whatever its orientation (ph-turn). The volumes are fitted by MLEM (:func:`anri.index.phases.fit`), each
+    phase's light per unit volume from its structure (:func:`anri.index.phases.templates`). Compare its maps with the
+    indexer's (:func:`anri.index.diagnostics.phase_maps`) to find grains, or phases, the indexer missed.
+
+    Parameters
+    ----------
+    analysisroot, sample, dataset
+        The dataset
+    out
+        Output file (default ``<sample>_<dataset>_phases.h5`` in the working directory)
+    phases
+        Phase names in pars.json, the main phase first (its rings set the windows' widths)
+    cifs
+        ``{phase: CIF}`` for each phase's ``|F|^2``; a phase without one takes ``|F|^2 = 1`` per reflection, which
+        makes its volume meaningless beside the others' (logged)
+    parfile, monitor, dty_source, detector_mask, ring_merge, pol_factor, intensity
+        As :func:`stage_histogram`
+    tth_tol
+        Half-width of each ring's window (deg). Default: measured on the first phase's rings (as the histogram
+        stage), and their median for the other phases' rings
+    tth_max
+        Rings up to this 2theta (deg; default: the detector's largest). Rings recorded over less than
+        ``PHASE_MIN_COVERAGE`` of their expected share are left out
+    omega_bin
+        Omega bin width (deg; default: the frames' step)
+    y0
+        dty where the rotation axis is in the beam (default: the DataSet's)
+    grid_pad
+        Widen the voxel grid by this on every side (sample units, :func:`anri.index.mask.voxel_grid`): the histogram
+        stage's grid for the same value, so that the indexer's maps compare voxel by voxel (rows are not summed: a
+        histogram of ``gridstep`` > 1 is on another grid)
+    max_iter, rtol
+        The MLEM's cap and stopping rule (:func:`anri.index.occupancy.squarem`)
+    check
+        Only resolve and log the setup (phases, rings, windows), write nothing, return ""
+    command, log
+        As :func:`stage_histogram`
+
+    Returns
+    -------
+    str
+        The file written: each phase's volume ("rho" [n_p, n, n], reconstruction order) and volume fraction
+        ("fraction"), the windows and templates, the sinogram ("S") and the model ("model") [n_w, n_o, n_k], and per
+        window the share of the light through each voxel the model leaves out ("unexplained" [n_w, n, n])
+    """
+    import Dans_Diffraction
+
+    import anri.io
+    from anri.crystal.structure import reflections, rings, structure_factors
+    from anri.diffract.scatter import ds_to_tth
+    from anri.geom.scan import recon_positions
+    from anri.maths.utils import float64
+
+    from . import phases as ph
+    from .data import detector_coverage, dty_offsets, ring_profile
+    from .occupancy import convergence_message
+
+    log, lines = recorder(log)
+    options = {"analysisroot": analysisroot, "sample": sample, "dataset": dataset, "phases": phases, "cifs": cifs,
+               "parfile": parfile, "monitor": monitor, "dty_source": dty_source, "detector_mask": detector_mask,
+               "tth_tol": tth_tol, "tth_max": tth_max, "ring_merge": ring_merge, "pol_factor": pol_factor,
+               "intensity": intensity, "omega_bin": omega_bin, "y0": y0, "grid_pad": grid_pad, "max_iter": max_iter,
+               "rtol": rtol}  # fmt: skip
+    if not phases:
+        msg = "phases: give the phase names in pars.json, the main phase first"
+        raise ValueError(msg)
+    d = open_dataset(analysisroot, sample, dataset, phase=phases[0], parfile=parfile, monitor=monitor,
+                     dty_source=dty_source, pol_factor=pol_factor, intensity=intensity, log=log)  # fmt: skip
+    cifs = cifs or {}
+    sc, geom, stream, ds = d["scan"], d["geom"], d["stream"], d["ds"]
+    wl = float(d["geo"]["wavelength"])
+    good, mask_file, tth_det = _detector(d, detector_mask)
+    tth_top = min(tth_det, tth_max) if tth_max is not None else tth_det
+
+    # each phase's rings up to tth_top: reflections, |F|^2 (electrons^2 per cell), cell volume
+    table: list[dict] = []  # per phase: name, rings (tth, n, F2), cell volume, CIF; later tol, cbar, window
+    for name in phases:
+        _, _, cell = anri.io.imaged11.read_pars_json(d["parfile"], name)
+        lp, sg = anri.io.imaged11.lattice_from_cell(cell)
+        with float64():
+            ds_top = 2.0 * np.sin(np.radians(tth_top / 2.0)) / wl
+        refl = reflections(lp, sg, wl, ds_top)
+        ring, ring_ds = rings(refl["ds"], ring_merge)
+        structure = Dans_Diffraction.Crystal(cifs[name]) if name in cifs else None
+        f2 = structure_factors(structure, refl["hkl"], wl) if structure is not None else np.ones(len(ring))
+        n_r = np.bincount(ring, minlength=len(ring_ds))
+        f2_r = np.bincount(ring, weights=f2, minlength=len(ring_ds)) / np.maximum(n_r, 1)
+        with float64():
+            tth = np.asarray(ds_to_tth(ring_ds, wl))
+        ca, cb, cg = np.cos(np.radians(lp[3:]))
+        vol = float(np.prod(lp[:3]) * np.sqrt(1 - ca**2 - cb**2 - cg**2 + 2 * ca * cb * cg))
+        table.append({"name": name, "tth": tth, "n": n_r, "F2": f2_r, "volume": vol, "cif": cifs.get(name)})
+        log(f"phase {name}: lattice {', '.join(f'{v:g}' for v in lp)}, space group {sg}, cell {vol:.4g} A^3; "
+            f"{len(tth)} rings below 2theta {tth_top:.3f} deg; |F|^2 "
+            + (f"from {cifs[name]}" if name in cifs else "= 1 (no CIF: its volume is not comparable to the others')"))  # fmt: skip
+
+    # the windows' half-widths: measured on the first phase's rings, their median for the others
+    if tth_tol is None:
+        t1 = time.perf_counter()
+        off, hw = ring_profile(stream(sample_groups(d["groups"])), geom, table[0]["tth"], d["chunk"])
+        tol0 = np.abs(off) + hw
+        tols = [tol0] + [np.full(len(t["tth"]), float(np.median(tol0))) for t in table[1:]]
+        log(f"ring widths of {phases[0]} ({time.perf_counter() - t1:.0f} s): tolerance " +
+            ", ".join(f"{v:.3f}" for v in tol0) + f" deg; the other phases' rings take the median, {np.median(tol0):.3f}")  # fmt: skip
+    else:
+        tols = [np.full(len(t["tth"]), float(tth_tol)) for t in table]
+    for t, tol in zip(table, tols):
+        cov = detector_coverage(good, geom, t["tth"], tol, 1.0, 360, d["spatial"])
+        t["cbar"] = ph.mean_coverage(cov)
+        keep = t["cbar"] >= PHASE_MIN_COVERAGE
+        for k in ("tth", "n", "F2", "cbar"):
+            t[k] = t[k][keep]
+        t["tol"] = tol[keep]
+    lo, hi, which = ph.windows([t["tth"] for t in table], [t["tol"] for t in table])
+    for t, w in zip(table, which):
+        t["window"] = w
+    M = ph.templates([t["n"] for t in table], [t["F2"] for t in table], [t["cbar"] for t in table],
+                     [t["volume"] for t in table], which, len(lo))  # fmt: skip
+    for i in range(len(lo)):
+        held = [f"{t['name']} {t['tth'][j]:.3f}" for t in table for j in np.flatnonzero(t["window"] == i)]
+        log(f"window {i}: 2theta {lo[i]:.3f} - {hi[i]:.3f}: " + ", ".join(held))
+    b_o = float(omega_bin) if omega_bin is not None else float(sc["omega_step"])
+    n_o = round(sc["n_o"] * sc["b_o"] / b_o)
+    n_k = sc["n_rows"]
+    turns = n_o * b_o / 180.0  # ph-turn holds over 180 or 360 deg (each Friedel pair crosses once per half turn)
+    if round(turns) < 1 or abs(turns - round(turns)) > 1e-3 or round(turns) > 2:
+        msg = f"omega covers {n_o * b_o:.4g} deg in {n_o} bins of {b_o:g}: the phase map needs 180 or 360 deg"
+        raise ValueError(msg)
+    log(f"sinogram: {len(lo)} windows x {n_o} omega bins of {b_o:g} deg x {n_k} rows "
+        f"({len(lo) * n_o * n_k * 4 / 1e9:.2f} GB)")  # fmt: skip
+    if check:
+        return ""
+
+    t1 = time.perf_counter()
+    S = ph.sinogram(stream(d["groups"]), geom, lo, hi, sc["om0"], b_o, n_o, n_k, d["chunk"])
+    log(f"sinogram: {time.perf_counter() - t1:.0f} s; per window " + ", ".join(f"{v:.3g}" for v in S.sum((1, 2))))
+    ddty, expo = np.zeros((n_k, n_o)), np.ones((n_k, n_o))
+    fdty = d["frame_dty"]
+    if fdty is not None:  # fly and helical scans: where the beam really was, per row and omega bin
+        ddty, expo = dty_offsets(fdty, ds["omega"], ds["ybinedges"], 1, sc["om0"], b_o, n_o, sc["dty0"], sc["ystep"],
+                                 fdty if dty_source == "frames" else ds["dty"], return_exposure=True)  # fmt: skip
+    Y0 = y0 if y0 is not None else ds["y0"]
+    if Y0 is None:
+        msg = f"{d['dsfile']} has no y0: give y0"
+        raise ValueError(msg)
+    # the histogram stage's grid (y0 only sizes it), so the indexer's maps compare voxel by voxel
+    y0_grid = ds["y0"] if ds["y0"] is not None else sc["dty0"] + 0.5 * (sc["n_rows"] - 1) * sc["ystep"]
+    NR = voxel_grid(sc, y0_grid, grid_pad)
+    pos = np.asarray(recon_positions(NR, sc["ystep"]), np.float32)
+    om = sc["om0"] + (np.arange(n_o) + 0.5) * b_o
+    geo = (np.asarray(geom["k_in_lab"]), float(geom["wedge"]), float(geom["chi"]), Y0, sc["dty0"], sc["ystep"])
+    scale = (b_o / 360.0) * np.asarray(expo).T  # [n_o, n_k]
+    log(f"voxels: {NR} x {NR} of {sc['ystep']:.6g}; y0 {Y0:.6g}")
+    rho, mu, info = ph.fit(S, M, scale, pos, om, np.asarray(ddty).T, geo, max_iter, rtol, log)
+    log(convergence_message("phase MLEM", info, rtol) + f": {info['seconds']:.0f} s")
+    unexp = ph.unexplained(S, mu, pos, om, np.asarray(ddty).T, geo)
+    tot = rho.sum(0)
+    frac = np.where(tot > 0, rho / np.maximum(tot, 1e-30), 0.0)
+    share = {t["name"]: float(r.sum() / max(rho.sum(), 1e-30)) for t, r in zip(table, rho)}
+    left = 1.0 - mu.sum((1, 2)) / np.maximum(S.sum((1, 2)), 1e-30)
+    log("volume shares: " + ", ".join(f"{k} {v:.4f}" for k, v in share.items()))
+    log("light the model leaves out, per window: " + ", ".join(f"{i}: {v:+.3f}" for i, v in enumerate(left)))
+
+    out = out or f"{sample}_{dataset}_phases.h5"
+    os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
+    resolved = {"dataset_file": d["dsfile"], "sparsefile": d["sparsefile"], "parfile": d["parfile"],
+                "phases": list(phases), "wavelength": wl, "tth_max": tth_top, "omega_bin": b_o, "n_omega": n_o,
+                "y0": Y0, "voxels": NR, "voxel_size": sc["ystep"], "iterations": info["iterations"],
+                "converged": bool(info["converged"]), "detector_mask": mask_file}  # fmt: skip
+    check_out(out, [d["dsfile"], d["sparsefile"], d["parfile"], mask_file, *cifs.values()])
+    with h5py.File(out, "w") as h:
+        write_provenance(h, "phases", None, options, resolved, command)
+        write_attrs(h.create_group("geometry"), d["geo"])
+        h["window_lo"], h["window_hi"], h["M"] = lo, hi, M
+        for t in table:
+            g = h.create_group(f"phase/{t['name']}")
+            for k in ("tth", "tol", "n", "F2", "cbar", "window"):
+                g[k] = np.asarray(t[k])
+            g.attrs["volume"] = t["volume"]
+            g.attrs["cif"] = t["cif"] or ""
+        h["rho"] = rho.reshape(len(table), NR, NR)
+        h["fraction"] = frac.reshape(len(table), NR, NR)
+        h["unexplained"] = unexp.reshape(len(lo), NR, NR)
+        h.create_dataset("S", data=S.astype(np.float32), compression="lzf", chunks=True)
+        h.create_dataset("model", data=mu.astype(np.float32), compression="lzf", chunks=True)
+    write_results(out, {**{f"share_{k}": v for k, v in share.items()}, "unexplained_max": float(left.max())})
+    log(f"-> {out}")
+    write_log(out, lines)
+    return out
 
 
 # ------------------------------------------------------------------------------------------------------------ 2. search

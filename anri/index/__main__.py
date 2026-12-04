@@ -11,12 +11,14 @@ The indexer runs in five stages, each a subcommand that writes one HDF5 file the
     python -m anri.index run <analysisroot> <sample> <dataset> [options]         all five
     python -m anri.index show <any stage file> [--log]                           how it was made, back to the dataset
     python -m anri.index powder <analysisroot> <sample> <dataset> [options]      -> <sample>_<dataset>_powder.h5, .xye
+    python -m anri.index phases <analysisroot> <sample> <dataset> --phases A B   -> <sample>_<dataset>_phases.h5
 
 The fit refines the filter's orientations off the search grid and fits the voxels coarse to fine (``--refine-to``,
 ``--levels``); ``--refine-to 0 --levels 0`` fits the grid orientations as they are (for ``python -m anri.calib``).
 ``populations`` also takes the local search files of earlier versions.
 ``powder`` is not a stage of the indexer: it exports the whole scan as a powder pattern (e.g. for phase
-identification, or a Rietveld or Le Bail fit in another program).
+identification, or a Rietveld or Le Bail fit in another program). ``phases`` is not one either: it maps each phase's
+volume per voxel without orientations, to check the indexer's maps phase by phase.
 
 Every option is the stage function's (anri.index.stages): its name, default and help come from there. Options can
 also be given in a TOML parameter file, one table per stage (``--params run.toml``, with ``[histogram]``,

@@ -81,11 +81,13 @@ Indexer
 15. :doc:`likelihood`: fitting occupancies: Poisson likelihood, MLEM, SQUAREM, censoring and the likelihood ratio.
 16. :doc:`localsearch`: refining the orientations off the search grid, and fitting the voxels coarse to fine.
 17. :doc:`populations`: from occupancies to orientation populations per voxel, and the sample mask.
+18. :doc:`phases`: each phase's volume per voxel without orientations, from the rings summed over a turn: a check on
+    the indexer's maps, phase by phase.
 
 Calibration
 ===========
 
-18. :doc:`calibration`: the detector and beam geometry from powder rings, then from the indexed scan's peaks.
+19. :doc:`calibration`: the detector and beam geometry from powder rings, then from the indexed scan's peaks.
 
 :doc:`references` lists every work cited.
 
@@ -110,6 +112,7 @@ Calibration
     likelihood
     localsearch
     populations
+    phases
     calibration
 
 .. toctree::
