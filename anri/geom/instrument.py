@@ -10,7 +10,8 @@ lab frame with every stage at zero.
 
 Stages have no names: a stage is its place in the stack. In Python an instrument is a dict of those keys, "stages" a
 list of dicts. A stage's coordinate is its reading, converted to degrees or micrometres, plus a calibration offset
-(:func:`frame`). An instrument does not say which motors a scan moves: the scan does (:func:`scan_stages`).
+(:func:`readings`, then :func:`anri.geom.gonio.stack_motion` with :func:`stack`). An instrument does not say which
+motors a scan moves: the scan does.
 """
 
 from __future__ import annotations
@@ -18,10 +19,7 @@ from __future__ import annotations
 import os
 import sys
 
-import jax.numpy as jnp
 import numpy as np
-
-from .gonio import scan_frame
 
 if sys.version_info >= (3, 11):
     import tomllib
@@ -112,57 +110,6 @@ def check(inst: dict) -> dict:
     return {**inst, "stages": stages}
 
 
-def _stage(inst: dict, motor: str, kind: str) -> int:
-    """Return the index of the stage of ``motor``, which must be a ``kind``."""
-    for k, s in enumerate(inst["stages"]):
-        if s["motor"] == motor:
-            if s["kind"] != kind:
-                msg = f"the motor {motor} of {inst.get('name', 'the instrument')} is not a {kind}"
-                raise ValueError(msg)
-            return k
-    msg = f"{inst.get('name', 'the instrument')} has no motor {motor!r}"
-    raise KeyError(msg)
-
-
-def scan_stages(inst: dict, omega: str, dty: str | None = None) -> tuple:
-    """Return the indices of the rotation a scan turns (``omega``) and the translation below it that it steps (``dty``).
-
-    dty is None for a scan without one (box beam, DCT).
-
-    Parameters
-    ----------
-    inst
-        An instrument
-    omega, dty
-        The scan's motors (an ImageD11 DataSet's ``omegamotor`` and ``dtymotor``)
-    """
-    s = _stage(inst, omega, "rotation")
-    d = None if dty is None else _stage(inst, dty, "translation")
-    if d is not None and d > s:
-        msg = f"the dty motor {dty} is above the omega motor {omega} in {inst.get('name', 'the instrument')}"
-        raise ValueError(msg)
-    return s, d
-
-
-def find(omegamotor: str, dtymotor: str | None = None) -> str:
-    """Name the instrument of ``INSTRUMENTS`` that has these motors, as a scan's (:func:`scan_stages`).
-
-    E.g. an ImageD11 DataSet's ``omegamotor`` and ``dtymotor``: ``rot``, ``dty`` NSCOPE; ``diffrz``, ``diffty``
-    TDXRD; ``omega``, ``diffty`` ID03.
-    """
-    found = []
-    for name in INSTRUMENTS:
-        try:
-            scan_stages(load(name), omegamotor, dtymotor)
-        except (KeyError, ValueError):
-            continue
-        found.append(name)
-    if len(found) != 1:
-        msg = f"{len(found)} instruments turn {omegamotor!r} and step {dtymotor!r}: {found}"
-        raise ValueError(msg)
-    return found[0]
-
-
 def motor_unit(motor: str) -> str:
     """Return the unit of a motor: the same in every instrument of ``INSTRUMENTS`` that has it.
 
@@ -220,37 +167,3 @@ def readings(inst: dict, positions: dict, skip: tuple = ()) -> np.ndarray:
             raise KeyError(msg)
         q[k] = to_internal(positions[m], s["unit"], s["kind"] == "rotation")
     return q
-
-
-def frame(inst: dict, omega: str, dty: str | None = None, positions: dict | None = None,
-          offs: list | None = None) -> dict:  # fmt: skip
-    """Return the frame of a scan that turns ``omega`` and steps ``dty`` between rows (:eq:`frm-reduce`).
-
-    Parameters
-    ----------
-    inst
-        An instrument, from :func:`load`
-    omega, dty
-        The scan's motors (:func:`scan_stages`); dty None for a scan without one
-    positions
-        Motor readings (:func:`readings`) of every stage the scan does not move; the omega and dty motors' are not
-        used. None for every stage at zero (a scan in the zero configuration but for the calibration offsets).
-    offs
-        One calibration offset per stage, in degrees or micrometres, added to its reading (e.g. the tilts below omega
-        and minus y0 on dty); may be traced, to fit them. None for none.
-
-    Returns
-    -------
-    frame: dict
-        As :func:`anri.geom.gonio.scan_frame`, for the kernels of :mod:`anri.geom.gonio`
-    """
-    s, d = scan_stages(inst, omega, dty)
-    n = len(inst["stages"])
-    offs = [0.0] * n if offs is None else offs
-    if len(offs) != n:
-        msg = f"{len(offs)} offsets for the {n} stages of {inst.get('name', 'the instrument')}"
-        raise ValueError(msg)
-    q = np.zeros(n) if positions is None else readings(inst, positions, skip=(omega, dty))
-    dt = jnp.result_type(*offs, 1.0)
-    q = jnp.asarray(q, dt) + jnp.stack([jnp.asarray(o, dt) for o in offs])
-    return scan_frame(stack(inst), q, s, d)

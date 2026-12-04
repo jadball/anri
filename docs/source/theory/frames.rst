@@ -332,7 +332,7 @@ and :math:`\pm\hat{x}_l` at wedge and chi, each signed by its axis, as :math:`\m
 ``tests/theory/test_frames.py::test_instruments`` (each reduces to :eq:`frm-stack`),
 ``tests/theory/test_frames.py::test_instruments_code``.
 
-**Code:** :func:`anri.geom.instrument.load`, :func:`anri.geom.instrument.frame`.
+**Code:** :func:`anri.geom.instrument.load`, :func:`anri.geom.instrument.readings`, :func:`anri.geom.instrument.stack`.
 
 **The beam frame.** For a beam along :math:`\hat{k}` (not vertical, possibly tilted from :math:`\hat{x}_l`), the
 directions across it are horizontal, :math:`\hat{e}_h = \hat{z} \times \hat{k} / |\hat{z} \times \hat{k}|`, and

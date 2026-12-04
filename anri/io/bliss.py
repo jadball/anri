@@ -38,7 +38,7 @@ def positions(masterfile: str, scan: str, inst: dict, skip: tuple = ()) -> dict:
     Returns
     -------
     positions: dict
-        Motor name to reading, in the unit the instrument gives (for :func:`anri.geom.instrument.frame`). An optional
+        Motor name to reading, in the unit the instrument gives (for :func:`anri.geom.instrument.readings`). An optional
         motor missing from the file is left out.
     """
     out = {}

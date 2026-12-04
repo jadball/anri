@@ -33,8 +33,11 @@ class TestDCT(unittest.TestCase):
             pos = {s["motor"]: 0.0 for s in ours["stages"] if s["motor"]}
             pos.update(readings)
             omega = "diffrz" if station == "TDXRD" else "rot"
-            f_ours = instrument.frame(ours, omega, None, pos)
-            f_theirs = instrument.frame(theirs, omega, None, {k: v for k, v in pos.items() if k in readings})
+            f_ours, f_theirs = (
+                gonio.scan_frame(instrument.stack(i), instrument.readings(i, p, skip=(omega,)),
+                                 [s["motor"] for s in i["stages"]].index(omega), None)
+                for i, p in ((ours, pos), (theirs, {k: v for k, v in pos.items() if k in readings}))
+            )  # fmt: skip
             for _ in range(3):
                 v, om = r.normal(size=3) * 100, r.uniform(-180, 180)
                 a = gonio.scan_to_lab(v, f_ours, om, 0.0)

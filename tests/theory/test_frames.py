@@ -468,8 +468,8 @@ def test_instruments():
 
 
 def test_instruments_code():
-    """The instruments: instrument.frame (those offsets, every other motor read as zero, or not given) with
-    scan_to_lab, against frm-stack."""
+    """The instruments: instrument.readings (every other motor read as zero, or not given) plus those offsets, through
+    instrument.stack and scan_frame, with scan_to_lab, against frm-stack."""
     v = vec("v")
     om, w, ch, dty, y0 = sp.symbols("omega w chi dty y0", real=True)
     lab = stack(v, sp.rad(om), sp.rad(w), sp.rad(ch), dty, y0)
@@ -485,7 +485,10 @@ def test_instruments_code():
             lv = ev(lab, vals)
             offs = [float(c) for c in _stack_coords(inst, SCANS[name], 0, vals[w], vals[ch], -vals[y0])]
             with float64():
-                frame = instrument.frame(inst, *SCANS[name], positions, offs)
+                motors = [s["motor"] for s in inst["stages"]]
+                q = np.zeros(len(motors)) if positions is None else instrument.readings(inst, positions, SCANS[name])
+                frame = gonio.scan_frame(instrument.stack(inst), q + np.asarray(offs),
+                                         *(motors.index(m) for m in SCANS[name]))  # fmt: skip
             # a stage at zero is exact (Rodrigues at 0 is I; a translation by 0 adds 0), so as test_reduce_code with
             # the four stages of frm-stack: 16 ulps a stage, and scan_to_lab's three products
             t_ = tol(np.abs(lv).max() + np.abs(vs).max(), 16 * (4 + 2))
