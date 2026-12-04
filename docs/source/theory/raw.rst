@@ -159,10 +159,11 @@ on z45 until no bin was left. Here the spline is fitted once, after the exclusio
 
 **Anri's choice:** the scatter :math:`s` is measured, once, on the sampled frames' summed profile: the robust spread
 (1.4826 times the median absolute deviation) of its rate about the running median, Poisson's part removed in
-quadrature. On z45 of Ni_ST_B, a superalloy with several minor phases, it is 3.4 % (Poisson 0.44 %): weak lines
-everywhere, which a count test alone would have excluded bin after bin. They are light the indexed phase cannot
-explain, under its rings as between them, and stay in the background; only lines standing out of that scatter are
-removed. In one frame (about 200 counts a bin) Poisson dominates and :math:`s` hardly matters.
+quadrature. On z45 of Ni_ST_B it is 3.4 % (Poisson 0.44 %), which a count test alone would have excluded bin after
+bin. Which phases make it, or whether it is lines at all, is not known and not needed: the phases in a sample are
+never known in advance. Whatever it is, it is light the indexed phase cannot explain, presumably under its rings as
+between them, and it stays in the background; only lines standing out of that scatter are removed. In one frame
+(about 200 counts a bin) Poisson dominates and :math:`s` hardly matters.
 
 **Anri's choice:** knots 2° apart. The phase's ring windows leave gaps without data (311 and 222 of Ni together
 cover 1.1° on z45); a spline of knots 1° apart bulged by 25 % in such a gap where one of knots 2° apart followed the
@@ -186,9 +187,15 @@ count is independent of the one that excluded it.
 
 **Proof:** ``tests/theory/test_raw.py::test_clip_bias`` (the truncated mean, exactly; its value at 3).
 
-What the width rule cannot remove: lines fainter than the threshold of :eq:`raw-lines` (they raise :math:`\ell` by
-their counts spread over a knot interval), and a continuum of overlapping lines, which at high :math:`2\theta` looks
-like background. A knot interval with no bin left after the known rings' exclusion would make the fit singular: the
+The estimator knows one phase, the one indexed; every other line is unknown light, found only by its width. What
+that cannot do:
+
+- **Another phase's line inside an indexed ring's window.** The background there is interpolated from both sides, so
+  such a line stays in the data, light the model cannot explain. No estimator working from the :math:`2\theta`
+  profile can remove it without knowing that phase; the phase-map stage and the indexer's residuals show where it is.
+- **Lines fainter than the threshold of** :eq:`raw-lines` raise :math:`\ell` by their counts spread over a knot
+  interval; and a continuum of overlapping lines (high :math:`2\theta`, a nanocrystalline phase) looks like
+  background and goes into it. A knot interval with no bin left after the known rings' exclusion would make the fit singular: the
 histogram stage refuses such a set of rings (fewer rings, or a smaller ``bg_knot``).
 
 The :math:`\eta` shape :math:`g_e` comes from the sampled frames (the same frames the ring tolerances are measured
