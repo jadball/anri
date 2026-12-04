@@ -72,7 +72,11 @@ def space_group(structure_or_name: DansCrystal | str) -> int:
     """
     if isinstance(structure_or_name, str):
         return int(find_spacegroup(structure_or_name)["space group number"])
-    return int(structure_or_name.Symmetry.spacegroup_number)
+    n = structure_or_name.Symmetry.spacegroup_number
+    try:
+        return int(n)
+    except ValueError:  # Dans Diffraction writes the number as "194.0", and reads that back as a magnetic "194.263"
+        return int(str(n).split(".")[0])
 
 
 def symmetry_matrices(space_group_number: int) -> np.ndarray:
@@ -93,6 +97,50 @@ def symmetry_matrices(space_group_number: int) -> np.ndarray:
     sym = DansSymmetry()
     sym.load_spacegroup(sg_number=int(space_group_number))
     return np.asarray(sym.symmetry_matrices, float)
+
+
+def check_setting(structure: DansCrystal) -> int:
+    """Check that a structure's space group is in the setting of its number, as Anri uses it; return the number.
+
+    Anri takes from a space group its rotation parts (the Laue group) and its systematic absences, from the number
+    (:func:`symmetry_matrices`). The structure's own operations (a CIF's) must give the same: the same rotation parts,
+    and the same absences on every ``h`` with each index up to 12 in size. Another origin choice passes; another
+    setting of the axes (P2_1/n for P2_1/c, a rhombohedral cell of R-3m) does not.
+
+    Parameters
+    ----------
+    structure
+        e.g. ``Dans_Diffraction.Crystal("Fe.cif")``
+
+    Returns
+    -------
+    int
+        The space-group number
+
+    Raises
+    ------
+    ValueError
+        Naming what differs
+    """
+    sg = space_group(structure)
+    own = np.asarray(structure.Symmetry.symmetry_matrices, float)
+    std = symmetry_matrices(sg)
+
+    def rotations(m: np.ndarray) -> set:
+        return {tuple(r.ravel()) for r in np.rint(m[:, :3, :3]).astype(int)}
+
+    where = f"{structure.name} (space group {sg})"
+    if rotations(own) != rotations(std):
+        msg = f"{where}: its operations' rotations are not those of space group {sg} in its standard setting"
+        raise ValueError(msg)
+    r = np.arange(-12, 13)
+    hkl = np.stack(np.meshgrid(r, r, r, indexing="ij"), -1).reshape(-1, 3)
+    differ = allowed_hkls(hkl, own) != allowed_hkls(hkl, std)
+    if differ.any():
+        msg = (f"{where}: its operations give other systematic absences than space group {sg} in its standard "
+               f"setting (e.g. {hkl[differ][0].tolist()}): transform it to the standard setting")  # fmt: skip
+        raise ValueError(msg)
+    return sg
 
 
 def reflections(

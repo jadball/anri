@@ -23,6 +23,8 @@ import numpy as np
 
 import anri
 
+from .phases import read as read_phases
+
 
 def _git_commit() -> dict:
     """Return the git commit of the running anri code and whether it has uncommitted changes ({} outside git)."""
@@ -40,10 +42,16 @@ def _git_commit() -> dict:
 
 
 def write_attrs(group: h5py.Group, values: dict) -> None:
-    """Store a flat dict as attributes; None (which HDF5 cannot hold) is left out, lists become arrays."""
+    """Store a flat dict as attributes.
+
+    None (which HDF5 cannot hold) is left out, lists become arrays, and a dict (e.g. the phases, name to file) a list
+    of "NAME=VALUE" strings.
+    """
     for k, v in values.items():
         if v is None:
             continue
+        if isinstance(v, dict):
+            v = [f"{n}={x}" for n, x in v.items()]
         if isinstance(v, (list, tuple)):
             strings = len(v) > 0 and all(isinstance(x, str) for x in v)
             v = np.asarray(v, dtype=h5py.string_dtype() if strings else None)
@@ -222,6 +230,13 @@ def show(path: str, log: bool = False) -> str:
             if prov[g]:
                 lines.append(f"\n[{prov['stage']}.{g}]")
                 lines += [f"{k} = {v!r}" for k, v in prov[g].items()]
+        with h5py.File(p, "r") as h:  # the phases it read, their files' text in the file
+            phases = read_phases(h)
+        if phases:
+            lines.append(f"\n[{prov['stage']}.phases]")
+            lines += [f"{n} = {ph['file']!r}  # {ph['kind']}, sha256 {ph['sha256'][:12]}, space group "
+                      f"{ph['space_group']}, lattice {', '.join(f'{v:.6g}' for v in ph['lattice'])}"
+                      for n, ph in phases.items()]  # fmt: skip
         if "parameter_file" in prov:
             lines.append(f"\n[{prov['stage']}.parameter_file]")
             lines += prov["parameter_file"].rstrip().splitlines()

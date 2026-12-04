@@ -61,6 +61,16 @@ def test_hkl_transform():
     assert is_zero(h.dot(R * x + t) - (R.T * h).dot(x) - h.dot(t))
 
 
+def test_origin_shift():
+    """Moving the origin to p turns (R, t) into (R, t + (R - I) p): x - p -> R x + t - p = R (x - p) + t + (R - I) p.
+    For R^T h = h, h . (t + (R - I) p) = h . t: the absences are the same whatever the origin (cry-origin)."""
+    h, x, t, p = vec("h"), vec("x"), vec("t"), vec("p")
+    R = sp.Matrix(3, 3, sp.symbols("R0:9", real=True))
+    assert is_zero((R * x + t - p) - (R * (x - p) + t + (R - sp.eye(3)) * p))
+    shift = h.dot(t + (R - sp.eye(3)) * p) - h.dot(t)
+    assert is_zero(shift - (R.T * h - h).dot(p))  # zero exactly when R^T h = h
+
+
 def test_laue():
     """cry-laue: S = B R^T B^-1 gives S B h = B (R^T h), another reflection, and S^T S = B^-T R G* R^T B^-1, the
     identity exactly when R G* R^T = G* (G* = B^T B). That holds for every operation of each Laue class (on the

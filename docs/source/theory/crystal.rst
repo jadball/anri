@@ -6,6 +6,50 @@ The crystal
 This chapter turns a crystal structure (a CIF) into the list of reflections Anri predicts and their structure
 factors.
 
+.. _theory_phases_defined:
+
+Phases
+------
+
+A phase is a name and a CIF. The CIF is the single source of everything Anri knows about the crystal: its lattice
+parameters, its space group and setting, and its atoms, occupancies and displacements, which give the structure
+factors (:eq:`cry-F`) and the attenuation. Every stage reads the phases from one table, name to file
+(``[phases]`` in a parameter file, :mod:`anri.io.phases`), and records each file's text and hash in its provenance, so a
+result says which crystal it was computed for even after the file has changed.
+
+- **The lattice is the CIF's.** It is the reference every strain is measured from, so it is one recorded value, not
+  something a stage or a parameter file overrides. A different reference (e.g. a refined lattice from a calibration)
+  is a new CIF, written by Anri with only the cell changed (:func:`anri.io.phases.write_cif`).
+- **The space group must be in the setting its number has in the tables Anri uses** (Dans Diffraction's, which list
+  International Tables A's standard settings). Anri takes from a space group two things: its rotation parts, for the
+  Laue group (:eq:`cry-laue`), and its systematic absences. A CIF whose operations give other rotation parts or other
+  absences than its number's (e.g. P2₁/n beside P2₁/c, both 14, or a rhombohedral cell of R-3m, 166) is refused with
+  the difference named: transform it to the standard setting first. Another origin choice is accepted: it changes
+  neither (:eq:`cry-origin`).
+- **Without a CIF**, an ImageD11 ``.par`` file gives the lattice and space-group number alone. Then every
+  :math:`|F|^2 = 1`, there is no attenuation, and the setting is assumed to be the number's; Anri warns. With no table
+  at all, the phases are those ImageD11's ``pars.json`` names.
+
+Moving the origin to :math:`\vec{p}` turns an operation :math:`(\matr{R}, \vec{t})` into
+:math:`(\matr{R}, \vec{t} + (\matr{R} - \matr{I})\vec{p})`, since
+:math:`\vec{x} - \vec{p} \to \matr{R}\vec{x} + \vec{t} - \vec{p} = \matr{R}(\vec{x} - \vec{p}) + \vec{t} + (\matr{R} - \matr{I})\vec{p}`.
+For a reflection with :math:`\matr{R}^T\vec{h} = \vec{h}`, the only kind an absence concerns (below),
+
+.. math::
+    :label: cry-origin
+
+    \vec{h} \cdot \left(\vec{t} + (\matr{R} - \matr{I})\vec{p}\right) = \vec{h} \cdot \vec{t} + (\matr{R}^T\vec{h} - \vec{h}) \cdot \vec{p} = \vec{h} \cdot \vec{t},
+
+so the absences do not depend on the origin, and the rotation parts do not change at all.
+
+**Proof:** ``tests/theory/test_crystal.py::test_origin_shift``.
+
+The check compares the rotation parts as sets of integer matrices, and the absences on every :math:`\vec{h}` with
+:math:`|h_i| \le 12`: a space group's translations have denominators 2, 3, 4 or 6, so :math:`\vec{h} \cdot \vec{t}`
+modulo 1 repeats with period 12 in each index along any direction with entries up to 2.
+
+**Code:** :func:`anri.crystal.structure.check_setting`.
+
 Lattice and orientation
 -----------------------
 

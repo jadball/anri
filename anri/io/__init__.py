@@ -4,11 +4,12 @@
 - :mod:`anri.io.dct`: DCT's diffractometer definitions, as instruments
 - :mod:`anri.io.imaged11`: ImageD11 parameters, TensorMaps, sparse and DataSet files, read and written without
   ImageD11 where possible
+- :mod:`anri.io.phases`: the phases, each a CIF (or an ImageD11 ``.par``), as one table every stage shares
 - :mod:`anri.io.params`: a stage's options, from its signature to the command line, a TOML parameter file and the
   record
 - :mod:`anri.io.provenance`: what made each stage file and from what (:func:`anri.io.provenance.show` prints it)
 """
 
-from . import bliss, dct, imaged11, params, provenance
+from . import bliss, dct, imaged11, params, phases, provenance
 
-__all__ = ["bliss", "dct", "imaged11", "params", "provenance"]
+__all__ = ["bliss", "dct", "imaged11", "params", "phases", "provenance"]
