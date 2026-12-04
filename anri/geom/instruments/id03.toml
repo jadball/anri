@@ -1,78 +1,73 @@
 # An anri instrument (anri.geom.instrument): the goniometer stack of ESRF ID03 (dark-field microscopy and DCT).
 #
-# Stages from the floor up, one [[stage]] each. A stage is named after its motor; motor = false for a stage with no
-# motor, which reads zero (a tilt fitted in calibration). Axes and pivots are in the lab frame (x along the beam, z up)
+# Stages from the floor up, one [[stage]] each, with its motor's name in the data files (none for a stage without a
+# motor, which reads zero: a tilt fixed by calibration). Axes and pivots are in the lab frame (x along the beam, z up)
 # with every stage at zero; a left-handed motor has a negated axis. Pivots are in micrometres (default the origin).
 # unit is the motor's (default deg or um); readings are converted to degrees and micrometres. optional = true: a data
 # file may lack the motor (it then reads zero).
 #
-# omega, dty, wedge and chi name the stages that play anri's roles: omega is scanned, dty stepped between rows (its
-# offset is -y0), and the offsets of the wedge and chi stages are anri's wedge and chi (signed by their axes: mu turns
-# about -y, so it holds minus anri's wedge).
+# omega and dty are the motors a scan turns, and steps between rows. A stage without a motor holds a calibration
+# offset (e.g. a tilt of the rotation axis).
 #
 # ux, uy, uz, chi and phi are pseudomotors of a Symetrie hexapod on the turntable. Its translations move along the
 # turntable's axes whatever its tilts, so they sit below the tilts here, and the tilts turn about the point the
-# translations carry. Its chi is a sample tilt above omega, not anri's chi role (chi_axis, below omega).
+# translations carry. Its chi is a sample tilt above omega.
 
 name = "ID03"
-description = "ESRF ID03. Stages and axes from DCT's esrf_id03 definition, with difftz and diffty below mu."
+description = "ESRF ID03. Axes from DCT's esrf_id03 definition, with difftz and diffty below mu and the hexapod's translations below its tilts."
 omega = "omega"
 dty = "diffty"
-wedge = "mu"
-chi = "chi_axis"
 
 [[stage]]
-name = "difftz"
+motor = "difftz"
 kind = "translation"
 axis = [0, 0, 1]
 unit = "mm"
 
 [[stage]]
-name = "diffty"
+motor = "diffty"
 kind = "translation"
 axis = [0, 1, 0]
 unit = "mm"
 
-[[stage]]
-name = "mu"
+[[stage]]  # left-handed
+motor = "mu"
 kind = "rotation"
 axis = [0, -1, 0]
 
-[[stage]]
-name = "chi_axis"
+[[stage]]  # the rotation axis's tilt about x, fitted
 kind = "rotation"
 axis = [1, 0, 0]
-motor = false
 
 [[stage]]
-name = "omega"
+motor = "omega"
 kind = "rotation"
 axis = [0, 0, 1]
 
-[[stage]]
-name = "ux"
+[[stage]]  # hexapod
+motor = "ux"
 kind = "translation"
 axis = [1, 0, 0]
 unit = "mm"
 
 [[stage]]
-name = "uy"
+motor = "uy"
 kind = "translation"
 axis = [0, 1, 0]
 unit = "mm"
 
 [[stage]]
-name = "uz"
+motor = "uz"
 kind = "translation"
 axis = [0, 0, 1]
 unit = "mm"
 
-[[stage]]
-name = "chi"
+[[stage]]  # hexapod; the order of chi and phi is DCT's, not yet checked against the controller
+motor = "chi"
 kind = "rotation"
 axis = [1, 0, 0]
 
 [[stage]]
-name = "phi"
+motor = "phi"
 kind = "rotation"
 axis = [0, 1, 0]

@@ -30,7 +30,7 @@ class TestDCT(unittest.TestCase):
             ("NSCOPE", "nscope", {"ntx": 0.12, "nty": -0.3, "ntz": 1.1}),
         ):
             ours, theirs = instrument.load(station), dct.instrument(DEFINITIONS, "esrf_id11", endstation)
-            pos = {s["name"]: 0.0 for s in ours["stages"] if s["motor"]}
+            pos = {s["motor"]: 0.0 for s in ours["stages"] if s["motor"]}
             pos.update(readings)
             f_ours = instrument.frame(ours, pos)
             f_theirs = instrument.frame(theirs, {k: v for k, v in pos.items() if k in readings})

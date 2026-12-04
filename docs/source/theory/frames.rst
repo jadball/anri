@@ -304,30 +304,28 @@ with the four stages of ``anri.geom.gonio.DEFAULT_STACK``).
   below it and its inverse above it, a relabelling of the sample's heights (:eq:`frm-gauge`). Its definitions are read
   as instruments by :func:`anri.io.dct.instrument`.
 
-**Instruments.** An instrument is a stack with its motors: for each stage the motor's name and unit, or no motor. A
-reading is converted to degrees or micrometres when it is read, and a stage with no motor reads zero. Its coordinate is
-the reading plus a calibration offset (the :math:`-m_0` of :eq:`frm-stage`). Four stages have roles: ω (scanned), dty
-(stepped between rows; its offset is :math:`-y_0`), and the two tilts whose offsets are Anri's wedge and chi. Their
-axes are :math:`\pm\hat{y}_l`, :math:`\pm\hat{y}_l` and :math:`\pm\hat{x}_l`, and each offset carries its axis's
-sign, as :math:`\matr{R}(-\hat{a}, q) = \matr{R}(\hat{a}, -q)`: a wedge stage about :math:`-\hat{y}_l` holds minus
-Anri's wedge. The ID11
+**Instruments.** An instrument is a stack with its motors: for each stage, from the floor up, its kind, axis, pivot
+and motor (its name and unit in the data files), or no motor. Stages have no names: a stage is its place in the stack.
+A reading is converted to degrees or micrometres when it is read, and a stage with no motor reads zero. Its coordinate
+is the reading plus a calibration offset (the :math:`-m_0` of :eq:`frm-stage`), one per stage. An instrument also names
+two motors, ω (turned by a scan) and dty (stepped between rows, below ω; its offset is :math:`-y_0`). The ID11
 stations, from the floor up (all motors right-handed; translations along :math:`\hat{x}_l`, :math:`\hat{y}_l`,
 :math:`\hat{z}_l` as named; pivots at the origin):
 
-- **NSCOPE:** dty (y, µm), wedge (about y, no motor), chi (about x, no motor), rot (ω, about z), px, py, pz (µm, not
-  always present), ntx, nty, ntz (mm).
-- **TDXRD:** difftz (z, mm), diffty (dty, y, mm), diffry (about y, the wedge stage), chi (about x, no motor), diffrz
-  (ω, about z), samry (about y), samrx (about x), samtx, samty, samtz (mm).
+- **NSCOPE:** dty (y, µm), a tilt about y and one about x (no motors), rot (ω, about z), px, py, pz (µm, not always
+  present), ntx, nty, ntz (mm).
+- **TDXRD:** difftz (z, mm), diffty (dty, y, mm), diffry (about y), a tilt about x (no motor), diffrz (ω, about z),
+  samry (about y), samrx (about x), samtx, samty, samtz (mm).
+- **ID03:** difftz (z, mm), diffty (dty, y, mm), mu (about :math:`-\hat{y}_l`), a tilt about x (no motor), omega
+  (ω, about z), then a hexapod: ux, uy, uz (mm) and its tilts chi (about x) and phi (about y). The hexapod's
+  translations move along the axes of the turntable's top whatever its tilts, so they sit below the tilts in the
+  stack, and the tilts turn about the point the translations carry (pivots at the origin).
 
-ESRF ID03, from the floor up: difftz (z, mm), diffty (dty, y, mm), mu (the wedge stage, about :math:`-\hat{y}_l`),
-chi_axis (about x, no motor: the axis's tilt, fitted), omega (about z), then a hexapod: ux, uy, uz (mm) and its tilts
-chi (about x) and phi (about y). The hexapod's translations move along the axes of the turntable's top whatever its
-tilts, so they sit below the tilts in the stack, and the tilts turn about the point the translations carry (pivots at
-the origin). Its chi is a sample tilt above ω, not Anri's chi.
-
-With every motor but ω and dty at zero, each is :eq:`frm-stack` with the offsets wedge, chi and :math:`-y_0`: the
-stages that read zero are the identity, and those left are the default stack's. Old files that name only their dty
-motor (ImageD11's ``dtymotor``) are mapped to NSCOPE (``dty``) or TDXRD (``diffty``).
+With every motor but ω and dty at zero, each is :eq:`frm-stack`: the stages that read zero are the identity, and those
+left are the default stack's, with :math:`-y_0` on dty and the offsets of the tilts below ω about :math:`\pm\hat{y}_l`
+and :math:`\pm\hat{x}_l` at wedge and chi, each signed by its axis, as :math:`\matr{R}(-\hat{a}, q) = \matr{R}(\hat{a},
+-q)` (ID03's mu holds minus wedge). Old files name their ω and dty motors (ImageD11's ``omegamotor`` and
+``dtymotor``), which identify the instrument.
 
 **Definition:** the ID11 and ID03 instruments (``anri/geom/instruments``). **Proof:**
 ``tests/theory/test_frames.py::test_instruments`` (each reduces to :eq:`frm-stack`),

@@ -422,12 +422,11 @@ def test_stack_reduces():
     assert is_zero(dty * e[:, 1] + ry(w) * rx(ch) * rz(om) * v - y0 * e[:, 1] - stack(v, om, w, ch, dty, y0))
 
 
-def _instrument_motion(inst: dict, coords: dict) -> tuple:
-    """frm-gonio for an instrument file's stages, exactly: each at coords[name] (radians; 0 if absent)."""
+def _instrument_motion(inst: dict, coords: list) -> tuple:
+    """frm-gonio for an instrument file's stages, exactly: stage k at coords[k] (radians)."""
     stages = []
-    for st in inst["stages"]:
+    for st, q in zip(inst["stages"], coords):
         a = sp.Matrix([sp.nsimplify(x) for x in st["axis"]])
-        q = coords.get(st["name"], 0)
         if st["kind"] == "rotation":
             p = sp.Matrix([sp.nsimplify(x) for x in st.get("pivot", (0, 0, 0))])
             stages.append(rot_stage(a, p, sp.cos(q), sp.sin(q)))
@@ -436,40 +435,53 @@ def _instrument_motion(inst: dict, coords: dict) -> tuple:
     return compose(*stages)
 
 
+def _stack_coords(inst: dict, om, w, ch, y) -> list:
+    """Each stage's coordinate for frm-stack's omega, wedge, chi and dty - y0: omega on the omega motor, y on the dty
+    motor, w and ch on the one rotation about +-y and the one about +-x below omega, each signed by its axis
+    (R(-a, q) = R(a, -q)); every other stage at zero."""
+    motors = [s["motor"] for s in inst["stages"]]
+    k_om, k_y = motors.index(inst["omega"]), motors.index(inst["dty"])
+    coords: list = [0] * len(motors)
+    coords[k_om] = om
+    coords[k_y] = sp.nsimplify(inst["stages"][k_y]["axis"][1]) * y
+    for i, value in ((1, w), (0, ch)):
+        tilt = [k for k in range(k_om) if inst["stages"][k]["kind"] == "rotation"
+                and abs(inst["stages"][k]["axis"][i]) == 1]  # fmt: skip
+        assert len(tilt) == 1, inst["name"]
+        coords[tilt[0]] = sp.nsimplify(inst["stages"][tilt[0]]["axis"][i]) * value
+    return coords
+
+
 def test_instruments():
-    """The instruments: with every motor but omega and dty at zero, and offsets wedge, chi and -y0 on the wedge, chi
-    and dty stages, each signed by its stage's axis along y, x and y (R(-a, q) = R(a, -q)), each is frm-stack."""
+    """The instruments: with every motor but omega and dty at zero, and the tilts below omega about y and x at wedge
+    and chi (signed by their axes), each is frm-stack."""
     v = vec("v")
     om, w, ch, dty, y0 = sp.symbols("omega w chi dty y0", real=True)
     for name in instrument.INSTRUMENTS:
         inst = instrument.load(name)
-        axis = {s["name"]: s["axis"] for s in inst["stages"]}
-        sign = {r: sp.nsimplify(axis[inst[r]][i]) for r, i in (("wedge", 1), ("chi", 0), ("dty", 1))}
-        assert all(abs(s) == 1 for s in sign.values()), name
-        coords = {inst["omega"]: om, inst["wedge"]: sign["wedge"] * w, inst["chi"]: sign["chi"] * ch,
-                  inst["dty"]: sign["dty"] * (dty - y0)}  # fmt: skip
-        R, t = _instrument_motion(inst, coords)
+        R, t = _instrument_motion(inst, _stack_coords(inst, om, w, ch, dty - y0))
         assert is_zero(R * v + t - stack(v, om, w, ch, dty, y0)), name
 
 
 def test_instruments_code():
-    """The instruments: instrument.frame (offsets from instrument.offsets, every other motor read as zero, or
-    not given) with scan_to_lab, against frm-stack."""
+    """The instruments: instrument.frame (those offsets, every other motor read as zero, or not given) with
+    scan_to_lab, against frm-stack."""
     v = vec("v")
     om, w, ch, dty, y0 = sp.symbols("omega w chi dty y0", real=True)
     lab = stack(v, sp.rad(om), sp.rad(w), sp.rad(ch), dty, y0)
     r = rng(12)
     for name in instrument.INSTRUMENTS:
         inst = instrument.load(name)
-        zeros = {s["name"]: 0.0 for s in inst["stages"] if s["motor"]}
+        zeros = {s["motor"]: 0.0 for s in inst["stages"] if s["motor"]}
         for positions in (None, zeros):
             vals = dict(zip(v, r.normal(size=3) * 100))
             vals.update({om: r.uniform(-180, 180), w: r.uniform(-2, 2), ch: r.uniform(-2, 2), dty: r.normal() * 10,
                          y0: r.normal() * 10})  # fmt: skip
             vs = np.array([vals[s] for s in v])
             lv = ev(lab, vals)
+            offs = [float(c) for c in _stack_coords(inst, 0, vals[w], vals[ch], -vals[y0])]
             with float64():
-                frame = instrument.frame(inst, positions, instrument.offsets(inst, vals[w], vals[ch], vals[y0]))
+                frame = instrument.frame(inst, positions, offs)
             # a stage at zero is exact (Rodrigues at 0 is I; a translation by 0 adds 0), so as test_reduce_code with
             # the four stages of frm-stack: 16 ulps a stage, and scan_to_lab's three products
             t_ = tol(np.abs(lv).max() + np.abs(vs).max(), 16 * (4 + 2))
