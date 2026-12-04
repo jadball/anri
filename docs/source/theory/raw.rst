@@ -138,10 +138,21 @@ rings' widths, :math:`\lesssim 0.5°` in :math:`2\theta`); the background varies
 
 - every ring of the indexed phase in the profile's range: within its tolerance plus a bin for the rings used, within
   the largest tolerance for the others;
-- every bin whose count stands above the fit by :math:`z = 3` standard deviations, :math:`P_{jt} - N_t\ell_j(t) > 3
-  \sqrt{N_t \ell_j(t)}`, and the bins within the largest ring tolerance of it, refitted until :math:`X_j` no longer
-  changes (at most ten times; the number of frames still changing is logged). This removes another phase's lines
-  and spots, and the tails of bright spots, wherever they are.
+- every bin whose count stands above the fit by :math:`z = 3` standard deviations plus 2 % of the fit,
+  :math:`P_{jt} - N_t\ell_j(t) > 3\sqrt{N_t \ell_j(t)} + 0.02\, N_t \ell_j(t)`, and the bins within the largest ring
+  tolerance of it, refitted until :math:`X_j` no longer grows (at most ten times; a bin once excluded stays excluded,
+  so the set only grows and settles; frames still growing at the last refit are logged). This removes another
+  phase's lines and spots, and the tails of bright spots, wherever they are.
+
+**Anri's choice:** the 2 % floor. A count test alone cannot tell a line from the spline's own misfit once the counts
+are high: the profile summed over the 4320 sampled frames of z45 holds about :math:`5 \times 10^5` counts per bin,
+where :math:`3\sigma` is 0.4 % of the background. Without the floor, every bin the spline missed by more than that was
+excluded with its neighbours, the exclusion spread until no bin was left, and the background came out 0. In one
+frame (about 200 counts a bin) the :math:`3\sigma` term is 21 % and the floor adds 2 %. The price: lines fainter
+than 2 % of the background, besides those under :math:`3\sigma`, stay in it. The log gives the sampled profile's
+relative misfit on the kept bins beside its Poisson part. Where the exclusion leaves a spline without data in a frame,
+that frame's background is the sampled frames' mean profile scaled by one amplitude, fitted on its kept bins (the
+number of such frames is logged); in the mean profile itself the stage refuses.
 
 The second rule depends on the data, and takes the upward fluctuations of the background with the lines. For a
 Gaussian count of standard deviation :math:`\sigma`, a cut at :math:`z` keeps the mean
@@ -161,8 +172,7 @@ count is independent of the one that excluded it.
 What the width rule cannot remove: lines fainter than :math:`3\sigma` of a profile bin (they raise :math:`\ell` by
 their counts spread over a knot interval), and a continuum of overlapping lines, which at high :math:`2\theta` looks
 like background. A knot interval with no bin left after the known rings' exclusion would make the fit singular: the
-histogram stage refuses such a set of rings (fewer rings, or a smaller ``bg_knot``). Where the second rule empties a
-spline's support in one frame, that coefficient is set to 0 and the frame is logged.
+histogram stage refuses such a set of rings (fewer rings, or a smaller ``bg_knot``).
 
 The :math:`\eta` shape :math:`g_e` comes from the sampled frames (the same frames the ring tolerances are measured
 on, :func:`anri.index.data.sample_groups`). Their profile summed over :math:`\eta` is fitted as above, giving the mean

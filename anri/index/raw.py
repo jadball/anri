@@ -28,6 +28,7 @@ from .data import omega_bin, pixel_angles, ring_widths, sample_groups
 
 BG_STEP = 0.02  # deg 2theta: the background profile's bins (raw-background)
 BG_Z = 3.0  # one-sided exclusion of lines from the profile, in standard deviations (raw-clip-bias)
+BG_REL = 0.02  # ... plus this share of the background: the spline's own misfit is not a line (raw-profile-fit)
 BG_ITER = 10  # refits of the exclusion at most
 PROFILE_STEP = 0.002  # deg 2theta: the sampled frames' profile for the ring tolerances (as ring_profile)
 FRAMES_PER_TASK = 96  # frames per worker task
@@ -181,8 +182,8 @@ def spline_basis(t0: float, n_t: int, h: float, knot: float) -> np.ndarray:
 
 
 @partial(jax.jit, static_argnames=("grow", "n_iter"))
-def _fit_chunk(P: jax.Array, N: jax.Array, Bm: jax.Array, w: jax.Array, base: jax.Array, z: float, grow: int,
-               n_iter: int) -> tuple:  # fmt: skip
+def _fit_chunk(P: jax.Array, N: jax.Array, Bm: jax.Array, w: jax.Array, base: jax.Array, z: float, rel: float,
+               grow: int, n_iter: int) -> tuple:  # fmt: skip
     n, T = P.shape
     K = Bm.shape[1]
     N = jnp.broadcast_to(N, P.shape)
@@ -205,8 +206,8 @@ def _fit_chunk(P: jax.Array, N: jax.Array, Bm: jax.Array, w: jax.Array, base: ja
     def step(keep: jax.Array) -> jax.Array:
         c, _ = solve(keep)
         S = N * (c @ Bm.T)
-        high = (P - S) > z * jnp.sqrt(jnp.maximum(S, 0.0))
-        return keep0 & ~grown(high & keep0)
+        high = (P - S) > z * jnp.sqrt(jnp.maximum(S, 0.0)) + rel * jnp.maximum(S, 0.0)
+        return keep & ~grown(high & keep)  # once excluded, always: the set only shrinks, so it settles
 
     def body(_: int, s: tuple) -> tuple:
         keep, _changed = s
@@ -219,7 +220,7 @@ def _fit_chunk(P: jax.Array, N: jax.Array, Bm: jax.Array, w: jax.Array, base: ja
 
 
 def fit_profiles(P: ArrayLike, N: ArrayLike, Bm: np.ndarray, w: ArrayLike, base: np.ndarray, grow: int,
-                 z: float = BG_Z, n_iter: int = BG_ITER, chunk: int = FIT_CHUNK) -> dict:  # fmt: skip
+                 z: float = BG_Z, rel: float = BG_REL, n_iter: int = BG_ITER, chunk: int = FIT_CHUNK) -> dict:  # fmt: skip
     """Fit each 2theta profile's background, lines excluded by width (:eq:`raw-profile-fit`).
 
     Parameters
@@ -236,8 +237,8 @@ def fit_profiles(P: ArrayLike, N: ArrayLike, Bm: np.ndarray, w: ArrayLike, base:
         [T] bins always excluded (the phase's rings)
     grow
         Bins excluded on each side of a bin above the fit
-    z, n_iter
-        The exclusion's threshold (standard deviations) and its refits at most
+    z, rel, n_iter
+        The exclusion's threshold: z standard deviations plus rel of the fit; its refits at most
 
     Returns
     -------
@@ -261,7 +262,7 @@ def fit_profiles(P: ArrayLike, N: ArrayLike, Bm: np.ndarray, w: ArrayLike, base:
 
         Nc = pad(Nf) if per else jnp.asarray(Nf)
         wc = pad(wf) if wf.ndim == 2 else jnp.asarray(wf)
-        r = _fit_chunk(pad(P), Nc, Bj, wc, base_j, float(z), int(grow), int(n_iter))
+        r = _fit_chunk(pad(P), Nc, Bj, wc, base_j, float(z), float(rel), int(grow), int(n_iter))
         outs.append([np.asarray(x)[:m] for x in r])
     coef, changed, empty, kept = (np.concatenate([o[i] for o in outs]) for i in range(4))
     return {"coef": coef, "changed": changed, "empty": empty, "kept": kept}
@@ -421,7 +422,18 @@ def raw_histograms(
     grow = int(np.ceil(tol.max() / BG_STEP))
     q_all = Q.sum(0, keepdims=True)
     first = fit_profiles(q_all, N_t, Bm, 1.0 / np.maximum(N_t, 1.0), base, grow)
+    if first["empty"].any():
+        msg = ("the sampled frames' background profile: the line exclusion left a spline without data; look at the "
+               "profile before using raw frames here (fewer rings, another bg_knot)")  # fmt: skip
+        raise ValueError(msg)
+    if first["changed"].any():
+        log("WARNING: the sampled profile's line exclusion was still growing at its last refit")
     lbar = np.maximum(first["coef"] @ Bm.T, 0.0)[0]  # the sampled frames' rate per pixel
+    S0 = N_t * lbar
+    kept0 = (~base) & (q_all[0] - S0 <= BG_Z * np.sqrt(S0) + BG_REL * S0) & (S0 > 0)
+    log(f"sampled profile: {kept0.mean() * 100:.0f}% of bins kept; relative misfit of the kept bins, median "
+        f"{np.median(np.abs(q_all[0] - S0)[kept0] / S0[kept0]) * 100:.2f}% (Poisson alone "
+        f"{np.median(1 / np.sqrt(S0[kept0])) * 100:.2f}%)")  # fmt: skip
     w_t = 1.0 / np.maximum(N_t * lbar, 1e-6)
     # each eta bin: the mean profile times a quadratic in 2theta (raw-eta-shape)
     u = (tc - (t0 + 0.5 * n_t * BG_STEP)) / (0.5 * n_t * BG_STEP)
@@ -464,8 +476,13 @@ def raw_histograms(
 
     t1 = time.perf_counter()
     fit = fit_profiles(P, N_t, Bm, w_t, base, grow)
+    bad = np.flatnonzero(fit["empty"])
+    if len(bad):  # a spline without data in a frame: the mean profile, scaled by one amplitude, instead
+        amp = fit_profiles(P[bad], N_t, lbar[:, None], w_t, base, grow)
+        fit["coef"][bad] = amp["coef"] * np.linalg.lstsq(Bm, lbar, rcond=None)[0][None, :]
     log(f"background fits: {n_fr} frames, {time.perf_counter() - t1:.0f} s; exclusion still changing at the last "
-        f"refit in {fit['changed'].mean() * 100:.2f}%, a spline without data in {fit['empty'].mean() * 100:.2f}%; "
+        f"refit in {fit['changed'].mean() * 100:.2f}%, a spline without data in {fit['empty'].mean() * 100:.2f}% (those: the "
+        f"mean profile scaled); "
         f"bins used per frame {np.median(fit['kept']) * 100:.0f}% (median)")  # fmt: skip
 
     # ---- the frames' bins
