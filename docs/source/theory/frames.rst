@@ -317,9 +317,12 @@ below it between rows (dty; its offset is :math:`-y_0`); a box-beam or DCT scan 
 - **TDXRD:** difftz (z, mm), diffty (dty, y, mm), diffry (about y), a tilt about x (no motor), diffrz (ω, about z),
   samry (about y), samrx (about x), samtx, samty, samtz (mm).
 - **ID03:** difftz (z, mm), diffty (dty, y, mm), mu (about :math:`-\hat{y}_l`), a tilt about x (no motor), omega
-  (ω, about z), then a hexapod: ux, uy, uz (mm) and its tilts chi (about x) and phi (about y). The hexapod's
-  translations move along the axes of the turntable's top whatever its tilts, so they sit below the tilts in the
-  stack, and the tilts turn about the point the translations carry (pivots at the origin).
+  (ω, about z), then a hexapod by its real axes: shtx, shty, shtz (mm) below shrx, shry, shrz (about x, y, z), as a
+  pose maps a point to :math:`\vec{t} + \matr{R}\vec{v}`. Its Bliss pseudomotors (ux, uy, uz, chi, phi) are not used:
+  they keep the centre of rotation of chi and phi fixed while translating along the turntable's axes, and no rigid
+  motion that is a function of the readings does both (:math:`\vec{t} = \vec{c} + \matr{R}\vec{s}(\vec{u})` for the
+  fixed centre, :math:`\partial\vec{t}/\partial\vec{u} = \matr{I}` for the translations, so :math:`\matr{R} =
+  \matr{I}`): the pose they give depends on the order of the moves.
 
 For a scanning 3DXRD scan (ω and dty: rot and dty on NSCOPE, diffrz and diffty on TDXRD, omega and diffty on ID03),
 with every other motor at zero, each is :eq:`frm-stack`: the stages that read zero are the identity, and those
