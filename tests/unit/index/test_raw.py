@@ -29,7 +29,8 @@ class TestFitProfiles(unittest.TestCase):
     def test_lines_excluded(self):
         """A profile's background through narrow lines: with the exclusion, the mean over 64 profiles is within 1% of
         the truth (noise ~0.3% for ~40000 counts per profile and ~15 splines); the lines hold ~7%, which a plain
-        least-squares fit would take into the background."""
+        least-squares fit (no exclusion: a median of one bin) takes into the background. The scatter beyond Poisson
+        of a Poisson profile is ~0."""
         g = np.random.default_rng(1)
         T, n, h = 400, 64, 0.02
         t0 = 4.0
@@ -42,13 +43,16 @@ class TestFitProfiles(unittest.TestCase):
             for c in g.integers(10, T - 10, 3):
                 P[j, c - 1 : c + 2] += 300.0
         base = np.zeros(T, bool)
-        fit = ix.raw.fit_profiles(P, N, Bm, 1.0 / (N * truth), base, grow=3)
+        fit = ix.raw.fit_profiles(P, N, Bm, 1.0 / (N * truth), base, grow=3, half=25, rel=0.0)
         est = (fit["coef"] @ Bm.T).mean(0)
         self.assertLess(np.abs(est / truth - 1).max(), 0.01)
-        plain = ix.raw.fit_profiles(P, N, Bm, 1.0 / (N * truth), base, grow=3, n_iter=0)
+        plain = ix.raw.fit_profiles(P, N, Bm, 1.0 / (N * truth), base, grow=3, half=0, rel=0.0)
         self.assertGreater((plain["coef"] @ Bm.T).mean() / truth.mean() - 1, 0.04)  # the lines, kept
-        self.assertFalse(fit["changed"].any())
         self.assertFalse(fit["empty"].any())
+        # a linear background (the running median follows it) with only Poisson scatter: none beyond it
+        flat = g.poisson(N * n * (0.1 + 0.005 * (tc - t0))).astype(float)
+        rel, poisson = ix.raw.profile_scatter(flat, N * n, base, 25)
+        self.assertLess(rel, 0.5 * poisson)
 
 
 def _write_raw(tmp, n_rows=2, n_fr=360):

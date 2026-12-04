@@ -418,7 +418,7 @@ def stage_histogram(
     monitor: str | None = None, dty_source: str = "dataset", frame_dty: bool = True, gridstep: int = 1,
     grid_pad: float = 0.0, saturation: float | None = None, detector_mask: str | None = None, pol_factor: float = 1.0,
     intensity: str = INTENSITY[0], bins: tuple = (B_E, B_O), fit_factor: tuple = (R_E, R_O), source: str = "sparse",
-    bg_knot: float = 1.0, workers: int = 8, check: bool = False, command: str | None = None,
+    bg_knot: float = 2.0, workers: int = 8, check: bool = False, command: str | None = None,
     origin: dict | None = None, log: Callable = print,
 ) -> str:  # fmt: skip
     """Bin an ImageD11 dataset's sparse pixels, or its raw frames, into the indexer's histograms (see :func:`open_dataset`).

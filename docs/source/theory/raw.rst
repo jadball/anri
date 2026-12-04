@@ -111,7 +111,8 @@ Measuring the profile: lines are narrow, the background is wide
 
 Each frame's counts are summed over :math:`\eta` in bins of :math:`2\theta`, the profile :math:`P_{jt}` over
 :math:`N_t` pixels. The background is the smooth part of it: a cubic B-spline in :math:`2\theta` with knots ``bg_knot``
-apart (1° by default), :math:`\ell_j = \mathbf{B} c_j`, fitted by weighted least squares on the bins not excluded,
+apart (2° by default), :math:`\ell_j = \mathbf{B} c_j`, fitted once by weighted least squares on the bins not
+excluded,
 
 .. math::
     :label: raw-profile-fit
@@ -129,33 +130,48 @@ itself.
 
 **Proof:** ``tests/theory/test_raw.py::test_profile_fit_unbiased`` (the normal equations' solution, its expectation,
 symbolically). :func:`anri.index.raw.fit_profiles` is an estimator, with no level-2 check: it is tested on profiles
-with a known background and lines (``tests/unit/test_raw.py``).
+with a known background and lines (``tests/unit/index/test_raw.py``).
 
 **Code:** :func:`anri.index.raw.spline_basis`, :func:`anri.index.raw.fit_profiles`.
 
 Lines are excluded by width, not by position, so that no list of phases is needed. Diffraction lines are narrow (the
 rings' widths, :math:`\lesssim 0.5°` in :math:`2\theta`); the background varies over degrees. :math:`X_j` holds:
 
-- every ring of the indexed phase in the profile's range: within its tolerance plus a bin for the rings used, within
-  the largest tolerance for the others;
-- every bin whose count stands above the fit by :math:`z = 3` standard deviations plus 2 % of the fit,
-  :math:`P_{jt} - N_t\ell_j(t) > 3\sqrt{N_t \ell_j(t)} + 0.02\, N_t \ell_j(t)`, and the bins within the largest ring
-  tolerance of it, refitted until :math:`X_j` no longer grows (at most ten times; a bin once excluded stays excluded,
-  so the set only grows and settles; frames still growing at the last refit are logged). This removes another
-  phase's lines and spots, and the tails of bright spots, wherever they are.
+- every ring of the indexed phase in the profile's range (all of them, not only those used): within its tolerance plus
+  a bin for the rings used, within the largest tolerance for the others;
+- every bin that stands above the running median :math:`m_{jt}` of the rate :math:`P_{jt}/N_t` over :math:`\pm 0.5°`
+  (the bins of the first rule left out) by more than three times its spread,
 
-**Anri's choice:** the 2 % floor. A count test alone cannot tell a line from the spline's own misfit once the counts
-are high: the profile summed over the 4320 sampled frames of z45 holds about :math:`5 \times 10^5` counts per bin,
-where :math:`3\sigma` is 0.4 % of the background. Without the floor, every bin the spline missed by more than that was
-excluded with its neighbours, the exclusion spread until no bin was left, and the background came out 0. In one
-frame (about 200 counts a bin) the :math:`3\sigma` term is 21 % and the floor adds 2 %. The price: lines fainter
-than 2 % of the background, besides those under :math:`3\sigma`, stay in it. The log gives the sampled profile's
-relative misfit on the kept bins beside its Poisson part. Where the exclusion leaves a spline without data in a frame,
-that frame's background is the sampled frames' mean profile scaled by one amplitude, fitted on its kept bins (the
-number of such frames is logged); in the mean profile itself the stage refuses.
+  .. math::
+      :label: raw-lines
+
+      P_{jt} - S_{jt} > 3\sqrt{S_{jt} + (s\, S_{jt})^2}, \qquad S_{jt} = N_t\, m_{jt},
+
+  Poisson and the background's own bin-to-bin scatter :math:`s` together, and the bins within the narrowest ring
+  tolerance of it (a line's own width). This removes another phase's lines and spots, and the tails of bright
+  spots, wherever they are.
+
+**Definition:** the lines. **Code:** :func:`anri.index.raw.fit_profiles`, :func:`anri.index.raw.profile_scatter`.
+
+A median over :math:`\pm 0.5°` is not moved by lines narrower than half its window, so it finds them before any fit;
+a least-squares fit that starts with the lines in it is pulled towards them, and an exclusion refitted from it spread
+on z45 until no bin was left. Here the spline is fitted once, after the exclusion.
+
+**Anri's choice:** the scatter :math:`s` is measured, once, on the sampled frames' summed profile: the robust spread
+(1.4826 times the median absolute deviation) of its rate about the running median, Poisson's part removed in
+quadrature. On z45 of Ni_ST_B, a superalloy with several minor phases, it is 3.4 % (Poisson 0.44 %): weak lines
+everywhere, which a count test alone would have excluded bin after bin. They are light the indexed phase cannot
+explain, under its rings as between them, and stay in the background; only lines standing out of that scatter are
+removed. In one frame (about 200 counts a bin) Poisson dominates and :math:`s` hardly matters.
+
+**Anri's choice:** knots 2° apart. The phase's ring windows leave gaps without data (311 and 222 of Ni together
+cover 1.1° on z45); a spline of knots 1° apart bulged by 25 % in such a gap where one of knots 2° apart followed the
+data on both sides. The background varies over degrees. Where a frame's exclusion leaves a spline without data, that
+frame's background is the sampled frames' mean profile scaled by one amplitude, fitted on its kept bins (the number
+of such frames is logged); in the mean profile itself the stage refuses.
 
 The second rule depends on the data, and takes the upward fluctuations of the background with the lines. For a
-Gaussian count of standard deviation :math:`\sigma`, a cut at :math:`z` keeps the mean
+Gaussian count of standard deviation :math:`\sigma` about the median, a cut at :math:`z` keeps the mean
 
 .. math::
     :label: raw-clip-bias
@@ -163,13 +179,14 @@ Gaussian count of standard deviation :math:`\sigma`, a cut at :math:`z` keeps th
     \operatorname{E}[Z \mid Z \le z] = -\frac{\varphi(z)}{\Phi(z)}, \qquad -0.00444\,\sigma \text{ at } z = 3,
 
 with :math:`\varphi` and :math:`\Phi` the standard normal density and distribution. Averaged over the bins of a knot
-interval, the background is low by :math:`0.0044\,\sigma`, with :math:`\sigma = \sqrt{N_t \ell}`: :math:`0.0044/\sqrt{N_t
+interval, the background is low by at most :math:`0.0044\,\sigma` (the scatter term raises the cut, which lowers
+the bias), with :math:`\sigma = \sqrt{N_t \ell}`: :math:`0.0044/\sqrt{N_t
 \ell}` of itself: :math:`3 \times 10^{-4}` at 200 counts per bin. A bin of the neighbourhood excluded with it carries no bias: its
 count is independent of the one that excluded it.
 
 **Proof:** ``tests/theory/test_raw.py::test_clip_bias`` (the truncated mean, exactly; its value at 3).
 
-What the width rule cannot remove: lines fainter than :math:`3\sigma` of a profile bin (they raise :math:`\ell` by
+What the width rule cannot remove: lines fainter than the threshold of :eq:`raw-lines` (they raise :math:`\ell` by
 their counts spread over a knot interval), and a continuum of overlapping lines, which at high :math:`2\theta` looks
 like background. A knot interval with no bin left after the known rings' exclusion would make the fit singular: the
 histogram stage refuses such a set of rings (fewer rings, or a smaller ``bg_knot``).

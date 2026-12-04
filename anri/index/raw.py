@@ -28,11 +28,11 @@ from .data import omega_bin, pixel_angles, ring_widths, sample_groups
 
 BG_STEP = 0.02  # deg 2theta: the background profile's bins (raw-background)
 BG_Z = 3.0  # one-sided exclusion of lines from the profile, in standard deviations (raw-clip-bias)
-BG_REL = 0.02  # ... plus this share of the background: the spline's own misfit is not a line (raw-profile-fit)
-BG_ITER = 10  # refits of the exclusion at most
+BG_MEDIAN = 0.5  # deg 2theta: half-width of the running median the lines are found against (raw-profile-fit)
 PROFILE_STEP = 0.002  # deg 2theta: the sampled frames' profile for the ring tolerances (as ring_profile)
 FRAMES_PER_TASK = 96  # frames per worker task
 FIT_CHUNK = 2048  # profiles per call of the profile fit (one compile)
+RING_MERGE = 1e-4  # 1 / angstrom: the phase's reflections this close in d* are one ring (as ring_table's default)
 
 
 # ----------------------------------------------------------------------------------------------------------- pixels
@@ -181,47 +181,45 @@ def spline_basis(t0: float, n_t: int, h: float, knot: float) -> np.ndarray:
     return BSpline.design_matrix(np.clip(x, lo, hi), t, 3).toarray()
 
 
-@partial(jax.jit, static_argnames=("grow", "n_iter"))
+def _running_median(r: jax.Array, half: int) -> jax.Array:
+    """[n, T] each bin's median of r (NaN: no value) over +-half bins; NaN where the window holds no value."""
+    T = r.shape[1]
+    rp = jnp.pad(r, ((0, 0), (half, half)), constant_values=jnp.nan)
+    return jnp.nanmedian(jnp.stack([rp[:, i : i + T] for i in range(2 * half + 1)], 2), 2)
+
+
+@partial(jax.jit, static_argnames=("grow", "half"))
 def _fit_chunk(P: jax.Array, N: jax.Array, Bm: jax.Array, w: jax.Array, base: jax.Array, z: float, rel: float,
-               grow: int, n_iter: int) -> tuple:  # fmt: skip
-    n, T = P.shape
-    K = Bm.shape[1]
+               grow: int, half: int) -> tuple:  # fmt: skip
+    T, K = Bm.shape
     N = jnp.broadcast_to(N, P.shape)
     w = jnp.broadcast_to(w, P.shape)
     keep0 = jnp.broadcast_to(~base, P.shape)
-
-    def solve(keep: jax.Array) -> tuple:
-        W = jnp.where(keep, w, 0.0) * N * N  # (N B)^T W (N B), per profile
-        A = jnp.einsum("tk,nt,tl->nkl", Bm, W, Bm)
-        rhs = jnp.einsum("tk,nt->nk", Bm, jnp.where(keep, w, 0.0) * N * P)
-        empty = jnp.diagonal(A, axis1=1, axis2=2) <= 0
-        A = A + jnp.eye(K, dtype=A.dtype) * empty[:, :, None]  # no data under a spline: its coefficient is 0
-        return jnp.linalg.solve(A, rhs[:, :, None])[:, :, 0], jnp.any(empty, 1)
-
-    def grown(x: jax.Array) -> jax.Array:  # within grow bins of an excluded bin
-        c = jnp.pad(jnp.cumsum(x.astype(jnp.int32), 1), ((0, 0), (1, 0)))
-        i = jnp.arange(T)
-        return (c[:, jnp.clip(i + grow + 1, 0, T)] - c[:, jnp.clip(i - grow, 0, T)]) > 0
-
-    def step(keep: jax.Array) -> jax.Array:
-        c, _ = solve(keep)
-        S = N * (c @ Bm.T)
-        high = (P - S) > z * jnp.sqrt(jnp.maximum(S, 0.0)) + rel * jnp.maximum(S, 0.0)
-        return keep & ~grown(high & keep)  # once excluded, always: the set only shrinks, so it settles
-
-    def body(_: int, s: tuple) -> tuple:
-        keep, _changed = s
-        new = step(keep)
-        return new, jnp.any(new != keep, 1)
-
-    keep, changed = jax.lax.fori_loop(0, n_iter, body, (keep0, jnp.zeros(n, bool)))
-    c, empty = solve(keep)
-    return c, changed, empty, jnp.mean(keep, 1)
+    # the start: the running median of the rate, off the phase's rings (no narrow line can move it)
+    med = _running_median(jnp.where(keep0 & (N > 0), P / jnp.maximum(N, 1e-30), jnp.nan), half)
+    ok = ~jnp.isnan(med)
+    S0 = N * jnp.where(ok, med, 0.0)
+    line = keep0 & ok & ((P - S0) > z * jnp.sqrt(S0 + (rel * S0) ** 2))  # raw-profile-fit's exclusion
+    c = jnp.pad(jnp.cumsum(line.astype(jnp.int32), 1), ((0, 0), (1, 0)))
+    i = jnp.arange(T)
+    keep = keep0 & ~((c[:, jnp.clip(i + grow + 1, 0, T)] - c[:, jnp.clip(i - grow, 0, T)]) > 0)
+    # one weighted least-squares fit on the bins kept
+    W = jnp.where(keep, w, 0.0)
+    A = jnp.einsum("tk,nt,tl->nkl", Bm, W * N * N, Bm)
+    rhs = jnp.einsum("tk,nt->nk", Bm, W * N * P)
+    empty = jnp.diagonal(A, axis1=1, axis2=2) <= 0
+    A = A + jnp.eye(K, dtype=A.dtype) * empty[:, :, None]  # no data under a spline: its coefficient is 0
+    coef = jnp.linalg.solve(A, rhs[:, :, None])[:, :, 0]
+    return coef, jnp.any(empty, 1), jnp.mean(keep, 1), jnp.sum(line, 1)
 
 
-def fit_profiles(P: ArrayLike, N: ArrayLike, Bm: np.ndarray, w: ArrayLike, base: np.ndarray, grow: int,
-                 z: float = BG_Z, rel: float = BG_REL, n_iter: int = BG_ITER, chunk: int = FIT_CHUNK) -> dict:  # fmt: skip
+def fit_profiles(P: ArrayLike, N: ArrayLike, Bm: np.ndarray, w: ArrayLike, base: np.ndarray, grow: int, half: int,
+                 rel: float, z: float = BG_Z, chunk: int = FIT_CHUNK) -> dict:  # fmt: skip
     """Fit each 2theta profile's background, lines excluded by width (:eq:`raw-profile-fit`).
+
+    A bin is a line when it stands above the running median of the rate (over +-``half`` bins, off ``base``) by
+    more than z times its spread, Poisson and the background's own scatter ``rel`` together; it and the bins within
+    ``grow`` of it are left out, and the spline is fitted once, by weighted least squares, to the rest.
 
     Parameters
     ----------
@@ -230,27 +228,32 @@ def fit_profiles(P: ArrayLike, N: ArrayLike, Bm: np.ndarray, w: ArrayLike, base:
     N
         [T] or [n, T] measured pixels per bin
     Bm
-        [T, K] the spline basis (:func:`spline_basis`)
+        [T, K] the basis: splines (:func:`spline_basis`) or any K functions of 2theta
     w
         [T] or [n, T] weights, the inverse Poisson variance of a typical profile
     base
         [T] bins always excluded (the phase's rings)
     grow
-        Bins excluded on each side of a bin above the fit
-    z, rel, n_iter
-        The exclusion's threshold: z standard deviations plus rel of the fit; its refits at most
+        Bins excluded on each side of a line
+    half
+        The running median's half-width, bins
+    rel
+        The background's relative scatter from bin to bin beyond Poisson (:func:`profile_scatter`)
+    z
+        The threshold, in standard deviations
 
     Returns
     -------
     dict
-        "coef" [n, K], "changed" [n] (the exclusion still changed at the last refit), "empty" [n] (a spline without
-        data: its coefficient set to 0), "kept" [n] (share of bins used)
+        "coef" [n, K], "empty" [n] (a spline without data: its coefficient set to 0), "kept" [n] (share of bins
+        used), "lines" [n] (bins found above the median)
     """
     P = np.asarray(P, np.float32)
     n, T = P.shape
     Nf, wf = np.asarray(N, np.float32), np.asarray(w, np.float32)
     per = Nf.ndim == 2
     Bj, base_j = jnp.asarray(Bm, jnp.float32), jnp.asarray(base)
+    chunk = min(chunk, n)
     outs = []
     for s in range(0, n, chunk):
         m = min(chunk, n - s)
@@ -262,10 +265,27 @@ def fit_profiles(P: ArrayLike, N: ArrayLike, Bm: np.ndarray, w: ArrayLike, base:
 
         Nc = pad(Nf) if per else jnp.asarray(Nf)
         wc = pad(wf) if wf.ndim == 2 else jnp.asarray(wf)
-        r = _fit_chunk(pad(P), Nc, Bj, wc, base_j, float(z), float(rel), int(grow), int(n_iter))
+        r = _fit_chunk(pad(P), Nc, Bj, wc, base_j, float(z), float(rel), int(grow), int(half))
         outs.append([np.asarray(x)[:m] for x in r])
-    coef, changed, empty, kept = (np.concatenate([o[i] for o in outs]) for i in range(4))
-    return {"coef": coef, "changed": changed, "empty": empty, "kept": kept}
+    coef, empty, kept, lines = (np.concatenate([o[i] for o in outs]) for i in range(4))
+    return {"coef": coef, "empty": empty, "kept": kept, "lines": lines}
+
+
+def profile_scatter(P: ArrayLike, N: ArrayLike, base: np.ndarray, half: int) -> tuple[float, float]:
+    """Return the relative bin-to-bin scatter of a profile's rate beyond Poisson, and its Poisson part.
+
+    The robust spread (1.4826 x the median absolute deviation) of the rate about its running median, off the phase's
+    rings, less the Poisson spread in quadrature: what a smooth background cannot follow (weak lines, structure).
+    Measured on the sampled frames' summed profile, where Poisson is small, and used by every fit
+    (:func:`fit_profiles`' ``rel``; :eq:`raw-profile-fit`).
+    """
+    P, N = np.asarray(P, float), np.asarray(N, float)
+    r = np.where(~base & (N > 0), P / np.maximum(N, 1e-30), np.nan)
+    med = np.asarray(_running_median(jnp.asarray(r[None], jnp.float32), half))[0]
+    ok = np.isfinite(r) & np.isfinite(med) & (med > 0) & (P > 0)
+    spread = 1.4826 * np.median(np.abs(r[ok] / med[ok] - 1))
+    poisson = float(np.median(1.0 / np.sqrt(P[ok])))
+    return float(np.sqrt(max(spread**2 - poisson**2, 0.0))), poisson
 
 
 def eta_shape(R: np.ndarray, N_et: np.ndarray) -> np.ndarray:
@@ -349,19 +369,28 @@ def raw_histograms(
     t1 = time.perf_counter()
     tth, eta = pixel_tth_eta(geom, shape, d["spatial"])
     log(f"pixel angles: {time.perf_counter() - t1:.0f} s")
-    all_tth = np.asarray(ring_t["tth_all"], float)
+    tth_used_all = np.asarray(ring_t["tth_all"], float)  # every ring up to the last used: the ring widths' neighbours
     used = np.asarray(ring_t["tth"], float)
-    # the background's profile: the rings used, two knots beyond, within what the detector measures
+    # the background's profile: the rings used, a knot interval beyond, within what the detector measures
     on = good.ravel() & np.isfinite(tth)
-    t0 = max(float(used.min()) - 2 * bg_knot, float(tth[on].min()))
-    t_hi = min(float(used.max()) + 2 * bg_knot, float(tth[on].max()))
+    t0 = max(float(used.min()) - bg_knot, float(tth[on].min()))
+    t_hi = min(float(used.max()) + bg_knot, float(tth[on].max()))
     n_t = int(np.ceil((t_hi - t0) / BG_STEP))
+    # every ring of the phase in the profile's range, not only up to the last one used (ring_table's tth_all)
+    from anri.crystal.structure import reflections, rings
+    from anri.diffract.scatter import ds_to_tth
+
+    wl = float(d["geo"]["wavelength"])
+    ds_hi = 2 * np.sin(np.radians(t_hi + 1.0) / 2) / wl
+    with float64():
+        refl = reflections(d["lattice"], d["space_group"], wl, ds_hi)
+        all_tth = np.asarray(ds_to_tth(rings(refl["ds"], RING_MERGE)[1], wl), float)
     tb = np.floor((tth - t0) / BG_STEP).astype(np.int64)
     tb = np.where((tb >= 0) & (tb < n_t), tb, -1)
     ie = np.floor((eta + np.float32(180.0)) / np.float32(b_e)).astype(np.int64) % n_e
 
     # ---- pass 1: a sample of the scans
-    lo_f = float(all_tth[all_tth <= used.max() + 0.5].min()) - 0.5
+    lo_f = float(tth_used_all.min()) - 0.5
     n_f = int(np.ceil((float(used.max()) + 0.5 - lo_f) / PROFILE_STEP))
     fb = np.floor((tth - lo_f) / PROFILE_STEP).astype(np.int64)
     sel_scans = sample_groups(list(range(len(ds["scans"]))))
@@ -384,7 +413,7 @@ def raw_histograms(
         log(f"dead pixels: {int(dead.sum())} at the largest value in every sampled frame, added to the mask")
         good = good & ~dead.reshape(shape)
         on = on & ~dead
-    off, hw = ring_widths(prof, lo_f, PROFILE_STEP, all_tth[all_tth <= used.max() + 0.5])
+    off, hw = ring_widths(prof, lo_f, PROFILE_STEP, tth_used_all)
     off, hw = off[ring_t["index"]], hw[ring_t["index"]]
     tol = np.abs(off) + hw if tth_tol is None else np.full(len(used), tth_tol)
     log(f"ring widths from {len(sel)} frames of {len(sel_scans)} scans: offset / half-width (95%) / tolerance, deg: "
@@ -419,26 +448,23 @@ def raw_histograms(
         msg = (f"the background's splines {k.tolist()} (knots {bg_knot} deg apart from {t0:.3f} deg) have no bin "
                "left between the phase's rings: use fewer rings or a smaller bg_knot")  # fmt: skip
         raise ValueError(msg)
-    grow = int(np.ceil(tol.max() / BG_STEP))
+    grow = int(np.ceil(tol.min() / BG_STEP))  # a line's own width: the narrowest ring's tolerance
+    half = round(BG_MEDIAN / BG_STEP)
     q_all = Q.sum(0, keepdims=True)
-    first = fit_profiles(q_all, N_t, Bm, 1.0 / np.maximum(N_t, 1.0), base, grow)
+    rel, poisson = profile_scatter(q_all[0], N_t, base, half)
+    first = fit_profiles(q_all, N_t, Bm, 1.0 / np.maximum(N_t, 1.0), base, grow, half, rel)
     if first["empty"].any():
         msg = ("the sampled frames' background profile: the line exclusion left a spline without data; look at the "
                "profile before using raw frames here (fewer rings, another bg_knot)")  # fmt: skip
         raise ValueError(msg)
-    if first["changed"].any():
-        log("WARNING: the sampled profile's line exclusion was still growing at its last refit")
     lbar = np.maximum(first["coef"] @ Bm.T, 0.0)[0]  # the sampled frames' rate per pixel
-    S0 = N_t * lbar
-    kept0 = (~base) & (q_all[0] - S0 <= BG_Z * np.sqrt(S0) + BG_REL * S0) & (S0 > 0)
-    log(f"sampled profile: {kept0.mean() * 100:.0f}% of bins kept; relative misfit of the kept bins, median "
-        f"{np.median(np.abs(q_all[0] - S0)[kept0] / S0[kept0]) * 100:.2f}% (Poisson alone "
-        f"{np.median(1 / np.sqrt(S0[kept0])) * 100:.2f}%)")  # fmt: skip
+    log(f"sampled profile: scatter from bin to bin beyond Poisson {rel * 100:.2f}% (Poisson {poisson * 100:.2f}%); "
+        f"{int(first['lines'][0])} bins of lines found, {first['kept'][0] * 100:.0f}% of bins kept")  # fmt: skip
     w_t = 1.0 / np.maximum(N_t * lbar, 1e-6)
     # each eta bin: the mean profile times a quadratic in 2theta (raw-eta-shape)
     u = (tc - (t0 + 0.5 * n_t * BG_STEP)) / (0.5 * n_t * BG_STEP)
     Be = lbar[:, None] * np.stack([np.ones(n_t), u, u * u], 1)
-    eta_fit = fit_profiles(Q, N_et, Be, 1.0 / np.maximum(N_et * lbar, 1e-6), base, grow)
+    eta_fit = fit_profiles(Q, N_et, Be, 1.0 / np.maximum(N_et * lbar, 1e-6), base, grow, half, rel)
     R = eta_fit["coef"] @ Be.T
     no_data = eta_fit["empty"]
     R[no_data] = lbar  # no measured pixel off the rings in this eta bin: g = 1
@@ -475,15 +501,14 @@ def raw_histograms(
                 detector=detector, saturation=saturation)  # fmt: skip
 
     t1 = time.perf_counter()
-    fit = fit_profiles(P, N_t, Bm, w_t, base, grow)
+    fit = fit_profiles(P, N_t, Bm, w_t, base, grow, half, rel)
     bad = np.flatnonzero(fit["empty"])
     if len(bad):  # a spline without data in a frame: the mean profile, scaled by one amplitude, instead
-        amp = fit_profiles(P[bad], N_t, lbar[:, None], w_t, base, grow)
+        amp = fit_profiles(P[bad], N_t, lbar[:, None], w_t, base, grow, half, rel)
         fit["coef"][bad] = amp["coef"] * np.linalg.lstsq(Bm, lbar, rcond=None)[0][None, :]
-    log(f"background fits: {n_fr} frames, {time.perf_counter() - t1:.0f} s; exclusion still changing at the last "
-        f"refit in {fit['changed'].mean() * 100:.2f}%, a spline without data in {fit['empty'].mean() * 100:.2f}% (those: the "
-        f"mean profile scaled); "
-        f"bins used per frame {np.median(fit['kept']) * 100:.0f}% (median)")  # fmt: skip
+    log(f"background fits: {n_fr} frames, {time.perf_counter() - t1:.0f} s; a spline without data in "
+        f"{fit['empty'].mean() * 100:.2f}% (those: the mean profile scaled); bins of lines per frame "
+        f"{np.median(fit['lines']):.0f} (median), bins used {np.median(fit['kept']) * 100:.0f}%")  # fmt: skip
 
     # ---- the frames' bins
     with float64():
@@ -556,5 +581,5 @@ def raw_histograms(
             "sino_step": float(n_o * b_o / n_os), "saturated": sat_bins, "ddty": ddty, "exposure": expo,
             "background": {"t0": t0, "step": BG_STEP, "knot": bg_knot, "basis": Bm, "coef": fit["coef"],
                            "exclude": base, "eta_shape": g, "n_t": N_t, "profile_frames": P,
-                           "changed": fit["changed"], "empty": fit["empty"], "kept": fit["kept"],
+                           "lines": fit["lines"], "empty": fit["empty"], "kept": fit["kept"], "scatter": rel,
                            "frame_scan": fr["scan"], "frame_index": fr["index"], "monitor": mon}}  # fmt: skip
