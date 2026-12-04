@@ -1430,9 +1430,16 @@ class TestPhases(unittest.TestCase):
             parfile = anri.io.imaged11.write_pars(os.path.join(tmp, "pars"), PARS, cells)
             anri.io.imaged11.write_dataset(sparse, tmp, "fe", "full", y0=0.0, parfile=parfile)
             cif = os.path.join(os.path.dirname(__file__), "..", "..", "data", "cif", "Fe.cif")
+            p0 = np.asarray(anri.geom.scan.recon_positions(9, 1.0))  # load_mask centres it on the stage's grid
+            sample = ((np.abs(p0[:, 0]) < 4) & (np.abs(p0[:, 1]) < 4)).reshape(9, 9)
+            mask_file = os.path.join(tmp, "sample_mask.npz")
+            ix.mask.save_mask(mask_file, sample, 1.0)
             out = ix.stages.stage_phases(tmp, "fe", "full", os.path.join(tmp, "p.h5"), phases=["Fe", "Cu"],
-                                         cifs={"Fe": cif},
+                                         cifs={"Fe": cif}, mask=mask_file,
                                          tth_max=12.0, log=lambda m: None)  # fmt: skip
+            with h5py.File(out, "r") as h:  # no volume outside the mask
+                self.assertEqual(float(np.abs(h["rho"][()][:, ~h["mask"][()]]).max()), 0.0)
+                self.assertEqual(int(h["mask"][()].sum()), int(sample.sum()))
             # the powder stage reads the detector the same way (the shared helper), check only
             self.assertEqual(ix.stages.stage_powder(tmp, "fe", "full", phase="Fe", check=True, log=lambda m: None), "")
             prov = anri.io.provenance.read_provenance(out)

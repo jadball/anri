@@ -146,7 +146,8 @@ The model spreads each voxel's turn evenly over the omega bins:
 :math:`b_o` the omega bin's width, :math:`x_{ko}` its exposure (frames, relative to a full bin), and :math:`a_{ok}(v)`
 voxel :math:`v`'s share of row :math:`k` at that omega, linear between the two nearest rows as in the indexer
 (:eq:`dif-dty`, :func:`anri.index.mask.backproject`). :math:`\rho` is fitted by MLEM, accelerated by SQUAREM, with
-the indexer's stopping rule (:doc:`likelihood`).
+the indexer's stopping rule (:doc:`likelihood`). Only the sample's voxels are fitted, those of a mask as the indexer's fit takes (:doc:`populations`); the
+others hold no volume, so no light is put in the air around the sample.
 
 **Definition:** the model fitted, its one approximation below (``tests/theory/test_phases.py::test_project_code``:
 :func:`~anri.index.phases.backproject` is :func:`~anri.index.phases.project`'s adjoint).

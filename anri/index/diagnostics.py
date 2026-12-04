@@ -454,7 +454,8 @@ def phase_maps(phases_file: str, fit_file: str | None = None) -> dict:
     -------
     dict
         "names" [n_p]; "rho" [n_p, n, n]; "total" and "material" [n, n], the sample (the fit's mask with a fit, else
-        the voxels holding at least ``MATERIAL`` x the 99th percentile of the total volume); "fraction" [n_p, n, n]
+        the phase map's own mask, else the voxels holding at least ``MATERIAL`` x the 99th percentile of the total
+        volume); "fraction" [n_p, n, n]
         and "unexplained" [n_w, n, n] (the share of the light through each voxel the model leaves out), both NaN
         outside the sample; "windows" [n_w] labels; "left_out" [n_w] (each window's light the model leaves out, a
         share of its data). With a fit, also "main" [n, n] (the main phase's volume) and "indexed" [n, n] (the fit's
@@ -471,13 +472,15 @@ def phase_maps(phases_file: str, fit_file: str | None = None) -> dict:
         rho, frac, unexp = h["rho"][()], h["fraction"][()], h["unexplained"][()]
         lo, hi = h["window_lo"][()], h["window_hi"][()]
         S, mu = h["S"][()], h["model"][()]
+        fitted = h["mask"][()] if "mask" in h else None
         held = {n: (h[f"phase/{n}/window"][()], h[f"phase/{n}/tth"][()]) for n in names}
     labels = []
     for i in range(len(lo)):
         parts = [f"{n} {t:.2f}" for n in prov_names for w, t in zip(*held[n]) if w == i]
         labels.append(f"{lo[i]:.2f}-{hi[i]:.2f}: " + ", ".join(parts))
     total = rho.sum(0)
-    material = total >= MATERIAL * np.percentile(total, 99)
+    # the sample: the phase map's own mask, else where the volume is
+    material = fitted if fitted is not None else total >= MATERIAL * np.percentile(total, 99)
     out = {"names": prov_names, "rho": rho, "fraction": np.where(material[None], frac, np.nan), "total": total,
            "material": material, "unexplained": unexp, "windows": labels,
            "left_out": 1.0 - mu.sum((1, 2)) / np.maximum(S.sum((1, 2)), 1e-30)}  # fmt: skip

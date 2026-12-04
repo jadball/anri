@@ -778,8 +778,8 @@ def stage_phases(
     cifs: dict | None = None, parfile: str | None = None, monitor: str | None = None, dty_source: str = "dataset",
     detector_mask: str | None = None, tth_tol: float | None = None, tth_max: float | None = None,
     ring_merge: float = 1e-4, pol_factor: float = 1.0, intensity: str = INTENSITY[0], omega_bin: float | None = None,
-    y0: float | None = None, grid_pad: float = 0.0, max_iter: int | None = MAX_ITER, rtol: float = RTOL,
-    check: bool = False, command: str | None = None, log: Callable = print,
+    y0: float | None = None, grid_pad: float = 0.0, mask: str | None = None, max_iter: int | None = MAX_ITER,
+    rtol: float = RTOL, check: bool = False, command: str | None = None, log: Callable = print,
 ) -> str:  # fmt: skip
     """Map each phase's volume in every voxel without orientations, from its rings (theory page, phases).
 
@@ -818,6 +818,9 @@ def stage_phases(
         Widen the voxel grid by this on every side (sample units, :func:`anri.index.mask.voxel_grid`): the histogram
         stage's grid for the same value, so that the indexer's maps compare voxel by voxel (rows are not summed: a
         histogram of ``gridstep`` > 1 is on another grid)
+    mask
+        The sample: a mask file (:func:`anri.index.mask.load_mask`, as the fit stage's ``mask``); only its voxels are
+        fitted, the others hold no volume, so no light goes to air. None: every voxel of the grid
     max_iter, rtol
         The MLEM's cap and stopping rule (:func:`anri.index.occupancy.squarem`)
     check
@@ -842,6 +845,7 @@ def stage_phases(
 
     from . import phases as ph
     from .data import detector_coverage, dty_offsets, ring_profile
+    from .mask import load_mask
     from .occupancy import convergence_message
 
     log, lines = recorder(log)
@@ -850,8 +854,8 @@ def stage_phases(
                "cifs": [f"{k}={v}" for k, v in cifs.items()] if cifs else None,
                "parfile": parfile, "monitor": monitor, "dty_source": dty_source, "detector_mask": detector_mask,
                "tth_tol": tth_tol, "tth_max": tth_max, "ring_merge": ring_merge, "pol_factor": pol_factor,
-               "intensity": intensity, "omega_bin": omega_bin, "y0": y0, "grid_pad": grid_pad, "max_iter": max_iter,
-               "rtol": rtol}  # fmt: skip
+               "intensity": intensity, "omega_bin": omega_bin, "y0": y0, "grid_pad": grid_pad, "mask": mask,
+               "max_iter": max_iter, "rtol": rtol}  # fmt: skip
     if not phases:
         msg = "phases: give the phase names in pars.json, the main phase first"
         raise ValueError(msg)
@@ -938,13 +942,17 @@ def stage_phases(
     y0_grid = ds["y0"] if ds["y0"] is not None else sc["dty0"] + 0.5 * (sc["n_rows"] - 1) * sc["ystep"]
     NR = voxel_grid(sc, y0_grid, grid_pad)
     pos = np.asarray(recon_positions(NR, sc["ystep"]), np.float32)
+    sel = np.ones(NR * NR, bool) if mask is None else load_mask(mask, NR, sc["ystep"], log).ravel()
     om = sc["om0"] + (np.arange(n_o) + 0.5) * b_o
     geo = (np.asarray(geom["k_in_lab"]), float(geom["wedge"]), float(geom["chi"]), Y0, sc["dty0"], sc["ystep"])
     scale = (b_o / 360.0) * np.asarray(expo).T  # [n_o, n_k]
-    log(f"voxels: {NR} x {NR} of {sc['ystep']:.6g}; y0 {Y0:.6g}")
-    rho, mu, info = ph.fit(S, M, scale, pos, om, np.asarray(ddty).T, geo, max_iter, rtol, log)
+    log(f"voxels: {NR} x {NR} of {sc['ystep']:.6g}, {sel.sum()} fitted ({mask or 'no mask'}); y0 {Y0:.6g}")
+    rho_s, mu, info = ph.fit(S, M, scale, pos[sel], om, np.asarray(ddty).T, geo, max_iter, rtol, log)
     log(convergence_message("phase MLEM", info, rtol) + f": {info['seconds']:.0f} s")
-    unexp = ph.unexplained(S, mu, pos, om, np.asarray(ddty).T, geo)
+    rho = np.zeros((len(table), NR * NR), rho_s.dtype)  # no volume outside the mask
+    rho[:, sel] = rho_s
+    unexp = np.zeros((len(lo), NR * NR), np.float32)
+    unexp[:, sel] = ph.unexplained(S, mu, pos[sel], om, np.asarray(ddty).T, geo)
     tot = rho.sum(0)
     frac = np.where(tot > 0, rho / np.maximum(tot, 1e-30), 0.0)
     share = {t["name"]: float(r.sum() / max(rho.sum(), 1e-30)) for t, r in zip(table, rho)}
@@ -958,7 +966,7 @@ def stage_phases(
                 "phases": list(phases), "wavelength": wl, "tth_max": tth_top, "omega_bin": b_o, "n_omega": n_o,
                 "y0": Y0, "voxels": NR, "voxel_size": sc["ystep"], "iterations": info["iterations"],
                 "converged": bool(info["converged"]), "detector_mask": mask_file}  # fmt: skip
-    check_out(out, [d["dsfile"], d["sparsefile"], d["parfile"], mask_file, *cifs.values()])
+    check_out(out, [d["dsfile"], d["sparsefile"], d["parfile"], mask_file, mask, *cifs.values()])
     with h5py.File(out, "w") as h:
         write_provenance(h, "phases", None, options, resolved, command)
         write_attrs(h.create_group("geometry"), d["geo"])
@@ -972,6 +980,7 @@ def stage_phases(
         h["rho"] = rho.reshape(len(table), NR, NR)
         h["fraction"] = frac.reshape(len(table), NR, NR)
         h["unexplained"] = unexp.reshape(len(lo), NR, NR)
+        h["mask"] = sel.reshape(NR, NR)
         h.create_dataset("S", data=S.astype(np.float32), compression="lzf", chunks=True)
         h.create_dataset("model", data=mu.astype(np.float32), compression="lzf", chunks=True)
     write_results(out, {**{f"share_{k}": v for k, v in share.items()}, "unexplained_max": float(left.max())})

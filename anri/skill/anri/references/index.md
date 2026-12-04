@@ -147,6 +147,7 @@ phases). Use it when the fit leaves light unexplained, to tell grains the indexe
 | `--phases` | the phases in pars.json that may be in the sample, the main one first: its rings set the windows' widths (`--tth-tol` to fix them) |
 | `--cif` | one per phase: without it a phase's volume is not on the others' scale |
 | `--tth-max` | `--check` logs every window and the rings it holds: a window shared by two phases is split only through their other windows |
+| `--mask` | the sample's mask, as the fit's: without one, air voxels take light the model leaves out and their fractions are noise |
 
 Before believing it: it needs a full turn; a phase whose lines all fall on another's (a coherent precipitate's
 fundamentals) is told apart only by its own lines; a fine-grained phase below the segmentation cut is invisible in
