@@ -284,7 +284,9 @@ detector's distance (the same ray is lit, and every spot moves as if the detecto
 not turn a shift along its own axis). **One scan cannot measure a pivot**, so an instrument's pivots are given, never
 fitted. With chi at zero, a pivot of the wedge (a rotation about :math:`\hat{y}_l`) moves the axis along the beam and
 along itself only (:math:`\hat{a} \cdot (\matr{I} - \matr{R})\vec{p} = 0`), so it does not change :math:`y_0`.
-Pivots matter between scans at different tilts, which :eq:`frm-gonio` relates through the motors' readings.
+Pivots matter between scans at different tilts, which :eq:`frm-gonio` relates through the motors' readings, and in a
+scan that moves a tilt (a rocking scan of the wedge, as in topotomography): there the translation
+:math:`(\matr{I} - \matr{R})\vec{p}` changes from frame to frame, and the data can measure the pivot.
 
 **Stages above ω.** Stages above ω (sample tilts and translations) do not move during a scan. Their product :math:`A`,
 :math:`\vec{v} \mapsto \matr{R}_A \vec{v} + \vec{t}_A`, is one constant rigid motion, and a grain of orientation
