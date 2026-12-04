@@ -4,7 +4,8 @@ The steps, in order (``python -m anri.index`` runs them on an ImageD11 dataset):
 
 1. :func:`data.ring_table` and :func:`data.ring_profile`: the rings, and how wide they are in the data.
 2. :func:`data.histogram_pixels`: the sparse pixels binned once into ``H[ring, eta, omega, row]``, and a row-summed lit
-   map (:func:`data.lit_table`).
+   map (:func:`data.lit_table`); or :func:`raw.raw_histograms`: the raw frames, exact counts with their measured
+   background.
 3. :func:`search.choose_grid`, :func:`search.prune` and :func:`orientations.fit`: an orientation grid
    over the fundamental zone (:func:`anri.crystal.orientation.orientation_grid`), first filtered by completeness with
    tolerances from the grid and the data (:func:`search.match_tolerances`), then kept by the likelihood ratio of a
@@ -30,7 +31,21 @@ orientations (:mod:`phases`), to check the indexer's maps phase by phase. The nu
 their plots in :mod:`anri.index.plots`.
 """
 
-from . import data, diagnostics, drift, local, mask, occupancy, orientations, phases, plots, populations, search, stages
+from . import (
+    data,
+    diagnostics,
+    drift,
+    local,
+    mask,
+    occupancy,
+    orientations,
+    phases,
+    plots,
+    populations,
+    raw,
+    search,
+    stages,
+)
 
 __all__ = [
     "data",
@@ -43,6 +58,7 @@ __all__ = [
     "phases",
     "plots",
     "populations",
+    "raw",
     "search",
     "stages",
 ]

@@ -515,7 +515,7 @@ def _top_block(
 
 def candidates(
     d: jax.Array, pred: tuple, ring_j: jax.Array, pos: jax.Array, scan: dict, dims: tuple, k: int, vb: int,
-    qc: int = 16, log: Callable = print,
+    qc: int = 16, log: Callable = print, bg: jax.Array | None = None,
 ) -> tuple[jax.Array, jax.Array]:  # fmt: skip
     """Pick each voxel's k best orientations by the first MLEM update from unit occupancy.
 
@@ -540,6 +540,9 @@ def candidates(
         Voxels per block and orientations per chunk
     log
         Progress messages
+    bg
+        [n_cells] a known background: the start is then the uniform occupancy c whose signal holds the data's net
+        total, ``c = sum(d - b) / sum(A 1)``, and ``f1 = c A^T(d / (c A 1 + b)) / A^T 1`` (:eq:`lik-candidates-background`)
 
     Returns
     -------
@@ -555,7 +558,12 @@ def candidates(
     jax.block_until_ready(a1)
     log(f"  candidates: A 1 over {blocks.shape[0]} blocks of {vb} voxels: {time.perf_counter() - t0:.1f} s")
     t0 = time.perf_counter()
-    r = jnp.where(a1 > 0, d / jnp.maximum(a1, 1e-30), 0.0)
+    if bg is None:
+        r = jnp.where(a1 > 0, d / jnp.maximum(a1, 1e-30), 0.0)
+    else:  # c A^T(d / (c A 1 + b)): the same ranking as the update from c 1
+        c = jnp.maximum(jnp.sum(d - bg), 0.0) / jnp.maximum(jnp.sum(a1), 1e-30)
+        r = jnp.where(a1 > 0, c * d / jnp.maximum(c * a1 + bg, 1e-30), 0.0)
+        log(f"  candidates: start c = {float(c):.4g} per orientation (signal = the data's total less the background)")
     out = [_top_block(r, b, pred, ring_j, scan, dims, qc, k) for b in blocks]
     f1, cand = jnp.concatenate([o[0] for o in out]), jnp.concatenate([o[1] for o in out])
     jax.block_until_ready(cand)
@@ -626,7 +634,7 @@ PRICE_UNEXPLAINED = 1e20  # the ratio of a recorded bin the model leaves empty: 
 def price(
     d: jax.Array, mu: jax.Array, f: jax.Array, cand: jax.Array, pred: tuple, ring_j: jax.Array, pos: jax.Array,
     scan: dict, dims: tuple, vb: int, qc: int = 16, censor: float = 0.0, saturated: jax.Array | None = None,
-    eps: float = 1e-4, k_new: int = PRICE_NEW, drop: float = PRICE_DROP,
+    eps: float = 1e-4, k_new: int = PRICE_NEW, drop: float = PRICE_DROP, background: bool = False,
 ) -> tuple:  # fmt: skip
     """Price every orientation of every voxel at a fit: the certificate of ls-kkt, and the candidates to add.
 
@@ -640,7 +648,7 @@ def price(
     Parameters
     ----------
     d, mu
-        [n_cells] histogram and the fit's model ``A f``
+        [n_cells] histogram and the fit's model ``A f`` (``A f + b`` with a background)
     f, cand
         [Nv, K] the fit's occupancies and orientation indices, Nv a multiple of vb
     pred, ring_j, pos, scan, dims, vb, qc
@@ -653,6 +661,8 @@ def price(
         At most this many added per voxel per pass
     drop
         Slots holding less than this share of their voxel are free
+    background
+        mu holds a known background: ls-gap is not derived for it, and "gap" is None
 
     Returns
     -------
@@ -679,7 +689,7 @@ def price(
     vals = np.asarray(
         jnp.stack([jnp.max(sv[:, 0]) - 1.0, jnp.sum(sv[:, 0] > 1.0 + eps), jnp.sum(n_add), jnp.sum(no_slot), gap])
     )
-    plain = censor == 0 and (saturated is None or np.size(saturated) == 0)
+    plain = censor == 0 and (saturated is None or np.size(saturated) == 0) and not background
     stats = {"max_score": float(vals[0]), "violating": int(vals[1]), "added": int(vals[2]),
              "no_slot": int(vals[3]), "gap": float(vals[4]) if plain else None}  # fmt: skip
     return c_new, f_new, stats
@@ -927,9 +937,9 @@ def convergence_message(label: str, info: dict, rtol: float) -> str:
 def mlem(
     d: jax.Array, cand: jax.Array, pred: tuple, ring_j: jax.Array, pos: jax.Array, scan: dict, dims: tuple,
     f0: jax.Array, n_iter: int | None, vb: int, log: Callable = print, censor: float = 0.0, callback: Callable | None = None,
-    saturated: jax.Array | None = None, rtol: float = RTOL,
+    saturated: jax.Array | None = None, rtol: float = RTOL, bg: jax.Array | None = None,
 ) -> tuple[jax.Array, dict]:  # fmt: skip
-    """Fit occupancies by MLEM (``f <- f A^T(d / A f) / A^T 1``), accelerated by SQUAREM (:func:`squarem`).
+    """Fit occupancies by MLEM (``f <- f A^T(d / (A f + b)) / A^T 1``), accelerated by SQUAREM (:func:`squarem`).
 
     MLEM is the EM algorithm of emission tomography (Shepp and Vardi, 1982 [1]_; Lange and Carson, 1984 [2]_).
 
@@ -957,6 +967,8 @@ def mlem(
         Indices of the bins holding a saturated pixel, censored from above (:func:`censored_ratio`)
     rtol
         Convergence: the estimated deviance still to fall, relative to the deviance (:func:`squarem`)
+    bg
+        [n_cells] a known background b, added to the model (raw frames: :eq:`lik-background`); None: none
 
     Returns
     -------
@@ -976,9 +988,10 @@ def mlem(
     norm = jnp.maximum(backward(jnp.ones(n_cells, d.dtype), cand, pred, ring_j, pos, scan, dims, vb), 1e-30)
 
     def step(f: jax.Array) -> tuple:  # one MLEM update; the deviance it started from, and its decrease (one transfer)
-        Af = forward(f, cand, pred, ring_j, pos, scan, dims, n_cells, vb)
-        f_new = f * backward(censored_ratio(d, Af, censor, saturated), cand, pred, ring_j, pos, scan, dims, vb) / norm
-        dev, dec = np.asarray(jnp.stack([deviance(d, Af, censor, saturated), step_decrease(f, f_new, norm)]))
+        mu = forward(f, cand, pred, ring_j, pos, scan, dims, n_cells, vb)
+        mu = mu if bg is None else mu + bg
+        f_new = f * backward(censored_ratio(d, mu, censor, saturated), cand, pred, ring_j, pos, scan, dims, vb) / norm
+        dev, dec = np.asarray(jnp.stack([deviance(d, mu, censor, saturated), step_decrease(f, f_new, norm)]))
         return f_new, float(dev), float(dec)
 
     return squarem(step, f0, n_iter, log, callback=callback, rtol=rtol)
@@ -1102,6 +1115,7 @@ def fit_occupancy(
     rtol: float = RTOL,
     price_rounds: int | None = None,
     price_eps: float = 1e-4,
+    bg: ArrayLike | None = None,
 ) -> tuple:
     """Fit sparse occupancies: candidates per voxel, then MLEM until it converges.
 
@@ -1152,6 +1166,9 @@ def fit_occupancy(
         certificate holds (theory page, coarse to fine: ls-kkt). 0: the certificate only. Each round adds
         PRICE_NEW empty slots per voxel, so a candidate the fit still uses is never pushed out; at the end the slots
         are cut back to what the fullest voxel holds, so the returned k may be larger than given
+    bg
+        [n_cells] a known background, as H (raw frames): in the model, the candidates' start and pricing
+        (:eq:`lik-background`); the returned model includes it
     price_eps
         The certificate's precision (:func:`price`): no orientation outside the candidates could lower the deviance by
         more than 2 price_eps per photon it explains
@@ -1172,6 +1189,7 @@ def fit_occupancy(
         raise ValueError(msg)
     k = given[1].shape[1] if given is not None else min(k, pred[0].shape[0])  # top_k needs k <= the orientations
     sat = None if saturated is None or np.size(saturated) == 0 else jnp.asarray(saturated, jnp.int32)
+    bg = None if bg is None else jnp.asarray(bg, H.dtype)
 
     def with_edges(p: np.ndarray) -> np.ndarray:  # positions followed by their edge distances (see system)
         if absorb is None:
@@ -1201,22 +1219,23 @@ def fit_occupancy(
         f0, cand = jnp.asarray(np.where(cand_g >= 0, f_g, 0.0)), jnp.asarray(np.maximum(cand_g, 0))
     else:
         log(f"candidates: {nv} voxels x {pred[0].shape[0]} orientations, the top {k} per voxel")
-        f0, cand = candidates(H, pred, ring_j, pos_p, scan, dims, k, vb_all, qc=qc, log=log)
+        f0, cand = candidates(H, pred, ring_j, pos_p, scan, dims, k, vb_all, qc=qc, log=log, bg=bg)
     log(f"candidates: {time.perf_counter() - t0:.1f} s")
     t0 = time.perf_counter()
     f, info = mlem(H, cand, pred, ring_j, pos_p, scan, dims, f0, n_iter, vb, log=log, censor=censor,
-                   callback=callback, saturated=sat, rtol=rtol)  # fmt: skip
+                   callback=callback, saturated=sat, rtol=rtol, bg=bg)  # fmt: skip
     log(convergence_message("MLEM", info, rtol))
     log(f"MLEM {info['iterations']} iterations: {time.perf_counter() - t0:.1f} s")
     k_fit = cand.shape[1]
     for rnd in range(-1 if price_rounds is None else price_rounds + 1):
         t0 = time.perf_counter()
         mu = forward(f, cand, pred, ring_j, pos_p, scan, dims, H.shape[0], vb)
+        mu = mu if bg is None else mu + bg
         if rnd < (price_rounds or 0):  # room for the additions: a candidate the fit still uses is never pushed out
             f = jnp.concatenate([f, jnp.zeros((f.shape[0], PRICE_NEW), f.dtype)], 1)
             cand = jnp.concatenate([cand, jnp.zeros((cand.shape[0], PRICE_NEW), cand.dtype)], 1)
         cand_n, f_n, stats = price(H, mu, f, cand, pred, ring_j, pos_p, scan, dims, vb_all, qc=qc, censor=censor,
-                                   saturated=sat, eps=price_eps)  # fmt: skip
+                                   saturated=sat, eps=price_eps, background=bg is not None)  # fmt: skip
         last_pass = rnd == price_rounds
         msg = price_message(stats, price_eps)
         if last_pass and stats["added"]:
@@ -1229,7 +1248,7 @@ def fit_occupancy(
         t0 = time.perf_counter()
         # no callback: it records the first fit's iterations, and these would restart at 1
         f, info = mlem(H, cand_n, pred, ring_j, pos_p, scan, dims, f_n, n_iter, vb, log=log, censor=censor,
-                       saturated=sat, rtol=rtol)  # fmt: skip
+                       saturated=sat, rtol=rtol, bg=bg)  # fmt: skip
         cand = cand_n
         log(convergence_message(f"MLEM after pricing {rnd + 1}", info, rtol) + f": {time.perf_counter() - t0:.1f} s")
     if cand.shape[1] > k_fit:  # each voxel's occupied slots first; keep as many columns as the fullest voxel needs
@@ -1241,5 +1260,6 @@ def fit_occupancy(
         log(f"pricing: {k_keep} candidate slots per voxel (from {k_fit})")
     if return_model:
         mu = forward(f, cand, pred, ring_j, pos_p, scan, dims, H.shape[0], vb)
+        mu = mu if bg is None else mu + bg
         return np.asarray(f)[:nv], np.asarray(cand)[:nv], np.asarray(mu)
     return np.asarray(f)[:nv], np.asarray(cand)[:nv]

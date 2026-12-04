@@ -313,8 +313,9 @@ def powder_pattern(
 
 
 def ring_widths(
-    prof: ArrayLike, lo: float, step: float, ring_tth: ArrayLike, frac: float = 0.95, max_hw: float = 0.5
-) -> tuple[np.ndarray, np.ndarray]:
+    prof: ArrayLike, lo: float, step: float, ring_tth: ArrayLike, frac: float = 0.95, max_hw: float = 0.5,
+    background: ArrayLike | None = None,
+) -> tuple[np.ndarray, np.ndarray]:  # fmt: skip
     """Measure each ring's offset and half-width (degrees 2theta) from a 2theta profile.
 
     Each ring is looked at within half the gap to its neighbours (at most ``max_hw``). Background: the median of the
@@ -335,6 +336,9 @@ def ring_widths(
         Fraction of a ring's intensity within the half-width
     max_hw
         Largest half-width considered
+    background
+        The profile's background per bin, measured elsewhere (e.g. raw frames' fitted background,
+        :func:`anri.index.raw.raw_histograms`); default: the median of each window's outer fifth
 
     Returns
     -------
@@ -349,8 +353,11 @@ def ring_widths(
     for r, t in enumerate(ring_tth):
         m = np.abs(x - t) < half[r]
         xr, pr = x[m], prof[m]
-        outer = np.abs(xr - t) > 0.8 * half[r]
-        net = np.maximum(pr - (np.median(pr[outer]) if outer.any() else 0.0), 0.0)
+        if background is not None:
+            net = np.maximum(pr - np.asarray(background)[m], 0.0)
+        else:
+            outer = np.abs(xr - t) > 0.8 * half[r]
+            net = np.maximum(pr - (np.median(pr[outer]) if outer.any() else 0.0), 0.0)
         if net.sum() <= 0:
             hw[r] = half[r]
             continue
@@ -851,6 +858,7 @@ def coarsen_scan(scan: dict, g: int) -> dict:
 def dty_offsets(
     frame_dty: ArrayLike, frame_omega: ArrayLike, ybinedges: ArrayLike, gridstep: int, om0: float, b_o: float, n_o: int,
     dty0: float, ystep: float, bin_dty: ArrayLike | None = None, return_exposure: bool = False,
+    frame_weight: ArrayLike | None = None,
 ) -> np.ndarray | tuple:  # fmt: skip
     """Each histogram row's dty, per omega bin, less its nominal dty: where the beam really was.
 
@@ -879,6 +887,9 @@ def dty_offsets(
         Also return each (row, omega bin)'s exposure: its frames over the usual number (the median over bins with
         frames). Binned by their own dty, a helical scan's frames give some bins none and some two rotations' worth;
         the model must know (``scan["exposure"]``)
+    frame_weight
+        [rows, frames] each frame's flux relative to the reference, monitor / its mean: the exposure
+        is then the bin's summed flux over the usual number of frames (:eq:`raw-exposure`, raw counts). Default 1
 
     Returns
     -------
@@ -902,7 +913,9 @@ def dty_offsets(
     off = np.where(c > 0, s / np.maximum(c, 1), 0.0).reshape(n_rows, n_o)
     if not return_exposure:
         return off
-    return off, (c / max(float(np.median(c[c > 0])), 1.0)).reshape(n_rows, n_o) if np.any(c > 0) else c
+    x = c if frame_weight is None else np.bincount(idx, weights=np.asarray(frame_weight, float)[ok],
+                                                   minlength=n_rows * n_o)  # fmt: skip
+    return off, (x / max(float(np.median(c[c > 0])), 1.0)).reshape(n_rows, n_o) if np.any(c > 0) else x
 
 
 def sample_groups(groups: list, n: int = 9) -> list:

@@ -64,7 +64,8 @@ def children(U: ArrayLike, step: float) -> np.ndarray:
 
 def refine(data: ArrayLike, U: np.ndarray, comp: np.ndarray, step: float, worst: float, refine_to: float, B: ArrayLike,
            rings: dict, geom: dict, bins: tuple, etacut: float, min_lr: float, keep: int, censor: float = 0.0,
-           n_iter: int | None = MAX_ITER, log: Callable = print, rtol: float = RTOL) -> tuple:  # fmt: skip
+           n_iter: int | None = MAX_ITER, log: Callable = print, rtol: float = RTOL,
+           bg: ArrayLike | None = None) -> tuple:  # fmt: skip
     """Refine orientations on the row-summed data until their worst-case error is at most refine_to.
 
     Each round replaces every orientation by its 27 children, fits them all to the row-summed histogram
@@ -81,7 +82,7 @@ def refine(data: ArrayLike, U: np.ndarray, comp: np.ndarray, step: float, worst:
         Their grid's spacing and worst-case distance to the truth (deg)
     refine_to
         Stop when the worst case is at most this (deg)
-    B, rings, geom, bins, etacut, censor
+    B, rings, geom, bins, etacut, censor, bg
         As :func:`anri.index.orientations.fit`
     min_lr, keep
         As the filter stage: likelihood ratio needed, and at most this many orientations
@@ -107,7 +108,9 @@ def refine(data: ArrayLike, U: np.ndarray, comp: np.ndarray, step: float, worst:
         U, comp = children(U, step), np.repeat(comp, N_CHILD)
         step, worst = step / 3, worst / 3
         msgs: list = []  # the fit's last message says how it ended (its per-iteration lines are not logged)
-        _, lr = fit(data, U, B, rings, geom, bins, etacut, n_iter=n_iter, log=msgs.append, censor=censor, rtol=rtol)
+        _, lr = fit(
+            data, U, B, rings, geom, bins, etacut, n_iter=n_iter, log=msgs.append, censor=censor, rtol=rtol, bg=bg
+        )
         kept_ = select_by_likelihood(np.arange(len(U)), lr, min_lr, keep)
         U, comp = U[kept_], comp[kept_]
         log(f"refine: {n_par} orientations -> {n_par * N_CHILD} children {step:.3g} deg apart (worst case "

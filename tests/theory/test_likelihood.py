@@ -571,3 +571,87 @@ def test_fall_against_remaining():
     w = (1 + rho) * (1 + rho**2)
     assert sp.solveset(sp.diff(w, rho) <= 0, rho, sp.Interval(0, 1)) == sp.S.EmptySet  # increasing: w(0)=1, w(1)=4
     assert w.subs(rho, 0) == 1 and w.subs(rho, 1) == 4
+
+
+def test_background_em():
+    """lik-background: with mu = A f + b, the counts split multinomially, E[n_bj | d_b] = d_b a_bj f_j / mu_b; the
+    complete-data likelihood sum n_bj log(a_bj g_j) - a_bj g_j is stationary (and concave) at g = the update; the update
+    is f + f grad(l) / A^T 1 (fixed points: KKT); and the signal's total after it is sum_b d_b (A f)_b / mu_b."""
+    bg = sp.Matrix(sp.symbols("b0:3", positive=True))
+    m = A * f + bg
+    share = [[A[b, j] * f[j] / m[b] for j in range(2)] + [bg[b] / m[b]] for b in range(3)]
+    assert all(is_zero(sp.together(sum(row)) - 1) for row in share)
+    back = A.T * sp.Matrix([d[b] / m[b] for b in range(3)])
+    norm = A.T * sp.ones(3, 1)
+    update = [f[j] * back[j] / norm[j] for j in range(2)]
+    for j in range(2):  # dQ/dg_j = sum_b E[n_bj] / g_j - sum_b a_bj: zero at the update; d2Q/dg_j2 < 0
+        En_j = sum(d[b] * share[b][j] for b in range(3))
+        assert is_zero(sp.together(En_j / update[j] - norm[j]))
+    ll = sum(d[b] * sp.log(m[b]) - m[b] for b in range(3))
+    for j in range(2):
+        assert is_zero(sp.together(update[j] - f[j] - f[j] * sp.diff(ll, f[j]) / norm[j]))
+    signal = A * f
+    total = sum(A[b, 0] * update[0] + A[b, 1] * update[1] for b in range(3))
+    assert is_zero(sp.together(total - sum(d[b] * signal[b] / m[b] for b in range(3))))
+
+
+def test_candidates_scale():
+    """lik-candidates-background: from f = c 1 the first update does not depend on c without background (exactly,
+    symbolically), and does with one (two candidates' scores change ratio with c, at rational values)."""
+    c = sp.Symbol("c", positive=True)
+
+    def first(a: sp.Matrix, dd: sp.Matrix, bg: sp.Matrix) -> list:
+        m = a * sp.Matrix([c, c]) + bg
+        back = a.T * sp.Matrix([dd[b] / m[b] for b in range(3)])
+        nrm = a.T * sp.ones(3, 1)
+        return [c * back[j] / nrm[j] for j in range(2)]
+
+    assert all(is_zero(sp.diff(sp.together(x), c)) for x in first(A, d, sp.zeros(3, 1)))
+    a = sp.Matrix(3, 2, [sp.Rational(k + 1, 4) for k in (0, 5, 2, 1, 4, 3)])
+    dd = sp.Matrix([5, 2, 7])
+    bg = sp.Matrix([1, 3, sp.Rational(1, 2)])
+    f1 = first(a, dd, bg)
+    assert sp.simplify(sp.diff(f1[0] / f1[1], c)).subs(c, 1) != 0
+
+
+def test_candidates_background_code():
+    """candidates with a background against lik-candidates-background, computed from the dense system matrix (each
+    column one voxel's orientation at unit occupancy, from forward): c A^T(d / (c A1 + b)) / A^T 1 with
+    c = sum(d - b) / sum(A1). candidates is float32; each value is a ratio of sums of positive terms (condition 1),
+    each term a product, a quotient and a sum (4 roundings with its share of the sum's), so it is within
+    4 (terms + 4) float32 roundings."""
+    import jax.numpy as jnp
+
+    from anri.index.occupancy import candidates, forward, pad_voxels
+
+    g = rng(61)
+    eta = jnp.asarray([[37.3, -120.6, 151.2], [12.4, 66.0, -95.5]], jnp.float32)
+    om = jnp.asarray([[12.6, 101.3, 260.9], [44.0, 190.7, 300.2]], jnp.float32)
+    pred = (eta, om, jnp.ones((2, 3), bool), jnp.asarray([[1.3, 0.7, 2.1], [0.9, 1.6, 0.5]], jnp.float32))
+    ring_j = jnp.asarray([0, 1, 1], jnp.int32)
+    scan = {"y0": 0.0, "dty0": -4.0, "ystep": 1.0, "n_rows": 9, "om0": 0.0}
+    dims = (10.0, 10.0, 36, 36)
+    n_cells = 2 * 36 * 36 * 9
+    pos = pad_voxels(jnp.asarray([[1.3, -0.7, 0.0], [-2.2, 0.4, 0.0], [0.6, 2.5, 0.0]], jnp.float32), 4)
+    cols = {}
+    for v in range(3):
+        for q in range(2):
+            f = np.zeros((4, 1), np.float32)
+            f[v] = 1.0
+            cand = np.full((4, 1), q, np.int32)
+            cols[v, q] = np.asarray(forward(jnp.asarray(f), jnp.asarray(cand), pred, ring_j, pos, scan, dims, n_cells, 4),
+                                    float)  # fmt: skip
+    A1 = sum(cols.values())
+    d = g.poisson(5 * A1 + 2.0).astype(np.float32)
+    bg = np.full(n_cells, 2.0, np.float32)
+    c = (d - bg).sum() / A1.sum()
+    f1, cand = candidates(jnp.asarray(d), pred, ring_j, pos, scan, dims, 2, 4, qc=1, log=lambda m: None,
+                          bg=jnp.asarray(bg))  # fmt: skip
+    f1, cand = np.asarray(f1), np.asarray(cand)
+    e32 = float(np.finfo(np.float32).eps)
+    for v in range(3):
+        for k in range(2):
+            a = cols[v, int(cand[v, k])]
+            nz = a > 0
+            want = c * (a[nz] * d[nz] / (c * A1[nz] + bg[nz])).sum() / a[nz].sum()
+            assert abs(f1[v, k] - want) <= (nz.sum() + 4) * 4 * e32 * abs(want)

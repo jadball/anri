@@ -199,6 +199,68 @@ whose remainder for a real positive argument is bounded by the first omitted ter
 are at most :math:`c` only if no spot below the group rule's size hid more (:doc:`recording` has the per-pixel model).
 The ratio and the deviance are exact for that observation; the level itself is the approximation.
 
+A known background
+------------------
+
+A histogram of raw frames (:doc:`raw`) holds the background as well as the diffraction, and its background
+:math:`b_B` is measured, not fitted: the model is :math:`\mu_B = (Af)_B + b_B`. Every formula above holds with this
+:math:`\mu`; what changes is MLEM's step and what it keeps.
+
+Split each count into its sources, :math:`d_b = \sum_j n_{bj} + n_{b0}`, with :math:`n_{bj} \sim
+\operatorname{Poisson}(a_{bj} f_j)` from occupancy :math:`j` and :math:`n_{b0} \sim \operatorname{Poisson}(b_b)`
+from the background, all independent. Given :math:`d_b`, the split is multinomial with shares
+:math:`a_{bj}f_j/\mu_b` and :math:`b_b/\mu_b`, so :math:`\operatorname{E}[n_{bj} \mid d_b] = d_b\, a_{bj}
+f_j/\mu_b`; the complete-data likelihood of :math:`f` is :math:`\sum_{b,j} n_{bj}\log(a_{bj}f_j) - a_{bj}f_j`, which
+the expected counts maximise at
+
+.. math::
+    :label: lik-background
+
+    f_j \leftarrow f_j\, \frac{\left[A^T\left(d / (Af + b)\right)\right]_j}{\left[A^T \mathbf{1}\right]_j},
+    \qquad
+    \sum_b \left(A f'\right)_b = \sum_b d_b\, \frac{(Af)_b}{(Af)_b + b_b}.
+
+It is the EM step of this model [Dempster1977]_, so it never decreases the likelihood; its fixed points are the KKT
+points, :math:`f_j [A^T(d/\mu - 1)]_j = 0`, as for :eq:`lik-mlem`. The model's signal no longer takes the data's total
+after an update, only the share of each count its signal is expected to hold: with the background measured, the
+data's total is not the occupancies' to explain. A bin with :math:`b_b > 0` has :math:`\mu_b > 0` whatever :math:`f`:
+the likelihood ratio :eq:`lik-lr` is finite without its floor, and pricing finds no bin the model cannot reach.
+
+**Proof:** ``tests/theory/test_likelihood.py::test_background_em`` (the conditional expectation, the M-step's
+maximum; the update is :math:`f + f\,\nabla\ell/A^T\mathbf{1}` with :math:`\mu = Af + b`; the signal's total).
+
+**Code:** :func:`anri.index.occupancy.mlem`, :func:`anri.index.orientations.fit` (their ``bg``). Both are fits, with no
+level-2 check beyond the update's proof: ``tests/unit/index/test_raw.py`` checks that the deviance never rises, that
+``bg = 0`` is the fit without one, and that the occupancies come out right on a known background.
+
+Pricing's bound on the distance from the optimum (:eq:`ls-gap`) is derived for :math:`\mu = Af`: its dual bound has
+no term for :math:`\sum_b \tilde\rho_b b_b`. With a background it is not reported (as for censored bins); the
+certificate itself, no column scoring above :math:`1 + \epsilon`, holds as before.
+
+The voxel fit's candidates are the first update from a uniform start (:eq:`lik-candidates`). Without background its
+scale does not matter: from :math:`f = c\mathbf{1}`, :math:`c\,[A^T(d/(cA\mathbf{1}))]_j = [A^T(d/A\mathbf{1})]_j`,
+the same for every :math:`c`. With one it does: the share of each count left to the signal,
+:math:`cA\mathbf{1}/(cA\mathbf{1} + b)`, changes with :math:`c`, and so does the ranking. The start is therefore the
+uniform occupancy whose signal holds the data's net total,
+
+.. math::
+    :label: lik-candidates-background
+
+    f^{(1)}_j = c\,\frac{\left[A^T\left(d / (cA\mathbf{1} + b)\right)\right]_j}{\left[A^T\mathbf{1}\right]_j},
+    \qquad
+    c = \frac{\sum_b (d_b - b_b)}{\sum_b (A\mathbf{1})_b},
+
+the update from where a fit that knew nothing else would start: total signal equal to total counts less the
+background.
+
+**Definition:** the start's scale. **Proof** that it matters only with a background:
+``tests/theory/test_likelihood.py::test_candidates_scale``, ``tests/theory/test_likelihood.py::test_candidates_background_code``.
+
+**Code:** :func:`anri.index.occupancy.candidates` (its ``bg``).
+
+**Anri's rule:** no censoring with a background. Raw counts are recorded whatever their value, so every bin is a
+Poisson count (:eq:`raw-sum`) and ``censor`` is 0.
+
 .. _theory_global_fit:
 
 The global orientation fit and the likelihood ratio

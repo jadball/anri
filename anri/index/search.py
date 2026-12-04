@@ -13,6 +13,7 @@ from typing import Callable
 
 import jax
 import jax.numpy as jnp
+import jax.scipy.special
 import numpy as np
 from jax.typing import ArrayLike
 
@@ -26,6 +27,7 @@ from anri.geom.gonio import default_frame, wrap_omega
 from .data import coverage_at, eta_bin, lit_table, omega_bin, scan_bins
 
 GRID_STEPS = (3.0, 2.5, 2.0, 1.5, 1.0)  # tried by choose_grid, coarsest first
+LIT_ALPHA = 1e-3  # raw histograms: share of background-only lit bins taken as lit (raw-lit)
 
 
 @jax.jit
@@ -386,8 +388,13 @@ def predictions(
     return eta, om, use, jnp.where(use, lp * F2[None], 0.0)
 
 
-def lit_map(H_lit: np.ndarray, scan: dict, n_rings: int, lit: float, etacut: float) -> dict:
+def lit_map(H_lit: np.ndarray, scan: dict, n_rings: int, lit: float, etacut: float, bg: ArrayLike | None = None,
+            alpha: float = LIT_ALPHA) -> dict:  # fmt: skip
     """Build the lit map for completeness: bins above lit x the median non-empty bin of the row-summed lit histogram.
+
+    With the background of a raw histogram (``bg``, "bg_lit" of :func:`anri.index.stages.load_histogram`), a bin is
+    lit when its count is unlikely under the background alone: P(n >= H) < ``alpha`` for n ~ Poisson(b)
+    (:eq:`raw-lit`), and ``lit`` is not used.
 
     Parameters
     ----------
@@ -399,8 +406,14 @@ def lit_map(H_lit: np.ndarray, scan: dict, n_rings: int, lit: float, etacut: flo
         Its number of rings
     lit, etacut
         The search stage's options (:func:`anri.index.stages.stage_search`)
+    bg, alpha
+        A raw histogram's background per lit bin, and the share of background-only bins taken as lit
     """
     Hs = jnp.asarray(H_lit).reshape(n_rings, scan["n_e"], scan["n_o"])
-    med = float(jnp.median(Hs[Hs > 0]))
-    return {"table": lit_table(Hs > lit * med), "om0": scan["om0"], "bins": scan_bins(scan, fit=False),
+    if bg is None:
+        lit_bins = Hs > lit * float(jnp.median(Hs[Hs > 0]))
+    else:
+        b = jnp.asarray(bg, Hs.dtype).reshape(Hs.shape)
+        lit_bins = (Hs >= 1) & (jax.scipy.special.gammainc(jnp.maximum(Hs, 1.0), b) < alpha)
+    return {"table": lit_table(lit_bins), "om0": scan["om0"], "bins": scan_bins(scan, fit=False),
             "frame_step": scan["omega_step"], "etacut": etacut}  # fmt: skip

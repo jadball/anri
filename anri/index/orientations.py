@@ -141,6 +141,7 @@ def fit(
     censor: float = 0.0,
     return_model: bool = False,
     rtol: float = RTOL,
+    bg: ArrayLike | None = None,
 ) -> tuple:
     """Fit one occupancy per orientation to a row-summed histogram by MLEM, and score each orientation.
 
@@ -185,6 +186,9 @@ def fit(
     rtol
         Convergence: the estimated deviance still to fall, relative to the deviance
         (:func:`anri.index.occupancy.squarem`); how the fit ended is logged
+    bg
+        A known background, as d (raw frames, rows summed): in the model and the likelihood ratio
+        (:eq:`lik-background`); the returned model includes it
 
     Returns
     -------
@@ -213,20 +217,21 @@ def fit(
     Up = jnp.asarray(np.concatenate([U, np.repeat(U[:1], pad, 0)]).reshape(-1, qc, 3, 3))
     live = jnp.asarray((np.arange(n + pad) < n).reshape(-1, qc), jnp.float32)
     d = jnp.asarray(d, jnp.float32)
+    b = jnp.zeros_like(d) if bg is None else jnp.asarray(bg, jnp.float32)
     F2 = np.repeat(rings.get("F2", np.ones(len(rings["hkls"]))), 2)
     args = (jnp.asarray(B, jnp.float32), jnp.asarray(rings["hkls"]), jnp.asarray(F2, jnp.float32),
             jnp.asarray(rings["ring_j"]), geom, etacut, _coverage(rings))  # fmt: skip
     norm = jnp.maximum(_backward(jnp.ones_like(d), Up, *args, bins), 1e-30)
 
     def step(g: jax.Array) -> tuple:  # one MLEM update; the deviance it started from, and its decrease (one transfer)
-        mu = _forward(g, Up, *args, bins, d.shape[0])
+        mu = _forward(g, Up, *args, bins, d.shape[0]) + b
         g_new = g * _backward(censored_ratio(d, mu, censor), Up, *args, bins) / norm
         dev, dec = np.asarray(jnp.stack([deviance(d, mu, censor), step_decrease(g, g_new, norm)]))
         return g_new, float(dev), float(dec)
 
     g, info = squarem(step, live, n_iter, log, label="orientation MLEM", rtol=rtol)
     log(convergence_message("orientation MLEM", info, rtol))
-    mu = _forward(g, Up, *args, bins, d.shape[0])
+    mu = _forward(g, Up, *args, bins, d.shape[0]) + b
     lr = _likelihood_ratio(d, mu, g, Up, *args, bins, censor)
     if return_model:
         return np.asarray(g).ravel()[:n], np.asarray(lr).ravel()[:n], np.asarray(mu)

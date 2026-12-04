@@ -145,6 +145,14 @@ Completeness ignores intensity, so a decoy whose spots all fall on other grains'
 therefore only removes the hopeless: every grid orientation above chance completeness goes on to a global orientation
 fit, which keeps those that measurably improve the likelihood of the row-summed data (:ref:`theory_global_fit`).
 
+How much completeness can remove depends on the sample, and the data say which case they are. With a single crystal or
+a few large grains, most bins hold no light and chance completeness is low: completeness removes most of the grid.
+With many small, untextured grains, summed over the rows, light falls nearly everywhere, and any orientation's spots
+land on it: on z45 of Ni_ST_B (raw frames, 1° grid) the median, the 99th percentile and the maximum completeness were
+all 1.00. No rule for "lit" changes that; completeness carries no information there. When no orientation is above
+chance, every orientation goes to the global fit, and the likelihood ratio chooses alone; the log says so, and how
+many (the fit's cost grows with the grid: 19.5 million orientations for P-1 at 1°).
+
 **Code:** :func:`anri.index.search.prune`, :func:`anri.index.stages.stage_filter`.
 
 What is left out
