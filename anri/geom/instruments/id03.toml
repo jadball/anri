@@ -9,11 +9,13 @@
 # A stage without a motor holds a calibration offset (e.g. a tilt of the rotation axis). Which motors a scan moves
 # (omega, dty) is the scan's to say, not the instrument's.
 #
-# The Symetrie hexapod on the turntable is read by its real axes, shtx, shty, shtz and shrx, shry, shrz: its pose,
-# a function of those six readings. Bliss's pseudomotors ux, uy, uz, chi and phi keep the centre of rotation of chi
-# and phi fixed while the translations move along the turntable's axes, so the pose they give depends on the order of
-# the moves, not on their readings alone: they are not used. The real axes' names and the order of the rotations are
-# not yet checked against an ID03 master file and the controller.
+# The Symetrie hexapod on the turntable is read by its real axes, shexatx, shexaty, shexatz (mm) and shexarx,
+# shexary, shexarz (deg): its pose, a function of those six readings, which Bliss records (scan 1.1 of a sample on
+# ID03, Nov 2026: the hexapod's object_cs and user_cs both zero, machine and user positions equal). Bliss's
+# pseudomotors are not used. On that sample's ascans of chi and phi (+-5 deg), chi is shexarx and phi shexary (to
+# 1e-4 deg), and both turn about one fixed point of the hexapod frame, (0.159, -0.148, 40.487) mm, to 0.1 um rms; at
+# zero tilt ux, uy, uz are shexatx, shexaty, shexatz less (0.4458, -0.4154, -0.2386) mm. The order of the rotations is
+# not yet checked (it needs chi and phi both non-zero).
 
 name = "ID03"
 description = "ESRF ID03. mu and omega from DCT's esrf_id03 definition, difftz and diffty below mu, and the hexapod by its real axes."
@@ -44,35 +46,35 @@ motor = "omega"
 kind = "rotation"
 axis = [0, 0, 1]
 
-[[stage]]  # hexapod: its real translations, below its real rotations (a pose maps v to t + R v)
-motor = "shtx"
+[[stage]]  # hexapod: its real translations, below its real rotations about its origin (a pose maps v to t + R v)
+motor = "shexatx"
 kind = "translation"
 axis = [1, 0, 0]
 unit = "mm"
 
 [[stage]]
-motor = "shty"
+motor = "shexaty"
 kind = "translation"
 axis = [0, 1, 0]
 unit = "mm"
 
 [[stage]]
-motor = "shtz"
+motor = "shexatz"
 kind = "translation"
 axis = [0, 0, 1]
 unit = "mm"
 
-[[stage]]  # the order of shrx, shry, shrz is not yet checked against the controller's convention
-motor = "shrx"
+[[stage]]  # the order of shexarx, shexary, shexarz is not yet checked against the controller's convention
+motor = "shexarx"
 kind = "rotation"
 axis = [1, 0, 0]
 
 [[stage]]
-motor = "shry"
+motor = "shexary"
 kind = "rotation"
 axis = [0, 1, 0]
 
 [[stage]]
-motor = "shrz"
+motor = "shexarz"
 kind = "rotation"
 axis = [0, 0, 1]
