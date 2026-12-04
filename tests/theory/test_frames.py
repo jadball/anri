@@ -493,6 +493,59 @@ def test_instruments_code():
             agree(vs, gonio.scan_to_sample, lv, frame, vals[om], vals[dty], **t_)
 
 
+def test_path_ewald():
+    """frm-path-ewald: |k + R g|^2 - |k|^2 = 2 k . R g + |g|^2 for a rotation R; for one rotation R_L R_z(q) R_A it is
+    alpha cos q + beta sin q + gamma, with R_z(q) = z z^T + cos q (I - z z^T) + sin q [z]_x."""
+    q = sp.Symbol("q", real=True)
+    k, g = vec("k"), vec("g")
+    R = cayley(vec("r"))
+    assert is_zero((k + R * g).dot(k + R * g) - k.dot(k) - (2 * k.dot(R * g) + g.dot(g)))
+    z = sp.Matrix([0, 0, 1])
+    assert is_zero(rz(q) - (z * z.T + sp.cos(q) * (sp.eye(3) - z * z.T) + sp.sin(q) * skew(z)))
+    R_L, R_A = cayley(vec("l")), cayley(vec("a"))
+    u, w = R_L.T * k, R_A * g
+    alpha = 2 * u.dot((sp.eye(3) - z * z.T) * w)
+    beta = 2 * u.dot(z.cross(w))
+    gamma = 2 * u.dot(z) * z.dot(w) + g.dot(g)
+    f = 2 * k.dot(R_L * rz(q) * R_A * g) + g.dot(g)
+    assert is_zero(f - (alpha * sp.cos(q) + beta * sp.sin(q) + gamma))
+
+
+def test_path_omega():
+    """frm-path-omega: d/dt R(a, q(t)) = q' [a]_x R for a unit axis a; Q [a]_x Q^T = [Q a]_x for a rotation Q; so for
+    two stages d/dt (R_1 R_2) (R_1 R_2)^T = [q_1' a_1 + q_2' R_1 a_2]_x (and by induction for any number)."""
+    t = sp.Symbol("t", real=True)
+    q1, q2 = sp.Function("q1")(t), sp.Function("q2")(t)
+    a = unit(vec("k"))
+    R = rod(a, sp.cos(q1), sp.sin(q1))
+    assert is_zero(R.diff(t) - q1.diff(t) * skew(a) * R)
+    Q, b = cayley(vec("m")), vec("b")
+    assert is_zero(Q * skew(b) * Q.T - skew(Q * b))
+    e = sp.eye(3)
+    for a1, a2 in ((e[:, 2], e[:, 0]), (e[:, 1], e[:, 2])):  # lab axes: exact trigonometry
+        R1, R2 = rod(a1, sp.cos(q1), sp.sin(q1)), rod(a2, sp.cos(q2), sp.sin(q2))
+        Rt = R1 * R2
+        omega = q1.diff(t) * a1 + q2.diff(t) * R1 * a2
+        assert is_zero(Rt.diff(t) * Rt.T - skew(omega))
+
+
+def test_path_lorentz():
+    """frm-path-lorentz: d/dt sqrt(k^2 + f) = f' / (2 k) where f = 0; k_in . (w x (k_out - k_in)) = w . (k_out x k_in);
+    so 2k / |f'| = k / |w . (k_out x k_in)| = 1 / (k |w . (k_in_hat x k_out_hat)|) for |k_out| = |k_in| = k."""
+    t = sp.Symbol("t", real=True)
+    kk = sp.Symbol("k", positive=True)
+    f = sp.Function("f")(t)
+    fp = sp.Symbol("fp", real=True)  # the rate of f at the crossing
+    rate = sp.sqrt(kk**2 + f).diff(t).subs(f.diff(t), fp)
+    assert is_zero(rate.subs(f, 0) - fp / (2 * kk))
+    k_in, k_out, w = vec("i"), vec("o"), vec("w")
+    assert is_zero(k_in.dot(w.cross(k_out - k_in)) - w.dot(k_out.cross(k_in)))
+    # with k_in = k a and k_out = k b for unit a, b: w . (k_out x k_in) = k^2 w . (b x a), and 2k / |2 k^2 w.(b x a)|
+    a, b = unit(vec("p")), unit(vec("s"))
+    assert is_zero(w.dot((kk * b).cross(kk * a)) - kk**2 * w.dot(b.cross(a)))
+    assert is_zero(w.dot(b.cross(a)) + w.dot(a.cross(b)))  # |w . (b x a)| = |w . (a x b)|
+
+
 def test_pivot():
     """frm-pivot: a rotation about a pivot p is the rotation about the origin, then the constant translation
     (I - R) p, which is perpendicular to the axis."""

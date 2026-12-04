@@ -463,6 +463,85 @@ any beam.
 
 **Code:** :func:`anri.diffract.scatter.k_out_to_tth_eta`, :func:`anri.diffract.scatter.tth_eta_to_k_out`.
 
+Scans and paths
+---------------
+
+A scan is a sequence of frames. Over a frame, from :math:`t_0` to :math:`t_1`, each stage's coordinate moves
+linearly, :math:`q_k(t)` (most hold still), and the sample is carried by the stack along the path
+
+.. math::
+    :label: frm-path
+
+    G(t) = M_1(q_1(t))\, M_2(q_2(t)) \cdots M_n(q_n(t)), \qquad
+    \matr{R}(t) = \matr{R}_1(q_1(t)) \cdots \matr{R}_n(q_n(t))
+
+(:eq:`frm-gonio`). Which stages move is the scan's, not the instrument's: a scanning 3DXRD scan turns ω through each
+frame and steps dty between rows (or moves it slowly through them); a box-beam or DCT scan turns ω alone; a
+topotomography scan rocks a tilt through each frame and steps ω between rocks; a raster scan steps translations and
+turns nothing; a general path turns several rotations at once.
+
+**Definition:** a scan's path.
+
+A reflection :math:`\vec{g}_s` of the sample frame is at :math:`\vec{g}(t) = \matr{R}(t)\vec{g}_s` in the lab, and
+diffracts when it meets the Ewald sphere, :math:`|\vec{k}_{\text{in}} + \vec{g}(t)| = |\vec{k}_{\text{in}}|`, that is
+when
+
+.. math::
+    :label: frm-path-ewald
+
+    f(t) = 2\,\vec{k}_{\text{in}} \cdot \matr{R}(t)\vec{g}_s + |\vec{g}_s|^2 = 0;
+    \qquad
+    f = \alpha\cos q + \beta\sin q + \gamma \quad \text{for one rotation},
+
+the second for the one rotation of :eq:`frm-reduce`, with :math:`\vec{u} = \matr{R}_L^T\vec{k}_{\text{in}}`, :math:`\vec{w} = \matr{R}_A\vec{g}_s`,
+:math:`\alpha = 2\,\vec{u} \cdot (\matr{I} - \hat{z}\hat{z}^T)\vec{w}`, :math:`\beta = 2\,\vec{u} \cdot (\hat{z}
+\times \vec{w})` and :math:`\gamma = 2\,(\vec{u} \cdot \hat{z})(\hat{z} \cdot \vec{w}) + |\vec{g}_s|^2`. Translations
+do not enter: they move where a voxel is lit, not when its reflections diffract. With one rotation the crossings are
+the closed-form solutions of a sinusoid (the kernels of :mod:`anri.geom.gonio`); with several, :math:`f` is a sum of
+products of sinusoids in :math:`t`, solved for :math:`t` in each frame by a root search; with none, :math:`f` is
+constant over the frame and no reflection is swept: a static exposure, lit only within the Ewald sphere's width
+(bandwidth and divergence, :doc:`peak_shape`), whose intensity is not a rotation integral.
+
+**Proof:** ``tests/theory/test_frames.py::test_path_ewald``.
+
+The path turns the lab at the angular velocity :math:`\vec{\omega}(t)`, :math:`\dot{\matr{R}}\matr{R}^T =
+[\vec{\omega}]_\times`, which sums each moving stage's rate about its axis as the stages below carry it:
+
+.. math::
+    :label: frm-path-omega
+
+    \vec{\omega}(t) = \sum_k \dot{q}_k\, \matr{R}_1 \cdots \matr{R}_{k-1}\, \hat{a}_k
+    \quad \text{(rotations only)},
+
+since :math:`\dot{\matr{R}}_k = \dot{q}_k [\hat{a}_k]_\times \matr{R}_k` and :math:`\matr{Q}[\hat{a}]_\times\matr{Q}^T =
+[\matr{Q}\hat{a}]_\times` for a proper rotation :math:`\matr{Q}`.
+
+**Proof:** ``tests/theory/test_frames.py::test_path_omega``.
+
+**The Lorentz factor of a path.** A reflection crossing at :math:`t^*` lights for
+:math:`\int \delta(|\vec{k}_{\text{in}} + \vec{g}(t)| - k)\,dt = 2k/|\dot{f}(t^*)|`, with :math:`k =
+|\vec{k}_{\text{in}}|`, since :math:`|\vec{k}_{\text{in}} + \vec{g}| = \sqrt{k^2 + f}` has the rate
+:math:`\dot{f}/2k` at the crossing. There :math:`\vec{g} = \vec{k}_{\text{out}} - \vec{k}_{\text{in}}` and
+:math:`\dot{f} = 2\,\vec{k}_{\text{in}} \cdot (\vec{\omega} \times \vec{g}) = 2\,\vec{\omega} \cdot
+(\vec{k}_{\text{out}} \times \vec{k}_{\text{in}})`, so
+
+.. math::
+    :label: frm-path-lorentz
+
+    \int \delta\big(|\vec{k}_{\text{in}} + \vec{g}(t)| - k\big)\,dt
+    = \frac{1}{k\,\left|\vec{\omega} \cdot (\hat{k}_{\text{in}} \times \hat{k}_{\text{out}})\right|},
+
+the Lorentz factor :eq:`int-lorentz` with the scanned axis :math:`\hat{n}` replaced by the path's angular velocity
+(per unit of :math:`t`), and the constant :math:`1/k`. For one rotation at unit rate, :math:`\vec{\omega} =
+\matr{R}_L\hat{z} = \hat{n}`, and it is :eq:`int-lorentz` over :math:`k`. A path whose angular velocity lies in the
+plane of :math:`\hat{k}_{\text{in}}` and :math:`\hat{k}_{\text{out}}` does not sweep that reflection through the
+sphere at all.
+
+**Proof:** ``tests/theory/test_frames.py::test_path_lorentz``.
+
+**Code:** the one-rotation case only (:mod:`anri.geom.gonio`, :func:`anri.diffract.factors.lorentz`). Paths with
+several rotations, and static frames, are not in the code yet.
+
 Detector frame
 --------------
 
