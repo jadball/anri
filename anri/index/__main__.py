@@ -11,12 +11,14 @@ The indexer runs in five stages, each a subcommand that writes one HDF5 file the
     python -m anri.index run <analysisroot> <sample> <dataset> [options]         all five
     python -m anri.index show <any stage file> [--log]                           how it was made, back to the dataset
     python -m anri.index powder <analysisroot> <sample> <dataset> [options]      -> <sample>_<dataset>_powder.h5, .xye
+    python -m anri.index phases <analysisroot> <sample> <dataset> --phases A,B [options]  -> <sample>_<dataset>_phases.h5
 
 The fit refines the filter's orientations off the search grid and fits the voxels coarse to fine (``--refine-to``,
 ``--levels``); ``--refine-to 0 --levels 0`` fits the grid orientations as they are (for ``python -m anri.calib``).
 ``populations`` also takes the local search files of earlier versions.
 ``powder`` is not a stage of the indexer: it exports the whole scan as a powder pattern (e.g. for phase
-identification, or a Rietveld or Le Bail fit in another program).
+identification, or a Rietveld or Le Bail fit in another program). ``phases`` is not one either: it maps each phase's
+volume per voxel without orientations, to check the indexer's maps phase by phase.
 
 Every option is the stage function's (anri.index.stages): its name, default and help come from there. Options can
 also be given in a TOML parameter file, one table per stage (``--params run.toml``, with ``[histogram]``,
@@ -49,8 +51,10 @@ STAGES = {
     "fit": (_stages.stage_fit, ("filter_file",)),
     "populations": (_stages.stage_populations, ("fit_file",)),
     "powder": (_stages.stage_powder, ()),
+    "phases": (_stages.stage_phases, ()),
 }
 RUN = ("histogram", "search", "filter", "fit", "populations")
+DATASET_STAGES = ("histogram", "powder", "phases")  # read the dataset itself, not a stage file
 # command-line arguments that are not stage options
 NOT_OPTIONS = ("command", "n_cpu", "params", "out", "outdir", "check", "source", "file", "log")
 
@@ -71,13 +75,14 @@ def parser() -> argparse.ArgumentParser:
              "search": "completeness of every orientation of a grid", "filter": "choose the orientations for the map",
              "fit": "occupancies of orientations per voxel, coarse to fine",
              "populations": "orientation populations, TensorMap and entries",
-             "powder": "export the scan as a powder pattern (.h5 and .xye)"}  # fmt: skip
+             "powder": "export the scan as a powder pattern (.h5 and .xye)",
+             "phases": "each phase's volume per voxel, without orientations"}  # fmt: skip
     for name, (func, skip) in STAGES.items():
         q = sub.add_parser(name, parents=[common], help=helps[name])
         if skip:
             q.add_argument("source", help=f"a {skip[0][: -len('_file')]} stage file")
         params.add_options(q, func, skip=skip)
-        if name in ("histogram", "powder"):
+        if name in DATASET_STAGES:
             q.add_argument("--check", action="store_true", help="print the resolved paths and parameters, then stop")
             q.add_argument("--outdir", default=".")
         default = "<sample>_<dataset>_" + name + ".h5 in --outdir" if not skip else f"the source's name with _{name}"
@@ -127,13 +132,13 @@ def main() -> None:
         return func(*first, out, **kwargs, **extra, command=command, origin={"sources": sources, "text": text},
                     log=log)  # fmt: skip
 
-    if cmd in ("histogram", "powder", "run"):
-        name = "powder" if cmd == "powder" else "histogram"
+    if cmd in (*DATASET_STAGES, "run"):
+        name = "histogram" if cmd == "run" else cmd
         kw, _ = params.resolve(STAGES[name][0], given, tables.get(name))
         stem = f"{kw['sample']}_{kw['dataset']}"
         out = getattr(args, "out", None) or os.path.join(args.outdir, f"{stem}_{name}.h5")
         source = call(name, None, out, check=args.check)
-        if args.check or cmd in ("histogram", "powder"):
+        if args.check or cmd in DATASET_STAGES:
             log(f"done in {time.perf_counter() - T0:.0f} s")
             return
     else:

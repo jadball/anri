@@ -136,6 +136,26 @@ part of the turn (reflections at the other directions never recorded for it).
 `python -m anri.index powder <analysisroot> <sample> <dataset>` sums every frame into a powder pattern
 (`_powder.h5` and a `.xye`), e.g. to identify phases or refine a structure elsewhere.
 
+## phases: a map of each phase without orientations (a check, not a stage of the indexer)
+
+`python -m anri.index phases <analysisroot> <sample> <dataset> --phases Ni,Ni3Nb --cifs Ni=Ni.cif,Ni3Nb=Ni3Nb.cif`
+maps each phase's volume per voxel from its rings summed over eta and the turn, with no orientation (theory page:
+phases). Use it when the fit leaves light unexplained, to tell grains the indexer missed from another phase.
+
+| Choice | Look at |
+|---|---|
+| `--phases` | the phases in pars.json that may be in the sample, the main one first: its rings set the windows' widths (`--tth-tol` to fix them) |
+| `--cif` | one per phase: without it a phase's volume is not on the others' scale |
+| `--tth-max` | `--check` logs every window and the rings it holds: a window shared by two phases is split only through their other windows |
+| `--mask` | the sample's mask, as the fit's: without one, air voxels take light the model leaves out and their fractions are noise |
+
+Before believing it: it needs a full turn; a phase whose lines all fall on another's (a coherent precipitate's
+fundamentals) is told apart only by its own lines; a fine-grained phase below the segmentation cut is invisible in
+the sparse data; absorption biases each volume low towards the middle, not the fractions. Read it with
+`anri.index.diagnostics.phase_maps` (give the fit file to set the indexer's occupancy beside the main phase) and
+draw it with `plot_phases`: where the main phase's volume exceeds the indexed occupancy, and where a window's light
+is left out (`unexplained`), the indexer missed something.
+
 ## Reading a stage file
 
 ```python

@@ -67,9 +67,20 @@ def extend(sino: ArrayLike, nf: int) -> np.ndarray:
     return np.concatenate([sino, sino[:, -1:] * w + sino[:, :1] * v], 1)
 
 
-def _rows(pos: jax.Array, k_in: jax.Array, o: jax.Array, d: jax.Array, frame: dict, dty0: float, ystep: float,
-          n_k: int) -> tuple[jax.Array, jax.Array]:  # fmt: skip
-    """Row below each voxel's beam position at omega o, and how far towards the next (``d``: the rows' dty offsets)."""
+def voxel_rows(pos: jax.Array, k_in: jax.Array, o: jax.Array, d: jax.Array, frame: dict, dty0: float, ystep: float,
+               n_k: int) -> tuple[jax.Array, jax.Array]:  # fmt: skip
+    """Return the row below each voxel's beam position at omega ``o``, and how far towards the next.
+
+    The voxel at ``pos`` [Nv, 3] is in the beam at the dty of :func:`anri.geom.gonio.find_dty_for_beam_xy` in the
+    scan's ``frame`` (:func:`anri.geom.gonio.default_frame`); ``d`` [n_k] is each row's offset from its nominal dty at
+    this omega (0 for a step scan). Linear between the two rows: row ``k0`` takes ``1 - t``, row ``k0 + 1`` takes
+    ``t`` (rows outside ``[0, n_k)`` take nothing).
+
+    Returns
+    -------
+    k0, t: jax.Array
+        [Nv] each
+    """
     fk = (find_dty_for_beam_xy(pos, k_in, o, frame) - dty0) / ystep
     fk = fk - d[jnp.clip(jnp.round(fk).astype(jnp.int32), 0, n_k - 1)] / ystep
     k0 = jnp.floor(fk).astype(jnp.int32)
@@ -93,7 +104,7 @@ def backproject(
 
     def step(acc: jax.Array, so: tuple) -> tuple:
         row, o, d = so
-        k0, t = _rows(pos, k_in, o, d, frame, dty0, ystep, n_k)
+        k0, t = voxel_rows(pos, k_in, o, d, frame, dty0, ystep, n_k)
 
         def at(k: jax.Array) -> jax.Array:
             return jnp.where((k >= 0) & (k < n_k), row[jnp.clip(k, 0, n_k - 1)], 0.0)
@@ -232,7 +243,7 @@ def support(
 
     def step(acc: jax.Array, so: tuple) -> tuple:
         row, o, d = so
-        k0, t = _rows(pos, k_in, o, d, frame, dty0, ystep, n_k)
+        k0, t = voxel_rows(pos, k_in, o, d, frame, dty0, ystep, n_k)
         inside = (k0 >= 0) & (k0 + 1 < n_k)
         v = (1 - t) * row[jnp.clip(k0, 0, n_k - 1)] + t * row[jnp.clip(k0 + 1, 0, n_k - 1)]
         return jnp.where(inside, jnp.minimum(acc, v.astype(acc.dtype)), acc), None
@@ -261,7 +272,7 @@ def seen(
     k_in = jnp.asarray((1.0, 0.0, 0.0) if k_in_lab is None else k_in_lab)
 
     def inside(o: jax.Array, d: jax.Array) -> jax.Array:
-        k0, t = _rows(pos, k_in, o, d, frame, dty0, ystep, n_k)
+        k0, t = voxel_rows(pos, k_in, o, d, frame, dty0, ystep, n_k)
         return (k0 + t >= -0.5) & (k0 + t <= n_k - 0.5)
 
     k = n_o // 2 if full_turn else n_o

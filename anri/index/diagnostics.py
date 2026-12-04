@@ -434,3 +434,71 @@ def back_projection(d: dict, y0: float, nr: int | None = None, ddty: ArrayLike |
         log_sino = shift_rows(np.log1p(sino), dd[:, o], sc["ystep"])  # reconstruct takes log1p
         sino = np.expm1(np.maximum(log_sino, 0.0))
     return reconstruct(sino.ravel(), 1, 1, sino.shape[0], plain, b_s, nr)
+
+
+MATERIAL = 0.05  # phase_maps: a voxel holds material if its total volume is at least this x the 99th percentile
+
+
+def phase_maps(phases_file: str, fit_file: str | None = None) -> dict:
+    """Read a phase map (:func:`anri.index.stages.stage_phases`), and set the indexer's map beside it.
+
+    Parameters
+    ----------
+    phases_file
+        A phases stage file
+    fit_file
+        Optional: a fit stage file on the same voxel grid. Its mask is then the sample, and its total occupancy per
+        voxel is set beside the main (first) phase's volume, on one scale
+
+    Returns
+    -------
+    dict
+        "names" [n_p]; "rho" [n_p, n, n]; "total" and "material" [n, n], the sample (the fit's mask with a fit, else
+        the phase map's own mask, else the voxels holding at least ``MATERIAL`` x the 99th percentile of the total
+        volume); "fraction" [n_p, n, n]
+        and "unexplained" [n_w, n, n] (the share of the light through each voxel the model leaves out), both NaN
+        outside the sample; "windows" [n_w] labels; "left_out" [n_w] (each window's light the model leaves out, a
+        share of its data). With a fit, also "main" [n, n] (the main phase's volume) and "indexed" [n, n] (the fit's
+        occupancy times one factor, the ratio of their sums over the fit's mask), both divided by the volume's 99th
+        percentile there, and "indexed_mask" [n, n] (the fit's mask)
+    """
+    import h5py
+
+    from anri.io.provenance import read_provenance
+
+    prov_names = list(read_provenance(phases_file)["resolved"]["phases"])
+    with h5py.File(phases_file, "r") as h:
+        names = list(h["phase"].keys())
+        rho, frac, unexp = h["rho"][()], h["fraction"][()], h["unexplained"][()]
+        lo, hi = h["window_lo"][()], h["window_hi"][()]
+        S, mu = h["S"][()], h["model"][()]
+        fitted = h["mask"][()] if "mask" in h else None
+        held = {n: (h[f"phase/{n}/window"][()], h[f"phase/{n}/tth"][()]) for n in names}
+    labels = []
+    for i in range(len(lo)):
+        parts = [f"{n} {t:.2f}" for n in prov_names for w, t in zip(*held[n]) if w == i]
+        labels.append(f"{lo[i]:.2f}-{hi[i]:.2f}: " + ", ".join(parts))
+    total = rho.sum(0)
+    # the sample: the phase map's own mask, else where the volume is
+    material = fitted if fitted is not None else total >= MATERIAL * np.percentile(total, 99)
+    out = {"names": prov_names, "rho": rho, "fraction": np.where(material[None], frac, np.nan), "total": total,
+           "material": material, "unexplained": unexp, "windows": labels,
+           "left_out": 1.0 - mu.sum((1, 2)) / np.maximum(S.sum((1, 2)), 1e-30)}  # fmt: skip
+    if fit_file is not None:
+        with h5py.File(fit_file, "r") as h:
+            tot, sel = h["f"][()].sum(1), h["mask"][()]
+        nr = rho.shape[1]
+        if tot.size != nr * nr:
+            msg = f"{fit_file}: {int(np.sqrt(tot.size))} voxels per side, the phase map {nr}: not the same grid"
+            raise ValueError(msg)
+        main = rho[0].ravel()
+        scale = main[sel].sum() / max(tot[sel].sum(), 1e-30)  # one factor: the occupancy's units on the volume's
+        norm = max(np.percentile(main[sel], 99), 1e-30)
+        out["indexed"] = (tot * scale / norm).reshape(nr, nr)
+        out["main"] = (main / norm).reshape(nr, nr)
+        out["indexed_mask"] = sel.reshape(nr, nr)
+        # the sample is the fit's mask: fractions and the light left out only there
+        out["material"] = sel.reshape(nr, nr)
+        out["fraction"] = np.where(out["material"][None], frac, np.nan)
+        out["unexplained"] = np.where(out["material"][None], unexp, np.nan)
+    return out

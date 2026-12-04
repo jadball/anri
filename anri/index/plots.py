@@ -776,3 +776,62 @@ def plot_main_population(fig: Figure, completeness: np.ndarray, ipf: np.ndarray 
     else:
         ax[0].set(title="no IPF map (needs ImageD11 and orix)")
     ax[0].set(xticks=[], yticks=[])
+
+
+def plot_phases(fig: Figure, maps: dict) -> Callable:
+    """Draw each phase's volume fraction, and ``update(window)``: where that window's light is left out.
+
+    Fractions are drawn only where the voxel holds material. With a fit beside the phase map
+    (:func:`anri.index.diagnostics.phase_maps` with ``fit_file``), also the main phase's volume less the indexer's
+    occupancy on one scale: positive where the indexer holds less than the phase map, e.g. grains it missed.
+
+    Parameters
+    ----------
+    fig
+        A matplotlib figure
+    maps
+        From :func:`anri.index.diagnostics.phase_maps`
+    """
+    n_p = len(maps["names"])
+    cmp = "indexed" in maps
+    ncol = max(n_p, 2 + cmp)
+    ax = fig.subplots(2, ncol, squeeze=False)
+    first = ax[0, 0]
+    for i, name in enumerate(maps["names"]):
+        im = ax[0, i].imshow(maps["fraction"][i], origin="lower", cmap="viridis", vmin=0, vmax=1)
+        ax[0, i].set(title=f"{name}: volume fraction", xticks=[], yticks=[])
+        if i:
+            ax[0, i].sharex(first)
+            ax[0, i].sharey(first)
+        fig.colorbar(im, ax=ax[0, i], shrink=0.8)
+    for a in ax[0, n_p:]:
+        a.set_axis_off()
+    im_u = ax[1, 0].imshow(np.zeros_like(maps["unexplained"][0]), origin="lower", cmap="magma", vmin=0, vmax=1)
+    ax[1, 0].sharex(first)
+    ax[1, 0].sharey(first)
+    ax[1, 0].set(xticks=[], yticks=[])
+    fig.colorbar(im_u, ax=ax[1, 0], shrink=0.8)
+    n_w = len(maps["windows"])
+    bars = ax[1, 1].bar(np.arange(n_w), maps["left_out"], color="tab:blue")
+    ax[1, 1].set(xlabel="window", ylabel="light left out (share of its data)")
+    if cmp:
+        diff = np.where(maps["indexed_mask"], maps["main"] - maps["indexed"], np.nan)
+        im_d = ax[1, 2].imshow(diff, origin="lower", cmap="RdBu_r", vmin=-1, vmax=1)
+        ax[1, 2].sharex(first)
+        ax[1, 2].sharey(first)
+        ax[1, 2].set(title=f"{maps['names'][0]} volume - indexed occupancy (one scale)", xticks=[], yticks=[])
+        fig.colorbar(im_d, ax=ax[1, 2], shrink=0.8)
+    for a in ax[1, 2 + cmp :]:
+        a.set_axis_off()
+
+    def update(window: int) -> str:
+        w = int(window)
+        im_u.set_data(maps["unexplained"][w])
+        ax[1, 0].set_title(f"window {w}: share left out")
+        for i, b in enumerate(bars):
+            b.set_color("tab:red" if i == w else "tab:blue")
+        fig.canvas.draw_idle()
+        return f"window {maps['windows'][w]}: {maps['left_out'][w]:+.3f} of its light left out"
+
+    update(int(np.argmax(maps["left_out"])))
+    return update
