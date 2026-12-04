@@ -830,12 +830,16 @@ class TestProvenance(unittest.TestCase):
                 recorded.update(opts)
                 path = os.path.join(tmp, f"x_{stage}.h5")
                 with h5py.File(path, "w") as h:  # a filter records how many iterations its fit was allowed
-                    write_provenance(h, stage, source, opts, {"iterations": "until converged"} if stage == "filter" else {})
+                    write_provenance(
+                        h, stage, source, opts, {"iterations": "until converged"} if stage == "filter" else {}
+                    )
                 source = path
             args = parse_args(shlex.split(ix.stages.run_command(source))[3:])
             # a filter with a cap gives that cap; one that recorded prune="likelihood" (now the only filter) the same
-            for name, opts in (("cap_filter", {"max_iter": 50, "rtol": 1e-6}),
-                               ("lr_filter", {"max_iter": 50, "rtol": 1e-6, "prune": "likelihood"})):
+            for name, opts in (
+                ("cap_filter", {"max_iter": 50, "rtol": 1e-6}),
+                ("lr_filter", {"max_iter": 50, "rtol": 1e-6, "prune": "likelihood"}),
+            ):
                 path = os.path.join(tmp, f"{name}.h5")
                 with h5py.File(path, "w") as h:
                     write_provenance(h, "filter", os.path.join(tmp, "x_search.h5"), opts, {"iterations": 50})
@@ -862,12 +866,47 @@ class TestProvenance(unittest.TestCase):
             self.assertEqual(parse_args(shlex.split(ix.stages.run_command(path))[3:]).rings, [9])
         self.assertEqual(args.command, "run")
         for k, v in recorded.items():
-            if k == "save_model":  # not an option of the command line
-                continue
-            if k in ("frame_dty", "absorption"):  # on by default, turned off on the command line
-                self.assertEqual(getattr(args, "no_" + k), not v, msg=k)
-                continue
-            self.assertEqual(getattr(args, k), list(v) if isinstance(v, tuple) else v, msg=k)  # nargs: a list
+            self.assertEqual(getattr(args, k, None), list(v) if isinstance(v, tuple) else v, msg=k)  # None: not given
+
+    def test_run_parameters(self):
+        """show --params gives each stage's table, and run --params resolves every option back from it."""
+        import inspect
+
+        import h5py
+
+        from anri.index.__main__ import STAGES as CLI
+        from anri.index.stages import STAGES
+        from anri.io import params
+        from anri.io.provenance import write_provenance
+
+        values = {"analysisroot": "/data/a b", "sample": "s", "dataset": "d", "tth_tol": 0.02, "frame_dty": False,
+                  "grid": 1.5, "y0": -1.25, "rings": [8, 9, 15], "bins": (1.0, 0.5), "price_rounds": None}  # fmt: skip
+        stage_values = {"filter": {"rtol": 1e-5, "censor": 2.0}, "fit": {"rtol": 1e-7, "censor": None}}
+        with tempfile.TemporaryDirectory() as tmp:
+            source, recorded = None, {}
+            for stage in STAGES:
+                func, skip = CLI[stage]
+                given = {**values, **stage_values.get(stage, {})}
+                given = {k: v for k, v in given.items() if k in inspect.signature(func).parameters}
+                opts, sources, _ = params.record(func, {**{k: o["default"] for k, o in params.options(func, skip).items()},
+                                                        **given}, skip=skip)  # fmt: skip
+                recorded[stage] = opts
+                path = os.path.join(tmp, f"x_{stage}.h5")
+                with h5py.File(path, "w") as h:
+                    write_provenance(h, stage, source, opts, {"iterations": 50} if stage == "filter" else {},
+                                     sources=sources)  # fmt: skip
+                source = path
+            text = ix.stages.run_parameters(source)
+            path = os.path.join(tmp, "run.toml")
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(text)
+            tables, _ = params.read(path)
+        self.assertEqual(set(tables), set(STAGES))
+        for stage, opts in recorded.items():  # the filter and the fit keep their own rtol and censor
+            func, skip = CLI[stage]
+            kwargs, sources = params.resolve(func, {}, tables[stage], skip)
+            self.assertEqual(kwargs, opts, msg=stage)
+            self.assertEqual(set(sources.values()), {"file"}, msg=stage)
 
 
 class TestHalfScanReconstruction(unittest.TestCase):
@@ -916,8 +955,18 @@ class TestDrift(unittest.TestCase):
                     at = y0 - (np.sin(om[o]) * x + np.cos(om[o]) * y)  # the point's dty
                     w = np.exp(-0.5 * ((dty + ddty[:, o] - at) / 0.16) ** 2)  # each row where it really was
                     H[0, e, o] += inten * w / w.sum()
-        scan = {"n_e": 2 * n_e, "n_o": 4 * n_o, "n_rows": n_k, "om0": -180.0, "dty0": dty[0], "ystep": dty[1] - dty[0],
-                "b_e": 0.5, "b_o": 0.25, "r_e": 2, "r_o": 4}
+        scan = {
+            "n_e": 2 * n_e,
+            "n_o": 4 * n_o,
+            "n_rows": n_k,
+            "om0": -180.0,
+            "dty0": dty[0],
+            "ystep": dty[1] - dty[0],
+            "b_e": 0.5,
+            "b_o": 0.25,
+            "r_e": 2,
+            "r_o": 4,
+        }
         return rng.poisson(H).astype(np.float32).ravel(), scan
 
     def test_friedel_pairs(self):
@@ -993,9 +1042,7 @@ class TestDiscMask(unittest.TestCase):
         square = ((np.abs(pos[:, 0]) <= 16) & (np.abs(pos[:, 1]) <= 16)).reshape(nr, nr)  # corners at 22.6 > 20.5
         sino = np.zeros((n_o, 41))
         for i, om in enumerate(-90 + (np.arange(n_o) + 0.5) * b_o):  # chord length of each row: voxels per row
-            dty = np.asarray(
-                find_dty_for_beam_xy(jnp.asarray(pos[square.ravel()]), jnp.array([1.0, 0, 0]), om, frame)
-            )
+            dty = np.asarray(find_dty_for_beam_xy(jnp.asarray(pos[square.ravel()]), jnp.array([1.0, 0, 0]), om, frame))
             sino[i] = np.bincount(np.clip(np.round(dty + 20).astype(int), 0, 40), minlength=41)
         m, _ = ix.mask.support_mask(sino[None, None].ravel(), 1, 1, n_o, scan, b_o, nr, level=0.03)
         self.assertGreater((m & square).sum() / (m | square).sum(), 0.9)  # the square, to about a voxel

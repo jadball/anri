@@ -62,7 +62,14 @@ def read_attrs(group: h5py.Group) -> dict:
 
 
 def write_provenance(
-    h: h5py.File, stage: str, source: str | None, options: dict, resolved: dict, command: str | None = None
+    h: h5py.File,
+    stage: str,
+    source: str | None,
+    options: dict,
+    resolved: dict,
+    command: str | None = None,
+    sources: dict | None = None,
+    parameter_file: str | None = None,
 ) -> str:
     """Write a stage file's provenance group: what made it and from what. Returns the file's new id.
 
@@ -78,6 +85,11 @@ def write_provenance(
         Every option of this stage as given, and every value worked out from the data
     command
         The command line, if run from one
+    sources
+        Where each option came from: "default", "file", "command line" or "call" (:func:`anri.io.params.record`);
+        stored for every option, so an option left out of ``options`` (None) still shows
+    parameter_file
+        The text of the parameter file the options were read from, if any
     """
     file_id = uuid.uuid4().hex
     p = h.create_group("provenance")
@@ -88,6 +100,9 @@ def write_provenance(
         p.attrs["source"] = os.path.abspath(source)
         p.attrs["source_id"] = read_provenance(source)["id"]
     write_attrs(p.create_group("options"), options)
+    write_attrs(p.create_group("sources"), sources or {})
+    if parameter_file is not None:
+        p.attrs["parameter_file"] = parameter_file
     write_attrs(p.create_group("resolved"), resolved)
     p.create_group("results")
     return file_id
@@ -126,15 +141,17 @@ def write_log(path: str, lines: list) -> None:
 
 
 def read_provenance(path: str) -> dict:
-    """Read a stage file's provenance: attributes, with "options", "resolved", "results" as dicts and "log" as a list.
+    """Read a stage file's provenance: its attributes, with its groups as dicts and "log" as a list.
 
-    "log" is empty for a file written before stages kept their log.
+    The groups are "options", "sources", "resolved" and "results".
+    "log" is empty for a file written before stages kept their log, "sources" for one written before they kept them.
+    An option recorded as None is absent from "options" but present in "sources".
     """
     with h5py.File(path, "r") as h:
         p = h["provenance"]
         out = read_attrs(p)
-        for g in ("options", "resolved", "results"):
-            out[g] = read_attrs(p[g])
+        for g in ("options", "sources", "resolved", "results"):
+            out[g] = read_attrs(p[g]) if g in p else {}
         out["log"] = [str(x) for x in p["log"].asstr()[()]] if "log" in p else []
     return out
 
@@ -195,12 +212,19 @@ def show(path: str, log: bool = False) -> str:
         lines.append(f"[{prov['stage']}]")
         lines.append(f"file = {os.path.abspath(p)!r}")
         for k, v in prov.items():
-            if k not in ("stage", "options", "resolved", "results", "log"):
+            if k not in ("stage", "options", "sources", "resolved", "results", "log", "parameter_file"):
                 lines.append(f"{k} = {v!r}")
-        for g in ("options", "resolved", "results"):
+        if prov["sources"]:  # every option, None included, with where it came from
+            lines.append(f"\n[{prov['stage']}.options]")
+            lines += [f"{k} = {prov['options'].get(k)!r}  # {src}" for k, src in prov["sources"].items()]
+        groups = ("resolved", "results") if prov["sources"] else ("options", "resolved", "results")
+        for g in groups:
             if prov[g]:
                 lines.append(f"\n[{prov['stage']}.{g}]")
                 lines += [f"{k} = {v!r}" for k, v in prov[g].items()]
+        if "parameter_file" in prov:
+            lines.append(f"\n[{prov['stage']}.parameter_file]")
+            lines += prov["parameter_file"].rstrip().splitlines()
         if log and prov["log"]:
             lines.append(f"\n[{prov['stage']}.log]")
             lines += prov["log"]

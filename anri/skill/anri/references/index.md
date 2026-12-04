@@ -148,5 +148,14 @@ with h5py.File("<file>.h5", "r") as h:
     f = h["f"][()]  # any dataset named above
 ```
 
-`anri.index.stages.run_command(path)` returns the `python -m anri.index run` command that remakes a file and every
-stage before it.
+Every option of a stage is its function's (`anri.index.stages.stage_fit` and so on): the command line is made from the signature,
+so `-h` shows each option's help and default, and `None` is given as `none` (e.g. `--price-rounds none`). Options
+can also come from a TOML parameter file, one table per stage (`[histogram]`, `[search]`, `[filter]`, `[fit]`,
+`[populations]`, `[powder]`), given with `--params run.toml`; the command line wins over the file, and the file
+over the defaults. A stage file records every option's value and its source (`default`, `file`, `command line` or
+`call`) and the parameter file's text; `python -m anri.index show <file>` prints them.
+
+`python -m anri.index show --params <file>` (or `anri.index.stages.run_parameters(path)`) prints the parameter file
+that remakes a file and every stage before it, one table per stage, for `python -m anri.index run --params`. Prefer
+it to `anri.index.stages.run_command(path)`, the equivalent `run` command line: options with one name in two stages
+(censor, rtol, max_iter: filter and fit) take one value on a command line, the later stage's.
