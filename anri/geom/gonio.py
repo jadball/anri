@@ -7,9 +7,10 @@ from typing import Any
 
 import jax
 import jax.numpy as jnp
+import numpy as np
 from jax.typing import ArrayLike
 
-from anri.maths.rotation import rmat_from_axis_angle, rot_x, rot_y
+from anri.maths.rotation import rmat_from_axis_angle, rot_x, rot_y, rot_z
 
 from .beam import beam_offsets
 
@@ -115,6 +116,110 @@ def stack_to_sample(v_lab: jax.Array, stack: tuple, q: jax.Array) -> jax.Array:
     """
     R, t = stack_motion(stack, q)
     return R.T @ (v_lab - t)
+
+
+def _turn_z_to(axis: tuple) -> np.ndarray | None:
+    """Return a rotation P with P z = axis (NumPy, from a static axis), or None if the axis is z: a turn about z x axis."""
+    a = np.asarray(axis, float) / np.linalg.norm(axis)
+    k = np.cross([0.0, 0.0, 1.0], a)
+    s, c = np.linalg.norm(k), a[2]
+    if s < 1e-12:
+        return None if c > 0 else np.diag([1.0, -1.0, -1.0])  # z, or -z: half a turn about x
+    x, y, z = k / s
+    K = np.array([[0.0, -z, y], [z, 0.0, -x], [-y, x, 0.0]])  # [k / s]_x
+    return np.eye(3) + s * K + (1.0 - c) * K @ K
+
+
+@partial(jax.jit, static_argnames=("stack", "scanned", "dty"))
+def scan_frame(stack: tuple, q: jax.Array, scanned: int, dty: int | None) -> dict:
+    r"""Reduce a stack, for a scan of one rotation stage stepped by one translation below it (:eq:`frm-reduce`).
+
+    Parameters
+    ----------
+    stack
+        Tuple of stages, as :func:`stack_motion`
+    q
+        [n] Stage coordinates, as :func:`stack_motion`. ``q[scanned]`` is ignored; ``q[dty]`` is the dty stage's
+        coordinate at a dty reading of zero, minus its zero offset (``-y0``).
+    scanned
+        Index of the scanned rotation stage (static), e.g. 3 for omega in ``DEFAULT_STACK``
+    dty
+        Index of the stepped translation (static), below ``scanned``, e.g. 0 in ``DEFAULT_STACK``; None if there is
+        none (then ``"d"`` is zero)
+
+    Returns
+    -------
+    frame: dict
+        "R_L" [3, 3] and "t_L" [3]: the motion :math:`L` below the scanned stage; "d" [3]: the direction
+        :math:`\hat{d}` of dty; "R_A" [3, 3] and "t_A" [3]: the motion :math:`A` above. A point is in the lab at
+        ``dty * d + R_L @ R_z(q_s) @ (R_A @ v + t_A) + t_L`` (:func:`scan_to_lab`).
+    """
+    rotation, axis, pivot = stack[scanned]
+    if not rotation:
+        raise ValueError(f"stage {scanned} of the stack is a translation, not a rotation to scan")
+    if dty is not None and (stack[dty][0] or dty >= scanned):
+        raise ValueError(f"stage {dty} of the stack is not a translation below the scanned stage {scanned}")
+    q = jnp.asarray(q)
+    dt = jnp.result_type(q, 1.0)
+    q = q.astype(dt)
+    R_B, t_B = stack_motion(stack[:scanned], q[:scanned])
+    R_T, t_T = stack_motion(stack[scanned + 1 :], q[scanned + 1 :])
+    P = _turn_z_to(axis)
+    p = jnp.asarray(pivot, dt)
+    if dty is None:
+        d = jnp.zeros(3, dt)
+    else:
+        d = stack_motion(stack[:dty], q[:dty])[0] @ jnp.asarray(stack[dty][1], dt)
+    if P is None:
+        R_L, R_A, t_A = R_B, R_T, t_T - p
+    else:
+        P = jnp.asarray(P, dt)
+        R_L, R_A, t_A = R_B @ P, P.T @ R_T, P.T @ (t_T - p)
+    return {"R_L": R_L, "t_L": R_B @ p + t_B, "d": d, "R_A": R_A, "t_A": t_A}
+
+
+@jax.jit
+def scan_to_lab(v_sample: jax.Array, frame: dict, q: ArrayLike, dty: ArrayLike) -> jax.Array:
+    """Place a point of the sample frame in the lab during a scan (:eq:`frm-reduce`).
+
+    Parameters
+    ----------
+    v_sample
+        [3] Point in sample coordinates
+    frame
+        The scan's frame, from :func:`scan_frame`
+    q
+        The scanned stage's coordinate (degrees), e.g. omega
+    dty
+        The dty reading (the dty stage's coordinate plus its zero offset)
+
+    Returns
+    -------
+    v_lab: jax.Array
+        [3] ``dty * d + R_L @ R_z(q) @ (R_A @ v_sample + t_A) + t_L``
+    """
+    v = frame["R_A"] @ v_sample + frame["t_A"]
+    return dty * frame["d"] + frame["R_L"] @ (rot_z(q) @ v) + frame["t_L"]
+
+
+@jax.jit
+def scan_to_sample(v_lab: jax.Array, frame: dict, q: ArrayLike, dty: ArrayLike) -> jax.Array:
+    """Invert :func:`scan_to_lab`.
+
+    Parameters
+    ----------
+    v_lab
+        [3] Point in lab coordinates
+    frame, q, dty
+        As :func:`scan_to_lab`
+
+    Returns
+    -------
+    v_sample: jax.Array
+        [3] ``R_A.T @ (R_z(q).T @ R_L.T @ (v_lab - t_L - dty * d) - t_A)``
+    """
+    v = rot_z(q).T @ (frame["R_L"].T @ (v_lab - frame["t_L"] - dty * frame["d"]))
+    return frame["R_A"].T @ (v - frame["t_A"])
 
 
 def _default_q(v: jax.Array, omega: float, wedge: float, chi: float, dty: float, y0: float) -> jax.Array:

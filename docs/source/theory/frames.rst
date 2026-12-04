@@ -214,6 +214,46 @@ induction the whole stack is :eq:`frm-gonio`, whatever its length. So:
 A motor may move during a frame (ω always, dty in some scans). The stack is then evaluated along the motion, as every
 frame integrates over it.
 
+**A scan.** A scan turns one rotation stage :math:`s` (ω in a rotation scan, a tilt in a rocking scan) and steps one
+translation stage :math:`d` below it between rows (dty), while every other stage holds its reading. Let :math:`s` have
+axis :math:`\hat{a}` and pivot :math:`\vec{p}`, take any rotation :math:`\matr{P}` with :math:`\matr{P}\hat{z} =
+\hat{a}`, and let :math:`d` have direction :math:`\hat{a}_d` and zero offset :math:`y_0`, so that its coordinate is
+:math:`\text{dty} - y_0`. Then a point of the sample frame is in the lab at
+
+.. math::
+    :label: frm-reduce
+
+    \vec{v}_{\text{lab}} = \text{dty}\,\hat{d} + \matr{R}_L \matr{R}_z(q_s) \big(\matr{R}_A \vec{v}_s + \vec{t}_A\big)
+    + \vec{t}_L,
+    \qquad
+    \hat{d} = \matr{R}_1 \cdots \matr{R}_{d-1}\, \hat{a}_d,
+
+with two constant rigid motions, :math:`L = M_1 \cdots M_{s-1}\, T(\vec{p})\, \matr{P}` below the scanned stage and
+:math:`A = \matr{P}^T T(-\vec{p})\, M_{s+1} \cdots M_n` above it (:math:`T(\vec{p})` the translation by
+:math:`\vec{p}`), each evaluated with the dty reading at zero (:math:`q_d = -y_0`). A direction is turned by
+:math:`\matr{R}_L \matr{R}_z(q_s) \matr{R}_A`. It follows from two steps. The dty stage moves to the front:
+:math:`M_d(q_d) = T((\text{dty} - y_0)\hat{a}_d) = T(\text{dty}\,\hat{a}_d)\, M_d(-y_0)`, and by :eq:`frm-carry` the
+stages below carry the translation to :math:`T(\text{dty}\,\hat{d})` in front of them. The scanned stage is
+:math:`M_s = T(\vec{p})\, \matr{R}(\hat{a}, q_s)\, T(-\vec{p})` with :math:`\matr{R}(\hat{a}, q_s) = \matr{P}
+\matr{R}_z(q_s) \matr{P}^T`, as :math:`\matr{P}[\hat{z}]_\times \matr{P}^T = [\matr{P}\hat{z}]_\times` for a proper
+rotation. Another choice of :math:`\matr{P}` is :math:`\matr{P}\matr{R}_z(\phi)`, and :math:`\matr{R}_z(\phi)` commutes
+with :math:`\matr{R}_z(q_s)`, so :math:`L` and :math:`A` change but the product does not.
+
+**Definition:** :math:`L`, :math:`A` and :math:`\hat{d}`. **Proof:** ``tests/theory/test_frames.py::test_reduce`` (for
+stages below, between and above of any rigid motion, and any axis and pivot of the scanned stage),
+``tests/theory/test_frames.py::test_reduce_code``.
+
+**Code:** :func:`anri.geom.gonio.scan_frame` (:math:`L`, :math:`\hat{d}` and :math:`A` from a stack),
+:func:`anri.geom.gonio.scan_to_lab`, :func:`anri.geom.gonio.scan_to_sample`.
+
+So whatever the stack, a scan has the shape of the default stack below: a fixed motion of the sample frame
+(:math:`A`), a turn about :math:`\hat{z}` (the frame of the turntable's top, in which the scanned axis is
+:math:`\hat{z}`), a fixed tilt and offset (:math:`L`), and dty along a fixed direction. Every computation along a scan
+(solving for ω, the dty that lights a voxel, the paths through the sample) is written in that shape once, and the
+stack enters only through :math:`L`, :math:`\hat{d}` and :math:`A`. A stage that does not move during a scan but does
+between its steps (ω in a topotomography scan, which scans a tilt at each ω) changes :math:`A` or :math:`L` from step to
+step.
+
 **Anri's default stack** has four stages, from the floor up: dty, a translation along :math:`\hat{y}_l` with zero
 offset :math:`y_0`; wedge, a rotation about :math:`\hat{y}_l`; chi, a rotation about :math:`\hat{x}_l`; and ω, a
 rotation about :math:`\hat{z}_l`, all with their pivots at the origin. By :eq:`frm-gonio`,
@@ -226,10 +266,12 @@ rotation about :math:`\hat{z}_l`, all with their pivots at the origin. By :eq:`f
 with :math:`\matr{W}`, :math:`\matr{C}`, :math:`\matr{R}` right-handed rotations by wedge, chi and ω, and
 :math:`y_0` the dty at which the rotation axis crosses the beam. A direction is not translated:
 :math:`\vec{g}_{\text{lab}} = \matr{W}\matr{C}\matr{R}(\omega)\,\vec{g}_s`. The inverse is
-:math:`\vec{v}_s = \matr{R}^T\matr{C}^T\matr{W}^T (\vec{v}_{\text{lab}} - (0, \text{dty} - y_0, 0))`.
+:math:`\vec{v}_s = \matr{R}^T\matr{C}^T\matr{W}^T (\vec{v}_{\text{lab}} - (0, \text{dty} - y_0, 0))`. It is
+:eq:`frm-reduce` with ω scanned, :math:`\matr{P} = \matr{I}`, :math:`\matr{R}_L = \matr{W}\matr{C}`,
+:math:`\vec{t}_L = -y_0\hat{y}_l`, :math:`\hat{d} = \hat{y}_l` and :math:`A` the identity.
 
-**Proof:** ``tests/theory/test_frames.py::test_stack_reduces`` (:eq:`frm-gonio` with these four stages),
-``tests/theory/test_frames.py::test_stack_inverse``, ``tests/theory/test_frames.py::test_stack_code``.
+**Proof:** ``tests/theory/test_frames.py::test_stack_reduces`` (:eq:`frm-gonio` with these four stages, and its
+:eq:`frm-reduce`), ``tests/theory/test_frames.py::test_stack_inverse``, ``tests/theory/test_frames.py::test_stack_code``.
 
 **Code:** :func:`anri.geom.gonio.sample_to_lab`, :func:`anri.geom.gonio.lab_to_sample` (:eq:`frm-gonio`'s code,
 with the four stages of ``anri.geom.gonio.DEFAULT_STACK``).
