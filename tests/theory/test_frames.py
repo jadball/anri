@@ -1,11 +1,14 @@
 """Proofs of docs/source/theory/frames.rst: rotations, lattice metrics and B, the UBI, the goniometer stack, the beam
 frame, eta and the detector."""
 
+import json
+import os
+
 import numpy as np
 import sympy as sp
 
 from anri.crystal import lattice
-from anri.geom import beam, detector, gonio
+from anri.geom import beam, detector, gonio, instrument
 from anri.maths import rotation
 from anri.maths.utils import float64
 from tests.theory.common import (
@@ -375,6 +378,63 @@ def test_stack_reduces():
     assert is_zero(R * v + t - stack(v, om, w, ch, dty, y0))
     # frm-reduce with omega scanned: P = I, L = (W C, -y0 y), d = y, A the identity
     assert is_zero(dty * e[:, 1] + ry(w) * rx(ch) * rz(om) * v - y0 * e[:, 1] - stack(v, om, w, ch, dty, y0))
+
+
+def _instrument_file(name: str) -> dict:
+    """An ID11 instrument file, as written (not through anri's reader)."""
+    path = os.path.join(os.path.dirname(gonio.__file__), "instruments", instrument.INSTRUMENTS[name])
+    with open(path) as f:
+        return json.load(f)
+
+
+def _instrument_motion(inst: dict, coords: dict) -> tuple:
+    """frm-gonio for an instrument file's stages, exactly: each at coords[name] (radians; 0 if absent)."""
+    stages = []
+    for st in inst["stages"]:
+        a = sp.Matrix([sp.nsimplify(x) for x in st["axis"]])
+        q = coords.get(st["name"], 0)
+        if st["kind"] == "rotation":
+            p = sp.Matrix([sp.nsimplify(x) for x in st.get("pivot", (0, 0, 0))])
+            stages.append(rot_stage(a, p, sp.cos(q), sp.sin(q)))
+        else:
+            stages.append(trans_stage(a, q))
+    return compose(*stages)
+
+
+def test_instruments():
+    """The ID11 instruments: with every motor but omega and dty at zero, and offsets wedge, chi and -y0 on the wedge,
+    chi and dty stages, each is frm-stack."""
+    v = vec("v")
+    om, w, ch, dty, y0 = sp.symbols("omega w chi dty y0", real=True)
+    for name in instrument.INSTRUMENTS:
+        inst = _instrument_file(name)
+        R, t = _instrument_motion(inst, {inst["omega"]: om, inst["wedge"]: w, inst["chi"]: ch, inst["dty"]: dty - y0})
+        assert is_zero(R * v + t - stack(v, om, w, ch, dty, y0)), name
+
+
+def test_instruments_code():
+    """The ID11 instruments: instrument.frame (offsets from instrument.offsets, every other motor read as zero, or
+    not given) with scan_to_lab, against frm-stack."""
+    v = vec("v")
+    om, w, ch, dty, y0 = sp.symbols("omega w chi dty y0", real=True)
+    lab = stack(v, sp.rad(om), sp.rad(w), sp.rad(ch), dty, y0)
+    r = rng(12)
+    for name in instrument.INSTRUMENTS:
+        inst = instrument.load(name)
+        zeros = {s["motor"]: 0.0 for s in inst["stages"] if s["motor"] is not None}
+        for positions in (None, zeros):
+            vals = dict(zip(v, r.normal(size=3) * 100))
+            vals.update({om: r.uniform(-180, 180), w: r.uniform(-2, 2), ch: r.uniform(-2, 2), dty: r.normal() * 10,
+                         y0: r.normal() * 10})  # fmt: skip
+            vs = np.array([vals[s] for s in v])
+            lv = ev(lab, vals)
+            with float64():
+                frame = instrument.frame(inst, positions, instrument.offsets(inst, vals[w], vals[ch], vals[y0]))
+            # a stage at zero is exact (Rodrigues at 0 is I; a translation by 0 adds 0), so as test_reduce_code with
+            # the four stages of frm-stack: 16 ulps a stage, and scan_to_lab's three products
+            t_ = tol(np.abs(lv).max() + np.abs(vs).max(), 16 * (4 + 2))
+            agree(lv, gonio.scan_to_lab, vs, frame, vals[om], vals[dty], **t_)
+            agree(vs, gonio.scan_to_sample, lv, frame, vals[om], vals[dty], **t_)
 
 
 def test_pivot():

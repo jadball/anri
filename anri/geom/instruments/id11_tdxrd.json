@@ -1,0 +1,20 @@
+{
+  "name": "ID11 TDXRD",
+  "description": "ESRF ID11, 3DXRD station. Stages from the floor up; axes in the lab frame with every stage at zero; pivots in micrometres. chi has no motor: with diffry's zero offset it holds the rotation axis's tilt, fitted in calibration. The pivots of samry and samrx are nominal.",
+  "stages": [
+    {"name": "difftz", "kind": "translation", "axis": [0, 0, 1], "unit": "mm"},
+    {"name": "diffty", "kind": "translation", "axis": [0, 1, 0], "unit": "mm"},
+    {"name": "diffry", "kind": "rotation", "axis": [0, 1, 0], "pivot": [0, 0, 0], "unit": "deg"},
+    {"name": "chi", "kind": "rotation", "axis": [1, 0, 0], "motor": null},
+    {"name": "diffrz", "kind": "rotation", "axis": [0, 0, 1], "pivot": [0, 0, 0], "unit": "deg"},
+    {"name": "samry", "kind": "rotation", "axis": [0, 1, 0], "pivot": [0, 0, 0], "unit": "deg"},
+    {"name": "samrx", "kind": "rotation", "axis": [1, 0, 0], "pivot": [0, 0, 0], "unit": "deg"},
+    {"name": "samtx", "kind": "translation", "axis": [1, 0, 0], "unit": "mm"},
+    {"name": "samty", "kind": "translation", "axis": [0, 1, 0], "unit": "mm"},
+    {"name": "samtz", "kind": "translation", "axis": [0, 0, 1], "unit": "mm"}
+  ],
+  "omega": "diffrz",
+  "dty": "diffty",
+  "wedge": "diffry",
+  "chi": "chi"
+}

@@ -300,6 +300,28 @@ with the four stages of ``anri.geom.gonio.DEFAULT_STACK``).
   It defines its sample frame as the lab frame in a reference configuration (usually the first scan's), not the zero
   configuration: the two differ by the constant motion of the reference configuration, as in :eq:`frm-gauge`.
 
+**Instruments.** An instrument is a stack with its motors: for each stage the motor's name and unit, or no motor. A
+reading is converted to degrees or micrometres when it is read, and a stage with no motor reads zero. Its coordinate is
+the reading plus a calibration offset (the :math:`-m_0` of :eq:`frm-stage`). Four stages have roles: ω (scanned), dty
+(stepped between rows; its offset is :math:`-y_0`), and the two tilts whose offsets are Anri's wedge and chi. The ID11
+stations, from the floor up (all motors right-handed; translations along :math:`\hat{x}_l`, :math:`\hat{y}_l`,
+:math:`\hat{z}_l` as named; pivots at the origin):
+
+- **NSCOPE:** dty (y, µm), wedge (about y, no motor), chi (about x, no motor), rot (ω, about z), px, py, pz (µm, not
+  always present), ntx, nty, ntz (mm).
+- **TDXRD:** difftz (z, mm), diffty (dty, y, mm), diffry (about y, the wedge stage), chi (about x, no motor), diffrz
+  (ω, about z), samry (about y), samrx (about x), samtx, samty, samtz (mm).
+
+With every motor but ω and dty at zero, each is :eq:`frm-stack` with the offsets wedge, chi and :math:`-y_0`: the
+stages that read zero are the identity, and those left are the default stack's. Old files that name only their dty
+motor (ImageD11's ``dtymotor``) are mapped to NSCOPE (``dty``) or TDXRD (``diffty``).
+
+**Definition:** the ID11 instruments (``anri/geom/instruments``). **Proof:**
+``tests/theory/test_frames.py::test_instruments`` (each reduces to :eq:`frm-stack`),
+``tests/theory/test_frames.py::test_instruments_code``.
+
+**Code:** :func:`anri.geom.instrument.load`, :func:`anri.geom.instrument.frame`.
+
 **The beam frame.** For a beam along :math:`\hat{k}` (not vertical, possibly tilted from :math:`\hat{x}_l`), the
 directions across it are horizontal, :math:`\hat{e}_h = \hat{z} \times \hat{k} / |\hat{z} \times \hat{k}|`, and
 vertical, :math:`\hat{e}_v = \hat{k} \times \hat{e}_h`. For a beam along :math:`x` they are :math:`\hat{y}_l` and
