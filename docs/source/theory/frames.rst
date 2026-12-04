@@ -232,7 +232,7 @@ with :math:`\matr{W}`, :math:`\matr{C}`, :math:`\matr{R}` right-handed rotations
 ``tests/theory/test_frames.py::test_stack_inverse``, ``tests/theory/test_frames.py::test_stack_code``.
 
 **Code:** :func:`anri.geom.gonio.sample_to_lab`, :func:`anri.geom.gonio.lab_to_sample` (:eq:`frm-gonio`'s code,
-with the four stages in ``anri.geom.gonio.DEFAULT_AXES``, ``DEFAULT_PIVOTS`` and ``DEFAULT_ROTATION``).
+with the four stages of ``anri.geom.gonio.DEFAULT_STACK``).
 
 .. figure:: figures/frames_gonio.svg
     :width: 100%

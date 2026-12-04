@@ -251,6 +251,7 @@ def test_gonio_code():
     pivots = [sp.Matrix([sp.Rational(int(x), 3) for x in r.integers(-300, 300, 3)]) for _ in kinds]
     A = np.array([[float(x) for x in a] for a in axes])
     P = np.array([[float(x) for x in p] for p in pivots])
+    stack = tuple((turn, tuple(a), tuple(p)) for turn, a, p in zip(kinds, A.tolist(), P.tolist()))
     for _ in range(3):
         qv = r.uniform(-180, 180, len(kinds))
         qv[~np.array(kinds)] = r.normal(size=(~np.array(kinds)).sum()) * 100
@@ -266,17 +267,10 @@ def test_gonio_code():
         # err by at most 16 k ulps of the largest term: |v| plus 2 |p| per rotation and |q| per translation
         scale = np.abs(v).max() + 2 * np.abs(P[list(kinds)]).max() * 3 + np.abs(qv[~np.array(kinds)]).sum()
         t_ = tol(scale, 16 * len(kinds))
-        agree(
-            evaluate(R, {}),
-            lambda *x: gonio.stack_motion(*x)[0],
-            A,
-            P,
-            np.array(kinds),
-            qv,
-            **tol(1.0, 16 * len(kinds)),
-        )
-        agree(lab, gonio.stack_to_lab, v, A, P, np.array(kinds), qv, **t_)
-        agree(v, gonio.stack_to_sample, lab, A, P, np.array(kinds), qv, **t_)
+        rot = evaluate(R, {})
+        agree(rot, lambda *x: gonio.stack_motion(*x)[0], stack, qv, **tol(1.0, 16 * len(kinds)))
+        agree(lab, gonio.stack_to_lab, v, stack, qv, **t_)
+        agree(v, gonio.stack_to_sample, lab, stack, qv, **t_)
 
 
 def test_stage_carried():

@@ -2,26 +2,33 @@
 
 from __future__ import annotations
 
+from functools import partial
 from typing import Any
 
 import jax
 import jax.numpy as jnp
-import numpy as np
 from jax.typing import ArrayLike
 
 from anri.maths.rotation import rmat_from_axis_angle, rot_x, rot_y
 
 from .beam import beam_offsets
 
-# Anri's default stack (frames.rst, frm-stack), from the floor up: dty (a translation along y), wedge (about y), chi
-# (about x), omega (about z), all pivots at the origin. Its coordinates are (dty - y0, wedge, chi, omega).
-DEFAULT_AXES = np.array([[0.0, 1.0, 0.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]])
-DEFAULT_PIVOTS = np.zeros((4, 3))
-DEFAULT_ROTATION = np.array([False, True, True, True])
+# A stack is a tuple of stages from the floor up, each (rotation, axis, pivot): True for a rotation about the unit axis
+# through the pivot, False for a translation along the unit axis (its pivot unused). Plain tuples, so that a stack is a
+# static argument: its structure is fixed per instrument, and only the coordinates q are traced.
+#
+# Anri's default stack (frames.rst, frm-stack): dty (a translation along y), wedge (about y), chi (about x), omega
+# (about z), all pivots at the origin. Its coordinates are (dty - y0, wedge, chi, omega).
+DEFAULT_STACK = (
+    (False, (0.0, 1.0, 0.0), (0.0, 0.0, 0.0)),
+    (True, (0.0, 1.0, 0.0), (0.0, 0.0, 0.0)),
+    (True, (1.0, 0.0, 0.0), (0.0, 0.0, 0.0)),
+    (True, (0.0, 0.0, 1.0), (0.0, 0.0, 0.0)),
+)
 
 
-@jax.jit
-def stack_motion(axes: jax.Array, pivots: jax.Array, rotation: jax.Array, q: jax.Array) -> tuple[jax.Array, jax.Array]:
+@partial(jax.jit, static_argnames="stack")
+def stack_motion(stack: tuple, q: jax.Array) -> tuple[jax.Array, jax.Array]:
     r"""Return the rigid motion of a goniometer stack at given stage coordinates (:eq:`frm-gonio`).
 
     See :ref:`theory_frames` for the stack: stages from the floor up, each a rotation about an axis through a pivot or
@@ -29,15 +36,13 @@ def stack_motion(axes: jax.Array, pivots: jax.Array, rotation: jax.Array, q: jax
 
     Parameters
     ----------
-    axes
-        [n, 3] Unit axis of each rotation stage, unit direction of each translation stage
-    pivots
-        [n, 3] Pivot of each rotation stage (ignored for translations), same units as the translations
-    rotation
-        [n] True for a rotation stage, False for a translation
+    stack
+        Tuple of stages from the floor up, each ``(rotation, axis, pivot)``: ``rotation`` True for a rotation about
+        the unit ``axis`` through ``pivot``, False for a translation along ``axis``. Static (plain tuples of numbers):
+        one compile per stack, e.g. ``DEFAULT_STACK``.
     q
-        [n] Stage coordinates: degrees for rotations, length for translations. Vectorise over frames with
-        ``jax.vmap``.
+        [n] Stage coordinates: degrees for rotations, length for translations (the pivots' unit). Vectorise over
+        frames with ``jax.vmap``.
 
     Returns
     -------
@@ -49,33 +54,38 @@ def stack_motion(axes: jax.Array, pivots: jax.Array, rotation: jax.Array, q: jax
     Notes
     -----
     Each stage is :math:`M_k(q_k)\vec{v} = \vec{p}_k + \matr{R}(\hat{a}_k, q_k)(\vec{v} - \vec{p}_k)` or
-    :math:`\vec{v} + q_k\hat{a}_k` (:eq:`frm-stage`), and the stack is :math:`M_1 \cdots M_n`. The number of stages
-    is static: the product is unrolled, and compiles once per stack length.
+    :math:`\vec{v} + q_k\hat{a}_k` (:eq:`frm-stage`), and the stack is :math:`M_1 \cdots M_n`. The product is unrolled
+    from the static stack: a translation adds no matrix, a pivot at the origin no term, and the axes are constants.
     """
     q = jnp.asarray(q)
     dt = jnp.result_type(q, 1.0)
-    axes, pivots = jnp.asarray(axes, dt), jnp.asarray(pivots, dt)
-    eye = jnp.eye(3, dtype=dt)
-    turn = jnp.asarray(rotation, bool)
-    R_k = jnp.where(turn[:, None, None], rmat_from_axis_angle(axes, q), eye)
-    t_k = jnp.where(turn[:, None], pivots - jnp.einsum("kij,kj->ki", R_k, pivots), q[:, None] * axes)
-    R, t = eye, jnp.zeros(3, dt)
-    for k in range(axes.shape[0]):  # M_1 ... M_n: the stage below acts last
-        R, t = R @ R_k[k], R @ t_k[k] + t
-    return R, t
+    R, t = None, jnp.zeros(3, dt)
+    for k, (rotation, axis, pivot) in enumerate(stack):  # M_1 ... M_n: the stage below acts last
+        a = jnp.asarray(axis, dt)
+        if rotation:
+            R_k = rmat_from_axis_angle(a, q[k])
+            t_k = None
+            if any(pivot):
+                p = jnp.asarray(pivot, dt)
+                t_k = p - R_k @ p
+        else:
+            R_k, t_k = None, q[k] * a
+        if t_k is not None:
+            t = t + (t_k if R is None else R @ t_k)
+        if R_k is not None:
+            R = R_k if R is None else R @ R_k
+    return (jnp.eye(3, dtype=dt) if R is None else R), t
 
 
-@jax.jit
-def stack_to_lab(
-    v_sample: jax.Array, axes: jax.Array, pivots: jax.Array, rotation: jax.Array, q: jax.Array
-) -> jax.Array:
+@partial(jax.jit, static_argnames="stack")
+def stack_to_lab(v_sample: jax.Array, stack: tuple, q: jax.Array) -> jax.Array:
     """Place a point of the sample frame in the lab: :eq:`frm-gonio`, ``R @ v_sample + t`` of :func:`stack_motion`.
 
     Parameters
     ----------
     v_sample
         [3] Point in sample coordinates
-    axes, pivots, rotation, q
+    stack, q
         The stack and its coordinates, as :func:`stack_motion`
 
     Returns
@@ -83,21 +93,19 @@ def stack_to_lab(
     v_lab: jax.Array
         [3] The point in lab coordinates
     """
-    R, t = stack_motion(axes, pivots, rotation, q)
+    R, t = stack_motion(stack, q)
     return R @ v_sample + t
 
 
-@jax.jit
-def stack_to_sample(
-    v_lab: jax.Array, axes: jax.Array, pivots: jax.Array, rotation: jax.Array, q: jax.Array
-) -> jax.Array:
+@partial(jax.jit, static_argnames="stack")
+def stack_to_sample(v_lab: jax.Array, stack: tuple, q: jax.Array) -> jax.Array:
     """Invert :func:`stack_to_lab`: ``R.T @ (v_lab - t)`` of :func:`stack_motion`.
 
     Parameters
     ----------
     v_lab
         [3] Point in lab coordinates
-    axes, pivots, rotation, q
+    stack, q
         The stack and its coordinates, as :func:`stack_motion`
 
     Returns
@@ -105,7 +113,7 @@ def stack_to_sample(
     v_sample: jax.Array
         [3] The point in sample coordinates
     """
-    R, t = stack_motion(axes, pivots, rotation, q)
+    R, t = stack_motion(stack, q)
     return R.T @ (v_lab - t)
 
 
@@ -153,7 +161,7 @@ def sample_to_lab(v_sample: jax.Array, omega: float, wedge: float, chi: float, d
     $$\vec{v_{\text{lab}}} = \left(0, \text{dty} - y_0, 0\right) + \matr{W} \cdot \matr{C} \cdot \matr{R} \cdot \vec{v_{\text{sample}}}$$
     """
     q = _default_q(v_sample, omega, wedge, chi, dty, y0)
-    return stack_to_lab(v_sample, DEFAULT_AXES, DEFAULT_PIVOTS, DEFAULT_ROTATION, q)
+    return stack_to_lab(v_sample, DEFAULT_STACK, q)
 
 
 @jax.jit
@@ -194,7 +202,7 @@ def lab_to_sample(v_lab: jax.Array, omega: float, wedge: float, chi: float, dty:
     $$\vec{v_{\text{sample}}} = \matr{R^T} \cdot \matr{C^T} \cdot \matr{W^T} \cdot \left(\vec{v_{\text{lab}}} - \left(0, \text{dty} - y_0, 0\right)\right)$$
     """
     q = _default_q(v_lab, omega, wedge, chi, dty, y0)
-    return stack_to_sample(v_lab, DEFAULT_AXES, DEFAULT_PIVOTS, DEFAULT_ROTATION, q)
+    return stack_to_sample(v_lab, DEFAULT_STACK, q)
 
 
 def wrap_omega(omega: Any, om0: Any) -> Any:  # noqa: ANN401 (NumPy or JAX)
