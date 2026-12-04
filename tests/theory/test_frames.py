@@ -345,6 +345,51 @@ def test_reduce_code():
             agree(v, gonio.scan_to_sample, lab, frame, qv[3], dty, **t_)
 
 
+def test_layer():
+    """frm-layer: with nu = k x d (normal to dty, so dty drops out), the height nu . v_lab is (R_z(q)^T n) . u + c, with
+    n = R_L^T nu, c = nu . t_L; on u = (w, h), h = -c / n_z, it is (R_z(q)^T n) . (w, 0), and its square is at most
+    |w|^2 (n_x^2 + n_y^2) = |w|^2 sin^2 tau for a unit n (Cauchy-Schwarz: the in-plane part of R_z(q)^T n has the
+    length of n's, as R_z keeps z)."""
+    q, dty = sp.symbols("q dty", real=True)
+    k, d, t_L, u = vec("k"), vec("d"), vec("t"), vec("u")
+    R_L = cayley(vec("r"))
+    nu = k.cross(d)
+    assert is_zero(nu.dot(d))
+    lab = dty * d + R_L * rz(q) * u + t_L
+    n = R_L.T * nu
+    c = nu.dot(t_L)
+    m = rz(q).T * n
+    assert is_zero(nu.dot(lab) - (m.dot(u) + c))
+    assert is_zero(m[2] - n[2])
+    w1, w2 = sp.symbols("w1 w2", real=True)
+    on = sp.Matrix([w1, w2, -c / n[2]])
+    height = nu.dot(lab.subs(dict(zip(u, on))))
+    assert is_zero(height - (m[0] * w1 + m[1] * w2))
+    assert is_zero(m[0] ** 2 + m[1] ** 2 - (n[0] ** 2 + n[1] ** 2))
+    # (m_x w1 + m_y w2)^2 + (m_x w2 - m_y w1)^2 = (m_x^2 + m_y^2)(w1^2 + w2^2): Cauchy-Schwarz in the plane
+    assert is_zero((m[0] * w1 + m[1] * w2) ** 2 + (m[0] * w2 - m[1] * w1) ** 2
+                   - (n[0] ** 2 + n[1] ** 2) * (w1**2 + w2**2))  # fmt: skip
+
+
+def test_layer_stack():
+    """frm-layer-stack: a translation T(D a) below every stage of frm-reduce adds D a to t_L, so c gains D nu . a and h
+    loses D nu . a / n_z; one above every stage is A T(D a), so t_A gains D R_A a, and the sample point v - D a is now
+    where v was: the layer's sample points move by -D a."""
+    D = sp.Symbol("D", real=True)
+    a, t_L, t_A, v = vec("a"), vec("t"), vec("s"), vec("v")
+    R_L, R_A = cayley(vec("r")), cayley(vec("e"))
+    nu = vec("nu")
+    n = R_L.T * nu
+    h = lambda t: -nu.dot(t) / n[2]
+    R_L2, t_L2 = compose(trans_stage(a, D), (R_L, t_L))
+    assert is_zero(R_L2 - R_L)
+    assert is_zero(h(t_L2) - (h(t_L) - D * nu.dot(a) / n[2]))
+    R_A2, t_A2 = compose((R_A, t_A), trans_stage(a, D))
+    assert is_zero(R_A2 - R_A)
+    assert is_zero(t_A2 - (t_A + D * R_A * a))
+    assert is_zero((R_A2 * (v - D * a) + t_A2) - (R_A * v + t_A))
+
+
 def test_stage_carried():
     """frm-carry: a rigid motion G carries a stage to the same stage about the carried axis, through the carried
     pivot: G M(a, p, q) G^-1 = M(R_G a, G p, q), and G T(a, q) G^-1 = T(R_G a, q), for any axis a."""

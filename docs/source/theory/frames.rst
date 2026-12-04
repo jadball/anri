@@ -380,6 +380,58 @@ itself: **stages above ω are applied from their motors' readings, never fitted.
 :math:`\matr{S}`. :math:`A^{-1}` takes a map into the frame fixed to the specimen, and two scans at different sample
 tilts are related by :math:`A_2 A_1^{-1}`; there the pivots of the stages above ω enter.
 
+**The layer a scan lights.** A pencil beam along :math:`\hat{k}` through the lab origin, stepped across the sample along
+:math:`\hat{d}` (:eq:`frm-reduce`), lights the plane through the origin with normal :math:`\hat{\nu} = \hat{k} \times
+\hat{d} / |\hat{k} \times \hat{d}|`, whatever dty: :math:`\hat{\nu}_l = \hat{z}_l` for a beam along :math:`\hat{x}_l`
+and dty along :math:`\hat{y}_l`. Write :math:`\vec{u} = \matr{R}_A\vec{v}_s + \vec{t}_A` for a point in the frame of
+the turntable's top, :math:`\vec{n} = \matr{R}_L^T\hat{\nu}` for the plane's normal seen from it and :math:`c =
+\hat{\nu} \cdot \vec{t}_L`, and suppose :math:`n_z \ne 0` (the scanned axis is not in the plane). The point's height
+above the plane at :math:`q_s` is, by :eq:`frm-reduce`,
+
+.. math::
+    :label: frm-layer
+
+    \hat{\nu} \cdot \vec{v}_{\text{lab}} = \big(\matr{R}_z(q_s)^T \vec{n}\big) \cdot \vec{u} + c,
+    \qquad
+    \hat{\nu} \cdot \vec{v}_{\text{lab}} = \big(\matr{R}_z(q_s)^T \vec{n}\big) \cdot (w_x, w_y, 0)
+    \ \text{ for } \ \vec{u} = (w_x, w_y, h), \ h = -c / n_z,
+    \qquad
+    \big| \hat{\nu} \cdot \vec{v}_{\text{lab}} \big| \le |\vec{w}| \sin\tau,
+
+with :math:`\cos\tau = n_z` the angle :math:`\tau` between the scanned axis and the plane's normal (wedge and chi for
+the default stack). The *layer* of a scan is the plane :math:`u_z = h` of the turntable's top, through the point where
+the scanned axis crosses the lit plane, and a 2D reconstruction puts its voxels there, at :math:`\vec{w}` in the plane.
+
+- **With the axis normal to the lit plane** (:math:`\tau = 0`), the layer is lit at every :math:`q_s`: a scan is
+  exactly 2D, whatever the stages above the scanned one. In the sample frame the layer is the plane
+  :math:`(\matr{R}_A^T\hat{z}) \cdot \vec{v}_s = h - \hat{z} \cdot \vec{t}_A`, tilted by the stages above.
+- **With a tilted axis** the lit plane turns about the crossing point as :math:`q_s` turns, and a voxel of the layer at
+  :math:`|\vec{w}|` from the axis is lit up to :math:`|\vec{w}|\sin\tau` above or below it: a 2D reconstruction puts
+  that light in the layer. This is the only approximation of a layer; it vanishes at the axis.
+
+**Proof:** ``tests/theory/test_frames.py::test_layer``.
+
+A reconstruction is done in the frame of the turntable's top, which is what a scan determines (:eq:`frm-gauge`), and
+mapped to the sample frame by :math:`A^{-1}` from the motors' readings: a voxel at :math:`\vec{u}` is at
+:math:`\vec{v}_s = \matr{R}_A^T(\vec{u} - \vec{t}_A)`, a grain of orientation :math:`\matr{U}_t` has :math:`\matr{U} =
+\matr{R}_A^T\matr{U}_t`. Layers then stack in the sample frame, whichever motor moved between them:
+
+.. math::
+    :label: frm-layer-stack
+
+    T(\Delta\hat{a}) \text{ below every stage:} \quad h \to h - \Delta\, \frac{\hat{\nu} \cdot \hat{a}}{n_z},
+    \qquad
+    T(\Delta\hat{a}) \text{ above every stage:} \quad \vec{t}_A \to \vec{t}_A + \Delta\,\matr{R}_A \hat{a},
+
+so a translation at the floor (difftz, :math:`\hat{a} = \hat{z}_l`) moves the layer along the scanned axis, by
+:math:`\Delta / \cos\tau` (straight up in the lab when :math:`\hat{\nu} = \hat{z}_l` and :math:`\tau = 0`), and one at
+the top (samtz) moves the sample by :math:`\Delta\hat{a}` in its own frame: the next layer is the plane of the same
+:math:`h`, its sample points those of the last moved by :math:`-\Delta\hat{a}`. With no stage tilted the two are one
+vertical stack; with the sample tilted (samrx, samry), a samtz stack steps along the tilted sample axis, and its
+layers' columns are sheared in the lab, not in the sample frame.
+
+**Proof:** ``tests/theory/test_frames.py::test_layer_stack``.
+
 Angles of a diffracted ray
 --------------------------
 
