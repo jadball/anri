@@ -321,9 +321,10 @@ below it between rows (dty; its offset is :math:`-y_0`); a box-beam or DCT scan 
   shexarx (about z, y, x), as its pose maps a point to :math:`\vec{t} + \matr{R}\vec{v}` with :math:`\matr{R} =
   \matr{R}_z\matr{R}_y\matr{R}_x`. Its Bliss pseudomotors (ux,
   uy, uz, chi, phi) are not used: chi and phi turn about a fixed centre :math:`\vec{c}` of the hexapod's frame,
-  whatever the translations, so :math:`\vec{t} = \vec{c} + \matr{R}\vec{s}(\vec{u})`, and if ux, uy, uz also moved
-  along fixed axes at any tilt, :math:`\partial\vec{t}/\partial\vec{u} = \matr{I}` would force :math:`\matr{R} =
-  \matr{I}`. The real axes give the pose whatever the pseudomotors do.
+  whatever the translations, and ux, uy, uz move along the lab's axes at any tilt (both confirmed by the beamline).
+  No pose :math:`\vec{t} = \vec{c} + \matr{R}\vec{s}(\vec{u})` that is a function of the readings does both, as
+  :math:`\partial\vec{t}/\partial\vec{u} = \matr{I}` would force :math:`\matr{R} = \matr{I}`: the pose depends on
+  the order of the moves, and only the real axes give it.
 
 For a scanning 3DXRD scan (ω and dty: rot and dty on NSCOPE, diffrz and diffty on TDXRD, omega and diffty on ID03),
 with every other motor at zero, each is :eq:`frm-stack`: the stages that read zero are the identity, and those
