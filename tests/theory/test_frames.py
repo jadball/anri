@@ -437,18 +437,23 @@ def _instrument_motion(inst: dict, coords: dict) -> tuple:
 
 
 def test_instruments():
-    """The ID11 instruments: with every motor but omega and dty at zero, and offsets wedge, chi and -y0 on the wedge,
-    chi and dty stages, each is frm-stack."""
+    """The instruments: with every motor but omega and dty at zero, and offsets wedge, chi and -y0 on the wedge, chi
+    and dty stages, each signed by its stage's axis along y, x and y (R(-a, q) = R(a, -q)), each is frm-stack."""
     v = vec("v")
     om, w, ch, dty, y0 = sp.symbols("omega w chi dty y0", real=True)
     for name in instrument.INSTRUMENTS:
         inst = instrument.load(name)
-        R, t = _instrument_motion(inst, {inst["omega"]: om, inst["wedge"]: w, inst["chi"]: ch, inst["dty"]: dty - y0})
+        axis = {s["name"]: s["axis"] for s in inst["stages"]}
+        sign = {r: sp.nsimplify(axis[inst[r]][i]) for r, i in (("wedge", 1), ("chi", 0), ("dty", 1))}
+        assert all(abs(s) == 1 for s in sign.values()), name
+        coords = {inst["omega"]: om, inst["wedge"]: sign["wedge"] * w, inst["chi"]: sign["chi"] * ch,
+                  inst["dty"]: sign["dty"] * (dty - y0)}  # fmt: skip
+        R, t = _instrument_motion(inst, coords)
         assert is_zero(R * v + t - stack(v, om, w, ch, dty, y0)), name
 
 
 def test_instruments_code():
-    """The ID11 instruments: instrument.frame (offsets from instrument.offsets, every other motor read as zero, or
+    """The instruments: instrument.frame (offsets from instrument.offsets, every other motor read as zero, or
     not given) with scan_to_lab, against frm-stack."""
     v = vec("v")
     om, w, ch, dty, y0 = sp.symbols("omega w chi dty y0", real=True)

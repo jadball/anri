@@ -14,7 +14,8 @@ An instrument file (e.g. ``anri/geom/instruments/id11_tdxrd.toml``) has the keys
 
 In Python an instrument is a dict of those keys, "stages" a list of dicts. A stage's coordinate is its reading,
 converted to degrees or micrometres, plus a calibration offset: the dty stage's offset is :math:`-y_0`, and the wedge
-and chi stages' offsets are anri's wedge and chi.
+and chi stages' offsets are anri's wedge and chi, each signed by its stage's axis (a wedge stage about -y holds
+minus anri's wedge). The dty, wedge and chi stages are along or about y, y and x, either way.
 """
 
 from __future__ import annotations
@@ -34,7 +35,7 @@ else:  # Python 3.9, 3.10: the tomli package, which tomllib came from
     import tomli as tomllib  # ty: ignore[import-not-found]
 
 _DIR = os.path.join(os.path.dirname(__file__), "instruments")
-INSTRUMENTS = {"NSCOPE": "id11_nscope.toml", "TDXRD": "id11_tdxrd.toml"}
+INSTRUMENTS = {"NSCOPE": "id11_nscope.toml", "TDXRD": "id11_tdxrd.toml", "ID03": "id03.toml"}
 ROLES = ("omega", "dty", "wedge", "chi")
 
 # A unit's size in anri's internal units: degrees for angles, micrometres for lengths
@@ -124,10 +125,26 @@ def check(inst: dict) -> dict:
         if (out[role] is not None or role == "omega") and kinds.get(out[role]) != kind:
             msg = f"the {role} stage {out[role]!r} is not a {kind} of the stack"
             raise ValueError(msg)
+    for role in ("dty", "wedge", "chi"):
+        if out[role] is not None:
+            _role_sign(out, role)
     if out["dty"] is not None and names.index(out["dty"]) > names.index(out["omega"]):
         msg = f"the dty stage {out['dty']} is above the omega stage {out['omega']}"
         raise ValueError(msg)
     return out
+
+
+_ROLE_AXES = {"dty": (0.0, 1.0, 0.0), "wedge": (0.0, 1.0, 0.0), "chi": (1.0, 0.0, 0.0)}
+
+
+def _role_sign(inst: dict, role: str) -> float:
+    """Return +1 or -1: the role's stage's axis along anri's (dty and wedge y, chi x); refuse any other axis."""
+    axis = next(s["axis"] for s in inst["stages"] if s["name"] == inst[role])
+    sign = float(np.dot(axis, _ROLE_AXES[role]))
+    if abs(abs(sign) - 1.0) > 1e-12:
+        msg = f"the {role} stage {inst[role]!r} has the axis {axis}, not +-{list(_ROLE_AXES[role])}"
+        raise ValueError(msg)
+    return 1.0 if sign > 0 else -1.0
 
 
 def for_dty_motor(dtymotor: str) -> str:
@@ -205,7 +222,8 @@ def offsets(inst: dict, wedge: ArrayLike = 0.0, chi: ArrayLike = 0.0, y0: ArrayL
                 msg = f"{inst.get('name', 'the instrument')} has no {role} stage to hold {value}"
                 raise ValueError(msg)
             continue
-        out[inst[role]] = -1.0 * value if role == "dty" else value  # (a product: ty refuses a unary minus here)
+        sign = _role_sign(inst, role)
+        out[inst[role]] = -sign * value if role == "dty" else sign * value
     return out
 
 
