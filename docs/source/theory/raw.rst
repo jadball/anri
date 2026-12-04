@@ -205,8 +205,10 @@ that cannot do:
   profile can remove it without knowing that phase; the phase-map stage and the indexer's residuals show where it is.
 - **Lines fainter than the threshold of** :eq:`raw-lines` raise :math:`\ell` by their counts spread over a knot
   interval; and a continuum of overlapping lines (high :math:`2\theta`, a nanocrystalline phase) looks like
-  background and goes into it. A knot interval with no bin left after the known rings' exclusion would make the fit singular: the
-histogram stage refuses such a set of rings (fewer rings, or a smaller ``bg_knot``).
+  background and goes into it.
+
+A knot interval with no bin left after the known rings' exclusion would make the fit singular: the histogram stage
+refuses such a set of rings (fewer rings, or a smaller ``bg_knot``).
 
 The :math:`\eta` shape :math:`g_e` comes from the sampled frames (the same frames the ring tolerances are measured
 on, :func:`anri.index.data.sample_groups`). Their profile summed over :math:`\eta` is fitted as above, giving the mean
