@@ -476,7 +476,8 @@ def stage_histogram(
         "sparse" (the segmented pixels) or "raw": the raw frames of the DataSet's master file, exact Poisson counts
         with nothing cut, and their background measured from the frames, a known offset for the later stages
         ("H_bg"; :doc:`/theory/raw`, :func:`anri.index.raw.raw_histograms`). With a monitor, raw counts stay counts
-        and the flux goes into the exposure
+        and the flux goes into the exposure. The frames are read in spawned processes, which import the main
+        module: a script must run the stage under ``if __name__ == "__main__":``
     bg_knot
         Raw: the background profile's spline knots, this far apart in 2theta (deg)
     workers
