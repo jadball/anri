@@ -29,9 +29,10 @@ def _box_args():
     B = anri.crystal.lattice.lpars_to_B(jnp.array([2.8694, 2.8694, 2.8694, 90.0, 90.0, 90.0]))
     ubi = jnp.linalg.inv(anri.maths.rotation.rot_z(25.0) @ anri.maths.rotation.rot_x(35.0) @ B)
     detector = (det["s_step_lab"], det["f_step_lab"], det["det_origin_lab"])
-    # (ubi, origin, hkl, etasign, wavelength, k_in_lab, ky, kz, wedge, chi, s_step, f_step, det_origin)
+    # (ubi, origin, hkl, etasign, wavelength, k_in_lab, ky, kz, frame, s_step, f_step, det_origin): wedge 1, chi -2,
+    # the rotation axis in the beam
     return (ubi, jnp.array([20.0, -10.0, 5.0]), jnp.array([1.0, 1.0, 0.0]), 1.0, 0.3, jnp.array([1.0, 0.0, 0.0]),
-            0.0, 0.0, 1.0, -2.0, *detector)  # fmt: skip
+            0.0, 0.0, anri.geom.gonio.default_frame(1.0, -2.0, 0.0), *detector)  # fmt: skip
 
 
 def _jacobian(args):
@@ -55,7 +56,7 @@ class TestPropagate(unittest.TestCase):
 
     def test_diag_out(self):
         # diag_out keeps the four variances of the scanning centroid (sc, fc, omega, dty)
-        scan_args = (*self.args[:10], 0.0, *self.args[10:])  # y0 = 0
+        scan_args = self.args  # the same frame: y0 = 0
         full = anri.fwd.scan.propagate_cov_scan(*scan_args, self.cov_in)
         diag = make_propagator(anri.fwd.scan.get_centroid_scan, argnums=(1, 4, 6, 7), has_aux=True, diag_out=True)
         # the same propagation, options selecting elements: equal to rounding (16 ulps of the largest element)
@@ -96,19 +97,19 @@ class TestPropagate(unittest.TestCase):
 class TestGetCentroid(unittest.TestCase):
     def test_matches_scan_on_the_beam(self):
         # at the dty that puts the voxel on the pencil's centre line, the real-position centroid is the scan centroid
-        ubi, origin, hkl, _, wl, k, ky, kz, wedge, chi, *det = _box_args()
-        y0 = 0.7
+        ubi, origin, hkl, _, wl, k, ky, kz, _, *det = _box_args()
+        frame = anri.geom.gonio.default_frame(1.0, -2.0, 0.7)  # y0 = 0.7
         for es in (1.0, -1.0):
-            scan, valid = anri.fwd.scan.get_centroid_scan(ubi, origin, hkl, es, wl, k, ky, kz, wedge, chi, y0, *det)
+            scan, valid = anri.fwd.scan.get_centroid_scan(ubi, origin, hkl, es, wl, k, ky, kz, frame, *det)
             self.assertTrue(bool(valid))
-            cen, _ = anri.fwd.peak.get_centroid(ubi, origin, hkl, es, wl, k, ky, kz, wedge, chi, scan[3], y0, *det)
+            cen, _ = anri.fwd.peak.get_centroid(ubi, origin, hkl, es, wl, k, ky, kz, frame, scan[3], *det)
             np.testing.assert_allclose(cen, scan[:3], rtol=0, atol=_ulps(scan[:3]))  # the same chain: to rounding
 
     def test_box(self):
-        ubi, origin, hkl, _, wl, k, ky, kz, wedge, chi, *det = _box_args()
+        ubi, origin, hkl, _, wl, k, ky, kz, frame, *det = _box_args()
         for es in (1.0, -1.0):
-            box, _ = anri.fwd.box.get_centroid_box(ubi, origin, hkl, es, wl, k, ky, kz, wedge, chi, *det)
-            cube, _ = anri.fwd.peak.get_centroid(ubi, origin, hkl, es, wl, k, ky, kz, wedge, chi, 0.0, 0.0, *det, False)
+            box, _ = anri.fwd.box.get_centroid_box(ubi, origin, hkl, es, wl, k, ky, kz, frame, *det)
+            cube, _ = anri.fwd.peak.get_centroid(ubi, origin, hkl, es, wl, k, ky, kz, frame, 0.0, *det, False)
             np.testing.assert_allclose(box, cube, rtol=0, atol=_ulps(cube))
 
 

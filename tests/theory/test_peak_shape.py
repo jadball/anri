@@ -16,6 +16,7 @@ import sympy as sp
 
 from anri.fwd.peak import get_cov_in, make_propagator, propagate_cov
 from anri.fwd.render import _peak_cov, _window_cells, make_row
+from anri.geom.gonio import default_frame
 from anri.maths.rotation import rmat_from_axis_angle, skew
 from anri.maths.utils import bin_fractions, float64, truncated_moments
 from tests.theory.common import (
@@ -228,7 +229,7 @@ def test_omega_variance_code():
         for hkl in ([1.0, 1.0, 0.0], [2.0, 0.0, 0.0], [2.0, 1.0, 1.0]):
             for etasign in (1.0, -1.0):
                 k_in, k_out, om, valid = hkl_to_k_omega(ubi, jnp.asarray(hkl), etasign, 0.3, geom["k_in_lab"], 0.0,
-                                                        0.0, 0.0, 0.0)  # fmt: skip
+                                                        0.0, default_frame(0.0, 0.0, 0.0))  # fmt: skip
                 assert bool(valid)
                 tth, eta = k_out_to_tth_eta(k_out, k_in)
                 A = r.normal(size=(3, 3)) * 1e-3

@@ -184,6 +184,233 @@ def test_stack_code():
         t = tol(np.abs(lv).max() + np.abs(vs).max())  # rotations keep lengths: terms no larger than |v| + |dty - y0|
         agree(lv, gonio.sample_to_lab, vs, *args, **t)
         agree(vs, gonio.lab_to_sample, lv, *args, **t)
+        with float64():  # frm-reduce's frame of the default stack: the scanned axis is z, so P is not applied
+            frame = gonio.scan_frame(gonio.DEFAULT_STACK, np.array([-vals[y0], vals[w], vals[ch], 0.0]), 3, 0)
+        agree(lv, gonio.scan_to_lab, vs, frame, vals[om], vals[dty], **t)
+        agree(vs, gonio.scan_to_sample, lv, frame, vals[om], vals[dty], **t)
+
+
+# The general stack (frm-stage, frm-gonio): a rigid motion is a pair (R, t), v -> R v + t.
+
+
+def rod(a: sp.Matrix, c: sp.Expr, s: sp.Expr) -> sp.Matrix:
+    """frm-stage's rotation about a by an angle of cosine c and sine s (Rodrigues; a rotation when a is a unit)."""
+    K = skew(a)
+    return sp.eye(3) + s * K + (1 - c) * K * K
+
+
+def rot_stage(a: sp.Matrix, p: sp.Matrix, c: sp.Expr, s: sp.Expr) -> tuple:
+    """frm-stage, rotation: v -> p + R (v - p)."""
+    R = rod(a, c, s)
+    return R, p - R * p
+
+
+def trans_stage(a: sp.Matrix, q: sp.Expr) -> tuple:
+    """frm-stage, translation: v -> v + q a."""
+    return sp.eye(3), q * a
+
+
+def compose(*motions: tuple) -> tuple:
+    """frm-gonio: the product M_1 M_2 ... M_n, bottom stage first (M_n acts first)."""
+    R, t = sp.eye(3), sp.zeros(3, 1)
+    for Rk, tk in motions:
+        R, t = R * Rk, R * tk + t
+    return R, t
+
+
+def is_identity(m: tuple) -> bool:
+    return is_zero(m[0] - sp.eye(3)) and is_zero(m[1])
+
+
+def unit(k: sp.Matrix) -> sp.Matrix:
+    """A general unit vector, rational in k: a rotation (cayley) of z."""
+    return cayley(k) * sp.Matrix([0, 0, 1])
+
+
+def test_stage():
+    """frm-stage: on the lab axes a rotation stage is rot_x, rot_y, rot_z (right-handed); about a unit axis it is a
+    proper rotation; a negated axis is the opposite angle; q and -q undo each other (the inverse)."""
+    q = sp.Symbol("q", real=True)
+    c, s = sp.cos(q), sp.sin(q)
+    for i, r in enumerate((rx, ry, rz)):
+        assert is_zero(rod(sp.eye(3)[:, i], c, s) - r(q))
+    a, p = unit(vec("k")), vec("p")
+    R = rod(a, c, s)
+    assert is_zero(R.T * R - sp.eye(3))
+    assert is_zero(rod(-a, c, s) - rod(a, c, -s))
+    assert is_identity(compose(rot_stage(a, p, c, s), rot_stage(a, p, c, -s)))
+    assert is_identity(compose(trans_stage(vec("b"), q), trans_stage(vec("b"), -q)))
+
+
+def _exact_stack(r: np.random.Generator, kinds: tuple) -> tuple:
+    """Exact unit axes (rationals over the square root of their sum of squares) and rational pivots for a stack of
+    the given kinds, and the stack of their float values, as anri takes it."""
+    axes = []
+    for _ in kinds:
+        a = sp.Matrix([sp.Rational(int(x), 7) for x in r.integers(-7, 8, 3)])
+        a = a if a.norm() != 0 else sp.Matrix([0, 0, 1])
+        axes.append(a / a.norm())
+    pivots = [sp.Matrix([sp.Rational(int(x), 3) for x in r.integers(-300, 300, 3)]) for _ in kinds]
+    A = np.array([[float(x) for x in a] for a in axes])
+    P = np.array([[float(x) for x in p] for p in pivots])
+    return axes, pivots, P, tuple((turn, tuple(a), tuple(p)) for turn, a, p in zip(kinds, A.tolist(), P.tolist()))
+
+
+def _exact_motion(axes: list, pivots: list, kinds: tuple, qs: list) -> tuple:
+    """frm-gonio, exactly: the stages at coordinates qs (degrees for rotations), composed."""
+    stages = [
+        rot_stage(a, p, sp.cos(sp.rad(q)), sp.sin(sp.rad(q))) if turn else trans_stage(a, q)
+        for a, p, q, turn in zip(axes, pivots, qs, kinds)
+    ]
+    return compose(*stages)
+
+
+def _coordinates(r: np.random.Generator, kinds: tuple) -> np.ndarray:
+    qv = r.uniform(-180, 180, len(kinds))
+    qv[~np.array(kinds)] = r.normal(size=(~np.array(kinds)).sum()) * 100
+    return qv
+
+
+def test_gonio_code():
+    """frm-gonio: stack_motion, stack_to_lab and stack_to_sample against compose, for a stack of five stages (three
+    rotations with pivots off the origin, two translations), exact axes, at a few coordinates."""
+    r = rng(5)
+    kinds = (True, False, True, True, False)
+    axes, pivots, P, stack = _exact_stack(r, kinds)
+    for _ in range(3):
+        qv = _coordinates(r, kinds)
+        R, t = _exact_motion(axes, pivots, kinds, [sp.Float(float(x), 30) for x in qv])
+        v = r.normal(size=3) * 100
+        lab = evaluate(R * sp.Matrix(v) + t, {}).reshape(-1)
+        # each stage adds a Rodrigues matrix (a few ulps of its unit entries) and a 3 x 3 product (3 ulps), so k stages
+        # err by at most 16 k ulps of the largest term: |v| plus 2 |p| per rotation and |q| per translation
+        scale = np.abs(v).max() + 2 * np.abs(P[list(kinds)]).max() * 3 + np.abs(qv[~np.array(kinds)]).sum()
+        t_ = tol(scale, 16 * len(kinds))
+        rot = evaluate(R, {})
+        agree(rot, lambda *x: gonio.stack_motion(*x)[0], stack, qv, **tol(1.0, 16 * len(kinds)))
+        agree(lab, gonio.stack_to_lab, v, stack, qv, **t_)
+        agree(v, gonio.stack_to_sample, lab, stack, qv, **t_)
+
+
+def test_reduce():
+    """frm-reduce: a stack G1, dty, G2, the scanned rotation, G3 (G1, G2, G3 any affine maps; the scanned stage about
+    any unit axis a = P z through any pivot p, P a rotation) is dty d + L R_z(q) A, with d = R_G1 a_d,
+    L = G1 T(-y0 a_d) G2 T(p) P and A = P^T T(-p) G3; cos and sin of q free."""
+    c, s, dty, y0 = sp.symbols("c s dty y0", real=True)
+    G1, G2, G3 = ((sp.Matrix(3, 3, sp.symbols(f"{n}:9", real=True)), vec(f"t{n}")) for n in ("g", "h", "m"))
+    a_d, p = vec("b"), vec("p")
+    P = cayley(vec("k"))
+    a = P * sp.Matrix([0, 0, 1])
+    rz_ = sp.Matrix([[c, -s, 0], [s, c, 0], [0, 0, 1]])
+    I3, z0 = sp.eye(3), sp.zeros(3, 1)
+    full = compose(G1, trans_stage(a_d, dty - y0), G2, rot_stage(a, p, c, s), G3)
+    L = compose(G1, trans_stage(a_d, -y0), G2, (I3, p), (P, z0))
+    A = compose((P.T, z0), (I3, -p), G3)
+    R_L, t_L = L
+    R_A, t_A = A
+    d = G1[0] * a_d
+    assert is_zero(full[0] - R_L * rz_ * R_A)
+    assert is_zero(full[1] - (dty * d + R_L * rz_ * t_A + t_L))
+
+
+def test_reduce_code():
+    """frm-reduce: scan_to_lab and scan_to_sample, with scan_frame's L, d and A, against compose (frm-gonio), for a
+    five-stage stack (dty the second stage, the fourth scanned), and for one whose scanned axis is -z."""
+    r = rng(6)
+    kinds = (True, False, True, True, False)
+    axes, pivots, P, stack = _exact_stack(r, kinds)
+    down = sp.Matrix([0, 0, -1])
+    for axes_, stack_ in (
+        (axes, stack),
+        (axes[:3] + [down] + axes[4:], stack[:3] + ((True, (0.0, 0.0, -1.0), stack[3][2]),) + stack[4:]),
+    ):
+        for _ in range(2):
+            qv = _coordinates(r, kinds)
+            y0 = float(r.normal() * 10)
+            dty = qv[1] + y0
+            R, t = _exact_motion(axes_, pivots, kinds, [sp.Float(float(x), 30) for x in qv])
+            v = r.normal(size=3) * 100
+            lab = evaluate(R * sp.Matrix(v) + t, {}).reshape(-1)
+            q0 = qv.copy()
+            q0[1] = -y0
+            with float64():
+                frame = gonio.scan_frame(stack_, q0, 3, 1)
+            # scan_frame composes the stack in two parts (as stack_motion: 16 ulps a stage) and a turn of z, then
+            # scan_to_lab three products: the same bound as test_gonio_code, two stages longer
+            scale = (
+                np.abs(v).max() + 2 * np.abs(P[list(kinds)]).max() * 3 + np.abs(qv[~np.array(kinds)]).sum() + abs(dty)
+            )
+            t_ = tol(scale, 16 * (len(kinds) + 2))
+            agree(lab, gonio.scan_to_lab, v, frame, qv[3], dty, **t_)
+            agree(v, gonio.scan_to_sample, lab, frame, qv[3], dty, **t_)
+
+
+def test_stage_carried():
+    """frm-carry: a rigid motion G carries a stage to the same stage about the carried axis, through the carried
+    pivot: G M(a, p, q) G^-1 = M(R_G a, G p, q), and G T(a, q) G^-1 = T(R_G a, q), for any axis a."""
+    a, p, t = vec("a"), vec("p"), vec("t")
+    c, s, q = sp.symbols("c s q", real=True)
+    Rg = cayley(vec("k"))
+    G, G_inv = (Rg, t), (Rg.T, -Rg.T * t)  # cayley(k) is orthogonal, so its transpose is its inverse
+    for m, carried in (
+        (rot_stage(a, p, c, s), rot_stage(Rg * a, Rg * p + t, c, s)),
+        (trans_stage(a, q), trans_stage(Rg * a, q)),
+    ):
+        lhs = compose(G, m, G_inv)
+        assert is_zero(lhs[0] - carried[0]) and is_zero(lhs[1] - carried[1])
+
+
+def test_stack_reduces():
+    """frm-stack is frm-gonio with four stages from the floor up: dty (a translation along y, zero offset y0),
+    wedge (about y), chi (about x) and omega (about z), all pivots at the origin."""
+    v = vec("v")
+    om, w, ch, dty, y0 = sp.symbols("omega w chi dty y0", real=True)
+    o, e = sp.zeros(3, 1), sp.eye(3)
+    R, t = compose(
+        trans_stage(e[:, 1], dty - y0),
+        rot_stage(e[:, 1], o, sp.cos(w), sp.sin(w)),
+        rot_stage(e[:, 0], o, sp.cos(ch), sp.sin(ch)),
+        rot_stage(e[:, 2], o, sp.cos(om), sp.sin(om)),
+    )
+    assert is_zero(R * v + t - stack(v, om, w, ch, dty, y0))
+    # frm-reduce with omega scanned: P = I, L = (W C, -y0 y), d = y, A the identity
+    assert is_zero(dty * e[:, 1] + ry(w) * rx(ch) * rz(om) * v - y0 * e[:, 1] - stack(v, om, w, ch, dty, y0))
+
+
+def test_pivot():
+    """frm-pivot: a rotation about a pivot p is the rotation about the origin, then the constant translation
+    (I - R) p, which is perpendicular to the axis."""
+    a, p = unit(vec("k")), vec("p")
+    q = sp.Symbol("q", real=True)
+    c, s = sp.cos(q), sp.sin(q)
+    R = rod(a, c, s)
+    lhs, rhs = rot_stage(a, p, c, s), compose(trans_stage((sp.eye(3) - R) * p, 1), rot_stage(a, sp.zeros(3, 1), c, s))
+    assert is_zero(lhs[0] - rhs[0]) and is_zero(lhs[1] - rhs[1])
+    assert is_zero(a.T * (sp.eye(3) - R) * p)
+
+
+def test_gauge_above_omega():
+    """frm-gauge: with constant stages A above omega, a grain (U, x) gives the same lab reflections and positions as
+    (R_A U, A x) on a stack without them; an omega zero offset o moves into A as a rotation by -o about z."""
+    om, w, ch, dty, y0, o = sp.symbols("omega w chi dty y0 o", real=True)
+    e, z0 = sp.eye(3), sp.zeros(3, 1)
+
+    def below(omega: sp.Expr) -> tuple:
+        return compose(
+            trans_stage(e[:, 1], dty - y0),
+            rot_stage(e[:, 1], z0, sp.cos(w), sp.sin(w)),
+            rot_stage(e[:, 0], z0, sp.cos(ch), sp.sin(ch)),
+            rot_stage(e[:, 2], z0, sp.cos(omega), sp.sin(omega)),
+        )
+
+    A = (cayley(vec("k")), vec("t"))  # any constant rigid motion: the stages above omega, at fixed motors
+    U, b, x = cayley(vec("u")), vec("b"), vec("x")  # b = B h, the reflection in the crystal Cartesian frame
+    full, plain = compose(below(om), A), below(om)
+    assert is_zero(full[0] * U * b - plain[0] * (A[0] * U) * b)
+    assert is_zero(full[0] * x + full[1] - (plain[0] * (A[0] * x + A[1]) + plain[1]))
+    shifted = compose(below(om - o), A)
+    moved = compose(below(om), rot_stage(e[:, 2], z0, sp.cos(o), -sp.sin(o)), A)
+    assert is_zero(shifted[0] - moved[0]) and is_zero(shifted[1] - moved[1])
 
 
 def test_beam_frame():
@@ -356,4 +583,3 @@ def test_quaternion_code():
     # mat_to_quat: Shepperd's best-conditioned root (its component >= 1/2) and quotients by it: a few ulps; w >= 0
     want = np.array([q * (1 if q[0] >= 0 else -1) for q in qv])
     agree(want, rotation.mat_to_quat, R, **tol(4.0))
-

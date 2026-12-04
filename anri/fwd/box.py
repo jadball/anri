@@ -15,8 +15,7 @@ def get_centroid_box(
     k_in_lab: jax.Array,
     ky: float,
     kz: float,
-    wedge: float,
-    chi: float,
+    frame: dict,
     s_step_lab: jax.Array,
     f_step_lab: jax.Array,
     det_origin_lab: jax.Array,
@@ -45,10 +44,10 @@ def get_centroid_box(
     kz
         Vertical beam divergence: small tilt of the beam (radians) along the vertical across it, see
         :func:`anri.geom.beam.beam_basis`. Usually zero.
-    wedge
-        Wedge motor value (degrees)
-    chi
-        Chi motor value (degrees)
+    frame
+        The scan's frame (:func:`anri.geom.gonio.scan_frame`) at its dty reading, which a box beam does not scan: the
+        voxel is placed at a dty reading of zero. ``anri.geom.gonio.default_frame(wedge, chi, 0.0)`` puts the rotation
+        axis in the beam.
     s_step_lab
         [3] Lab-frame step of one pixel along the slow direction, from :func:`anri.geom.detector.detector_basis_vectors_lab`.
     f_step_lab
@@ -65,12 +64,11 @@ def get_centroid_box(
 
     Notes
     -----
-    This is :func:`anri.fwd.peak.get_centroid` with the rotation axis in the beam (dty = y0) and the voxel a cube,
-    scattering from its centre.
+    This is :func:`anri.fwd.peak.get_centroid` at a dty reading of zero, with the voxel a cube, scattering from its
+    centre.
     """
-    # the voxel at its real position with the rotation axis in the beam (dty = y0), scattering from its centre
     return get_centroid(
-        ubi, origin_sample, hkl, etasign, wavelength, k_in_lab, ky, kz, wedge, chi, 0.0, 0.0,
+        ubi, origin_sample, hkl, etasign, wavelength, k_in_lab, ky, kz, frame, 0.0,
         s_step_lab, f_step_lab, det_origin_lab, column=False,
     )  # fmt: skip
 

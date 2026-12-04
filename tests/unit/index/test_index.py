@@ -295,7 +295,7 @@ class TestOccupancy(unittest.TestCase):
         from anri.crystal.lattice import U_B_to_UBI
         from anri.diffract.factors import lorentz, polarisation
         from anri.fwd.peak import hkl_to_k_omega
-        from anri.geom.gonio import sample_to_lab
+        from anri.geom.gonio import default_frame
 
         c, B, _ = iron()
         rings = ix.data.ring_table(*c, PARS["wavelength"], 2)
@@ -304,9 +304,9 @@ class TestOccupancy(unittest.TestCase):
         hkls = jnp.asarray(rings["hkls"])
         _, _, ok, lp = ix.search.predict(U, jnp.asarray(B, jnp.float32), hkls, geom)
         ubi = U_B_to_UBI(U[:1], jnp.asarray(B, jnp.float32))[0]  # as predict builds it
-        k_in, k_out, _, _ = hkl_to_k_omega(ubi, hkls[0], 1.0, geom["wavelength"],
-                                           geom["k_in_lab"], 0.0, 0.0, geom["wedge"], geom["chi"])  # fmt: skip
-        axis = sample_to_lab(jnp.array([0.0, 0.0, 1.0]), 0.0, geom["wedge"], geom["chi"], 0.0, 0.0)
+        frame = default_frame(geom["wedge"], geom["chi"], 0.0)
+        k_in, k_out, _, _ = hkl_to_k_omega(ubi, hkls[0], 1.0, geom["wavelength"], geom["k_in_lab"], 0.0, 0.0, frame)
+        axis = frame["R_L"][:, 2]
         L, P = float(lorentz(k_in, k_out, axis)), float(polarisation(k_in, k_out, geom["pol_factor"]))
         self.assertTrue(bool(ok[0, 0]))
         for flags, want in (({}, L * P), ({"lorentz": 0.0}, P), ({"lorentz": 0.0, "polarisation": 0.0}, 1.0)):
@@ -474,9 +474,10 @@ class TestOccupancy(unittest.TestCase):
         rng = np.random.default_rng(3)
         pos = jnp.asarray(np.column_stack([rng.uniform(-5, 5, (6, 2)), np.zeros(6)]), jnp.float32)
         om = jnp.asarray(rng.uniform(-180, 180, (6, 1, 1)), jnp.float32)
-        dty = anri.geom.gonio.find_dty_for_beam_xy(pos[:, None, None, :], k, om, wedge, chi, y0)[:, 0, 0]
+        frame = anri.geom.gonio.default_frame(wedge, chi, y0)
+        dty = anri.geom.gonio.find_dty_for_beam_xy(pos[:, None, None, :], k, om, frame)[:, 0, 0]
         for v, o, d in zip(pos, om[:, 0, 0], dty):
-            across = anri.geom.beam.beam_offsets(anri.geom.gonio.sample_to_lab(v, o, wedge, chi, d, y0), k)[0]
+            across = anri.geom.beam.beam_offsets(anri.geom.gonio.scan_to_lab(v, frame, o, d), k)[0]
             self.assertAlmostEqual(float(across), 0.0, places=4)  # the renderer's beam passes through the voxel
         scan = {"y0": y0, "dty0": -10.0, "ystep": 1.0, "n_rows": 21, "om0": -180.0, "k_in_lab": k, "wedge": wedge,
                 "chi": chi}  # fmt: skip
@@ -983,8 +984,9 @@ class TestDiscMask(unittest.TestCase):
         """A square sample poking out of the disc is recovered from its projections, corners outside the disc too."""
         import jax.numpy as jnp
 
-        from anri.geom.gonio import find_dty_for_beam_xy
+        from anri.geom.gonio import default_frame, find_dty_for_beam_xy
 
+        frame = default_frame(0.0, 0.0, 0.0)
         scan = {"y0": 0.0, "dty0": -20.0, "ystep": 1.0, "n_rows": 41, "om0": -90.0}
         nr, n_o, b_o = ix.mask.voxel_grid(scan, 0.0), 180, 1.0
         pos = np.asarray(anri.geom.scan.recon_positions(nr, 1.0))
@@ -992,7 +994,7 @@ class TestDiscMask(unittest.TestCase):
         sino = np.zeros((n_o, 41))
         for i, om in enumerate(-90 + (np.arange(n_o) + 0.5) * b_o):  # chord length of each row: voxels per row
             dty = np.asarray(
-                find_dty_for_beam_xy(jnp.asarray(pos[square.ravel()]), jnp.array([1.0, 0, 0]), om, 0.0, 0.0, 0.0)
+                find_dty_for_beam_xy(jnp.asarray(pos[square.ravel()]), jnp.array([1.0, 0, 0]), om, frame)
             )
             sino[i] = np.bincount(np.clip(np.round(dty + 20).astype(int), 0, 40), minlength=41)
         m, _ = ix.mask.support_mask(sino[None, None].ravel(), 1, 1, n_o, scan, b_o, nr, level=0.03)

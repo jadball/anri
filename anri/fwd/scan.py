@@ -19,9 +19,7 @@ def get_centroid_scan(
     k_in_lab: jax.Array,
     ky: float,
     kz: float,
-    wedge: float,  # gonio
-    chi: float,
-    y0: float,
+    frame: dict,  # gonio
     s_step_lab: jax.Array,  # detector
     f_step_lab: jax.Array,
     det_origin_lab: jax.Array,
@@ -50,12 +48,8 @@ def get_centroid_scan(
     kz
         Vertical beam divergence: small tilt of the beam (radians) along the vertical across it, see
         :func:`anri.geom.beam.beam_basis`. Usually zero.
-    wedge
-        Wedge motor value (degrees)
-    chi
-        Chi motor value (degrees)
-    y0
-        The true value of dty when the rotation axis (untilted by wedge, chi) intersects the beam
+    frame
+        The scan's frame (:func:`anri.geom.gonio.scan_frame`, :func:`anri.geom.gonio.default_frame`)
     s_step_lab
         [3] Lab-frame step of one pixel along the slow direction, from :func:`anri.geom.detector.detector_basis_vectors_lab`.
     f_step_lab
@@ -82,11 +76,10 @@ def get_centroid_scan(
         k_in_lab,
         ky,
         kz,
-        wedge,  # gonio
-        chi,
+        frame,  # gonio
     )
 
-    dty, origin_lab = dty_and_origin_lab(origin_sample, k_in_lab, omega, wedge, chi, y0)
+    dty, origin_lab = dty_and_origin_lab(origin_sample, k_in_lab, omega, frame)
     sc, fc = raytrace_to_det(k_out_lab, origin_lab, s_step_lab, f_step_lab, det_origin_lab)
 
     centroid = jnp.array([sc, fc, omega, dty])

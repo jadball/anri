@@ -49,7 +49,7 @@ except ImportError:  # JAX < 0.6, e.g. 0.4.30, the last release for Python 3.9
 import anri.utils
 from anri.diffract.factors import lorentz_polarisation
 from anri.geom.beam import beam_offsets, beam_weight
-from anri.geom.gonio import nearest_omega, sample_to_lab
+from anri.geom.gonio import default_frame, nearest_omega, scan_to_lab
 from anri.geom.paths import attenuation_map, edge_distances, ray_directions, transmission
 from anri.maths.rotation import skew
 from anri.maths.utils import bin_fractions, exponential_slices, truncated_moments
@@ -66,13 +66,18 @@ _COV_ELEMS = ((0, 0), (1, 1), (2, 2), (0, 1), (0, 2), (1, 2))
 _VAR_FLOOR = (1e-4, 1e-4, 1e-8)
 
 
+def _frame(geom: dict) -> dict:
+    """Return the scan's frame from the geometry dict's wedge, chi and y0 (:func:`anri.geom.gonio.default_frame`)."""
+    return default_frame(geom["wedge"], geom["chi"], geom["y0"])
+
+
 def _centroid(
     ubi: jax.Array, pos: jax.Array, hkl: jax.Array, etasign: ArrayLike, wavelength: ArrayLike, ky: ArrayLike,
     kz: ArrayLike, dty: ArrayLike, geom: dict,
 ) -> tuple[jax.Array, jax.Array]:  # fmt: skip
     """:func:`anri.fwd.peak.get_centroid` with the geometry dict: (sc, fc, omega) of a peak, and whether it diffracts."""
     return get_centroid(
-        ubi, pos, hkl, etasign, wavelength, geom["k_in_lab"], ky, kz, geom["wedge"], geom["chi"], dty, geom["y0"],
+        ubi, pos, hkl, etasign, wavelength, geom["k_in_lab"], ky, kz, _frame(geom), dty,
         geom["s_step_lab"], geom["f_step_lab"], geom["det_origin_lab"], jnp.logical_not(geom["voxel_3d"]),
     )  # fmt: skip
 
@@ -133,10 +138,9 @@ def _peak_factors(
     ubi: jax.Array, hkl: jax.Array, etasign: ArrayLike, geom: dict, ext: tuple | None = None
 ) -> jax.Array:
     """Lorentz x polarisation for one peak; with ext, its reflection's (x, X, gaussian), also extinction."""
-    k_in, k_out, _, _ = hkl_to_k_omega(
-        ubi, hkl, etasign, geom["wavelength"], geom["k_in_lab"], 0.0, 0.0, geom["wedge"], geom["chi"]
-    )
-    return lorentz_polarisation(k_in, k_out, geom["wedge"], geom["chi"], geom["pol_factor"], ext)
+    frame = _frame(geom)
+    k_in, k_out, _, _ = hkl_to_k_omega(ubi, hkl, etasign, geom["wavelength"], geom["k_in_lab"], 0.0, 0.0, frame)
+    return lorentz_polarisation(k_in, k_out, frame, geom["pol_factor"], ext)
 
 
 @partial(jax.jit, static_argnames=("det_shape",))
@@ -176,8 +180,8 @@ def select_peaks(
 
     def one(u: jax.Array, p: jax.Array, h: jax.Array, etasign: jax.Array) -> jax.Array:
         cen, valid = get_centroid(
-            u, p, h, etasign, geom["wavelength"], geom["k_in_lab"], 0.0, 0.0, geom["wedge"], geom["chi"], dty,
-            geom["y0"], geom["s_step_lab"], geom["f_step_lab"], geom["det_origin_lab"],
+            u, p, h, etasign, geom["wavelength"], geom["k_in_lab"], 0.0, 0.0, _frame(geom), dty,
+            geom["s_step_lab"], geom["f_step_lab"], geom["det_origin_lab"],
             jnp.logical_not(geom["voxel_3d"]),
         )  # fmt: skip
         return _keep(cen, valid, p, geom, row, margin, det_shape)
@@ -200,9 +204,7 @@ def _keep(
 ) -> jax.Array:  # fmt: skip
     """Whether one peak, centroid (sc, fc, omega) of the voxel at pos, can put intensity into the row (see select_peaks)."""
     sc, fc, om = centroid
-    across, height, _, _ = beam_offsets(
-        sample_to_lab(pos, om, geom["wedge"], geom["chi"], row["dty_mid"], geom["y0"]), geom["k_in_lab"]
-    )
+    across, height, _, _ = beam_offsets(scan_to_lab(pos, _frame(geom), om, row["dty_mid"]), geom["k_in_lab"])
     # within the omega margin an off-axis voxel moves across the beam by up to |p_xy| x margin (radians)
     near_h = jnp.abs(across) < margin[3] + jnp.hypot(pos[0], pos[1]) * jnp.radians(margin[2])
     near_v = jnp.abs(height) < margin[4]
@@ -619,7 +621,7 @@ def _beam_fold(pos: jax.Array, mu: jax.Array, shape: tuple, row: dict, geom: dic
     om_c = mu[2]
 
     def log_beam(o: jax.Array) -> jax.Array:
-        lab = sample_to_lab(pos, o, geom["wedge"], geom["chi"], _dty_at(o, row), geom["y0"])
+        lab = scan_to_lab(pos, _frame(geom), o, _dty_at(o, row))
         w = beam_weight(lab, o, geom)
         return jnp.log(jnp.maximum(w, jnp.finfo(w.dtype).tiny))  # tiny of the dtype: 1e-300 is 0 in float32
 
@@ -666,7 +668,8 @@ def _frame_weights(pos: jax.Array, om_fr: jax.Array, fclip: jax.Array, row: dict
     """
     off = nearest_omega(om_fr - row["omega_sorted"][fclip], 0.0)  # within the frame: om_fr may be in another turn
     dty = row["dty_sorted"][fclip] + row["dty_rate_sorted"][fclip] * off
-    lab = jax.vmap(lambda o, d: sample_to_lab(pos, o, geom["wedge"], geom["chi"], d, geom["y0"]))(om_fr, dty)  # [wo, 3]
+    frame = _frame(geom)
+    lab = jax.vmap(lambda o, d: scan_to_lab(pos, frame, o, d))(om_fr, dty)  # [wo, 3]
     w_beam = jax.vmap(beam_weight, in_axes=(0, 0, None))(lab, om_fr, geom)
     per_frame = w_beam * row["transmission_sorted"][fclip]  # [wo]
 
@@ -681,11 +684,10 @@ def _transmission(
     ``depth`` [n_phi] is the entry's optical depth to the sample's edge (:func:`add_absorption`); the paths go back
     along the incoming beam and along the diffracted ray, from the voxel at that omega.
     """
-    _, k_out, _, _ = hkl_to_k_omega(
-        ubi, hkl, etasign, geom["wavelength"], geom["k_in_lab"], 0.0, 0.0, geom["wedge"], geom["chi"]
-    )
+    frame = _frame(geom)
+    _, k_out, _, _ = hkl_to_k_omega(ubi, hkl, etasign, geom["wavelength"], geom["k_in_lab"], 0.0, 0.0, frame)
     k_out = jnp.broadcast_to(k_out, omega.shape + (3,))
-    d_in, d_out = ray_directions(geom["k_in_lab"], k_out, omega, geom["wedge"], geom["chi"])
+    d_in, d_out = ray_directions(geom["k_in_lab"], k_out, omega, frame)
     return transmission(depth[None], d_in[None], d_out[None], 1.0)[0].astype(omega.dtype)
 
 
@@ -1055,7 +1057,7 @@ def _grain_candidates(grain_ubi: jax.Array, hkls: jax.Array, geom: dict, row: di
         def per_hkl(h: jax.Array) -> jax.Array:
             def branch(etasign: jax.Array) -> jax.Array:
                 _, _, omega, valid = hkl_to_k_omega(
-                    u, h, etasign, geom["wavelength"], geom["k_in_lab"], 0.0, 0.0, geom["wedge"], geom["chi"]
+                    u, h, etasign, geom["wavelength"], geom["k_in_lab"], 0.0, 0.0, _frame(geom)
                 )
                 return valid & _in_omega(omega, row, margin)
 

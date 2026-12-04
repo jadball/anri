@@ -90,10 +90,11 @@ class TestFableCase(unittest.TestCase):
         k_in = jnp.array([1.0, 0.0, 0.0])
         det = anri.io.imaged11.detector_from_pars(PARS)
         centroid, valid = anri.fwd.peak.get_centroid(
-            ubi, jnp.array(POSITION), hkl, 1.0, wavelength, k_in, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+            ubi, jnp.array(POSITION), hkl, 1.0, wavelength, k_in, 0.0, 0.0, anri.geom.gonio.default_frame(0.0, 0.0, 0.0), 0.0,
             det["s_step_lab"], det["f_step_lab"], det["det_origin_lab"], False,
         )  # fmt: skip
-        _, k_out, _, _ = anri.fwd.peak.hkl_to_k_omega(ubi, hkl, 1.0, wavelength, k_in, 0.0, 0.0, 0.0, 0.0)
+        frame = anri.geom.gonio.default_frame(0.0, 0.0, 0.0)
+        _, k_out, _, _ = anri.fwd.peak.hkl_to_k_omega(ubi, hkl, 1.0, wavelength, k_in, 0.0, 0.0, frame)
         tth, eta = k_out_to_tth_eta(k_out, k_in)
         self.assertTrue(bool(valid))
         # FABLE: omega 79.793676, theta 4.373314, eta 62.190963. Left: ~1e-5 degrees, as FABLE's U is given to 6 digits

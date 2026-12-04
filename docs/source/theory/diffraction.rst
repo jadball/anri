@@ -52,11 +52,29 @@ The scattering angle follows from the length alone, Bragg's law in reciprocal fo
 Solving for omega
 -----------------
 
-The sample turns about its omega axis, so :math:`\vec{g}` sweeps a cone and meets the Ewald condition at up to two omegas
-per turn. Work in the frame that turns with omega, in which the rotation axis is :math:`\hat{z}` and the beam is
-:math:`\tilde{\vec{k}} = (\matr{W}\matr{C})^T \vec{k}_{\text{in}}` (:eq:`frm-stack`). Split :math:`\vec{g}_s` (:eq:`frm-g`) into
-parts along and across the axis, :math:`\vec{g}_\parallel = (\vec{g}_s \cdot \hat{z})\hat{z}` and
-:math:`\vec{g}_\perp = \vec{g}_s - \vec{g}_\parallel`. Rotating by :math:`\omega` turns only :math:`\vec{g}_\perp`, so
+A scan turns one rotation stage while the others hold still: ω in a rotation scan, a tilt in a rocking scan. As it
+turns, :math:`\vec{g}` sweeps a cone and meets the Ewald condition at up to two angles per turn. Whatever the stack,
+a reflection is in the lab at :math:`\vec{g}_{\text{lab}} = \matr{R}_L \matr{R}_z(q) \matr{R}_A \vec{g}_s`
+(:eq:`frm-reduce`, whose :math:`\matr{R}_L` and :math:`\matr{R}_A` take in the rotation :math:`\matr{P}` that turns
+:math:`\hat{z}` onto the scanned axis). So work in the frame of the turntable's top, in which the scanned axis is
+:math:`\hat{z}` and
+
+.. math::
+    :label: dif-scan-frame
+
+    \tilde{\vec{k}} = \matr{R}_L^T\, \vec{k}_{\text{in}}, \qquad
+    \vec{g} = \matr{R}_A\, \vec{g}_s, \qquad
+    \vec{k}_{\text{in}} \cdot \vec{g}_{\text{lab}} = \tilde{\vec{k}} \cdot \matr{R}_z(q)\, \vec{g}.
+
+**Proof:** ``tests/theory/test_diffraction.py::test_scan_frame`` (for any :math:`\matr{R}_L` and :math:`\matr{R}_A`,
+and that a turn about :math:`\matr{P}\hat{z}` is :math:`\matr{P}\matr{R}_z\matr{P}^T`).
+
+The angle :math:`q` that solves the Ewald condition is the same whichever :math:`\matr{P}` is taken. For ω in Anri's
+default stack (:eq:`frm-stack`), :math:`\matr{P} = \matr{R}_A = \matr{I}` and :math:`\matr{R}_L = \matr{W}\matr{C}`:
+the beam is :math:`\tilde{\vec{k}} = (\matr{W}\matr{C})^T \vec{k}_{\text{in}}` and :math:`\vec{g} = \vec{g}_s`
+(:eq:`frm-g`), and the rest of this page writes ω for :math:`q`. Split :math:`\vec{g}`
+into parts along and across the axis, :math:`\vec{g}_\parallel = (\vec{g} \cdot \hat{z})\hat{z}` and
+:math:`\vec{g}_\perp = \vec{g} - \vec{g}_\parallel`. Rotating by :math:`\omega` turns only :math:`\vec{g}_\perp`, so
 :eq:`dif-ewald` becomes
 
 .. math::
@@ -66,7 +84,7 @@ parts along and across the axis, :math:`\vec{g}_\parallel = (\vec{g}_s \cdot \ha
     \qquad
     \alpha = \tilde{\vec{k}} \cdot \vec{g}_\perp,\quad
     \beta = \tilde{\vec{k}} \cdot (\hat{z} \times \vec{g}_\perp),\quad
-    \delta = -\frac{|\vec{g}_s|^2}{2} - \tilde{\vec{k}} \cdot \vec{g}_\parallel.
+    \delta = -\frac{|\vec{g}|^2}{2} - \tilde{\vec{k}} \cdot \vec{g}_\parallel.
 
 **Proof:** ``tests/theory/test_diffraction.py::test_omega_harmonic``.
 
@@ -106,11 +124,44 @@ branches share everything but the last line: a vmap over :math:`\pm 1` gives bot
 
 **Code:** :func:`anri.fwd.peak.hkl_to_k_omega`.
 
+**Where the solution fails.** The amplitude of :eq:`dif-omega-harmonic` is
+
+.. math::
+    :label: dif-omega-amplitude
+
+    R = \sqrt{\alpha^2 + \beta^2} = |\vec{g}_\perp|\, |\tilde{\vec{k}}_\perp|,
+
+with :math:`\tilde{\vec{k}}_\perp` the beam's part across the axis.
+
+**Proof:** ``tests/theory/test_diffraction.py::test_omega_amplitude``.
+
+An error :math:`\Delta\delta` moves the solution by :math:`\Delta\omega = \Delta\delta / (R\cos(\omega + \phi))`. So
+the angle is ill-determined, and the arcsine of :eq:`dif-omega` singular, when :math:`R \to 0`: the reflection lies
+along the scanned axis (or the beam does). Such a reflection is then in the Bragg condition at every angle of the
+scan, or at none, and its angle cannot be solved for. A scan that turns two stages (a 2D scan) must solve each
+reflection for the stage whose axis it is not along.
+
+**Topotomography** holds one reflection along the ω axis on purpose. The sample tilts above ω (FABLE's
+:math:`\matr{S}`, :eq:`frm-gauge`) turn :math:`\vec{g}_s` onto :math:`\hat{z}`, and a wedge :math:`w` below ω tilts
+the axis until the reflection diffracts. For a beam along :math:`\hat{x}_l`, no chi and
+:math:`\vec{g}_s = |\vec{g}|\hat{z}`, :math:`\alpha = \beta = 0` and
+
+.. math::
+    :label: dif-topotomo
+
+    \delta = 0 \iff \sin w = -\frac{\lambda |\vec{g}|}{2} = -\sin\theta,
+
+so with :math:`w = -\theta` the reflection diffracts at every ω (:eq:`dif-bragg`), and each ω is one projection of the
+grain in that reflection. Its angle is solved for the wedge (rocked at each ω, about an axis across
+:math:`\vec{g}`), never for ω.
+
+**Proof:** ``tests/theory/test_diffraction.py::test_topotomo``.
+
 The diffracted ray, 2θ and η
 ----------------------------
 
-At the solution, :math:`\vec{k}_{\text{out}} = \matr{W}\matr{C}\matr{R}(\omega)\vec{g}_s + \vec{k}_{\text{in}}` in the
-lab.
+At the solution, :math:`\vec{k}_{\text{out}} = \matr{R}_L\matr{R}_z(\omega)\matr{R}_A\vec{g}_s + \vec{k}_{\text{in}}` in
+the lab (:eq:`frm-reduce`; on the default stack :math:`\matr{W}\matr{C}\matr{R}(\omega)\vec{g}_s + \vec{k}_{\text{in}}`).
 
 **Code:** :func:`anri.fwd.peak.hkl_to_k_omega`.
 
@@ -138,7 +189,8 @@ Where the voxel scatters from
 -----------------------------
 
 The ray starts at the voxel, not at the rotation axis, so its position matters (parallax). At the solution's omega,
-and the frame's dty, the voxel centre is at :eq:`frm-stack`. Anri has two kinds of voxel:
+and the frame's dty, the voxel centre is at :eq:`frm-reduce` (on the default stack, :eq:`frm-stack`). Anri has two
+kinds of voxel:
 
 - a **column** (2D maps): the voxel extends through the whole beam height and scatters at the height where the beam
   crosses it. For a beam tilted out of the horizontal plane that height rises with distance along the beam.
@@ -146,7 +198,7 @@ and the frame's dty, the voxel centre is at :eq:`frm-stack`. Anri has two kinds 
 
 For a column, the beam (direction :math:`\hat{k}`, tilted by :math:`a` out of the horizontal plane, at azimuth
 :math:`\psi`) is taken to cross the rotation axis at the voxel's own height, so the voxel at :math:`\vec{v}_{\text{lab}}`
-of :eq:`frm-stack` scatters from
+of :eq:`frm-reduce` scatters from
 
 .. math::
     :label: dif-column
@@ -160,24 +212,31 @@ the beam's rise over the voxel's horizontal distance along it.
 **Code:** :func:`anri.geom.gonio.origin_lab`.
 
 **Scanning 3DXRD.** A pencil beam lights a voxel only when dty brings it onto the beam's centre line. The beam's
-horizontal line is :math:`y = (k_y/k_x)\,x` through the lab origin, and dty moves the sample along :math:`y`, so
+horizontal line is :math:`k_x y = k_y x` through the lab origin, and dty moves the sample along :math:`\hat{d}`
+(:eq:`frm-reduce`), from :math:`\vec{o}`, the voxel's lab position at a dty reading of zero, so
 
 .. math::
     :label: dif-dty
 
-    \text{dty} = y_0 + \frac{k_y}{k_x}\, x_{\text{lab}} - y_{\text{lab}},
-    \qquad (x_{\text{lab}}, y_{\text{lab}}, \cdot) = \matr{W}\matr{C}\matr{R}(\omega)\, \vec{v}_s.
+    \text{dty} = \frac{k_y o_x - k_x o_y}{k_x d_y - k_y d_x},
+    \qquad \vec{o} = \matr{R}_L \matr{R}_z(\omega) \big(\matr{R}_A \vec{v}_s + \vec{t}_A\big) + \vec{t}_L.
 
-For a beam along :math:`x` and no tilts that is :math:`\text{dty} = y_0 - (x_s \sin\omega + y_s \cos\omega)`: each voxel
-traces a sinusoid in (omega, dty), the sinogram.
+The denominator vanishes only if dty moved the sample along the beam. On the default stack (:eq:`frm-stack`,
+:math:`\hat{d} = \hat{y}_l`) it is :math:`\text{dty} = y_0 + (k_y/k_x)\, x_{\text{lab}} - y_{\text{lab}}` with
+:math:`(x_{\text{lab}}, y_{\text{lab}}, \cdot) = \matr{W}\matr{C}\matr{R}(\omega)\, \vec{v}_s`, and for a beam along
+:math:`x` and no tilts :math:`\text{dty} = y_0 - (x_s \sin\omega + y_s \cos\omega)`: each voxel traces a sinusoid in
+(omega, dty), the sinogram.
 
-**Proof:** ``tests/theory/test_diffraction.py::test_dty``, ``tests/theory/test_diffraction.py::test_dty_code``,
+**Proof:** ``tests/theory/test_diffraction.py::test_dty`` (and its default-stack form),
+``tests/theory/test_diffraction.py::test_dty_code`` (a general frame, and the default stack),
 ``tests/theory/test_diffraction.py::test_dty_and_origin_code`` (with :eq:`dif-column`'s origin at that dty).
 
 **Code:** :func:`anri.geom.gonio.find_dty_for_beam_xy`, :func:`anri.geom.gonio.dty_and_origin_lab`,
 :func:`anri.fwd.scan.get_centroid_scan`.
 
-In a box beam the whole sample is lit at dty = :math:`y_0`.
+In a box beam the whole sample is lit at the scan's one dty: the centroid is :func:`anri.fwd.peak.get_centroid` at a
+dty reading of zero, with the frame built for the scan's dty (on the default stack, :math:`y_0 = 0` puts the rotation
+axis in the beam).
 
 **Code:** :func:`anri.fwd.box.get_centroid_box`.
 

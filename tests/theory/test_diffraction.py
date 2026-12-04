@@ -120,6 +120,55 @@ def test_omega_harmonic():
     assert is_zero(ewald - (alpha * sp.cos(om) + beta * sp.sin(om) - delta))
 
 
+def _rz(c: sp.Expr, s: sp.Expr) -> sp.Matrix:
+    return sp.Matrix([[c, -s, 0], [s, c, 0], [0, 0, 1]])
+
+
+def test_scan_frame():
+    """dif-scan-frame: for any rotation P, the rotation about a = P z is P R_z P^T (with cos and sin free, so for every
+    angle; frm-reduce folds P into L and A), and then k . R_L R_z(q) R_A g_s = (R_L^T k) . R_z(q) (R_A g_s) for any
+    matrices R_L, R_A (here with a further rotation Q on each side, as P enters them)."""
+    c, s = sp.symbols("c s", real=True)
+    P = cayley(vec("p"))
+    a = P * Z
+    K = skew(a)
+    assert is_zero(sp.eye(3) + s * K + (1 - c) * K * K - P * _rz(c, s) * P.T)
+    RL, RA, Q = (sp.Matrix(3, 3, sp.symbols(f"{n}:9", real=True)) for n in ("l", "m", "q"))
+    k, g = vec("k"), vec("g")
+    lhs = k.T * RL * (Q * _rz(c, s) * Q.T) * RA * g
+    rhs = (Q.T * RL.T * k).T * _rz(c, s) * (Q.T * RA * g)
+    assert sp.expand(lhs[0] - rhs[0]) == 0
+
+
+def test_omega_amplitude():
+    """dif-omega-amplitude: alpha^2 + beta^2 = |g_perp|^2 |k_perp|^2, the parts across the axis z."""
+    g, k = vec("g"), vec("k")
+    g_perp = g - g.dot(Z) * Z
+    k_perp = k - k.dot(Z) * Z
+    alpha, beta = k.dot(g_perp), k.dot(Z.cross(g_perp))
+    assert is_zero(alpha**2 + beta**2 - g_perp.dot(g_perp) * k_perp.dot(k_perp))
+
+
+def test_topotomo():
+    """dif-topotomo: for g_s = |g| z under a wedge w (beam along x, no chi), alpha = beta = 0 and delta = 0 exactly
+    when sin w = -lambda |g| / 2, which is -sin(theta) by Bragg's law (lambda |g| = 2 sin theta); then the Ewald
+    condition holds at every omega."""
+    w, om = sp.symbols("w omega", real=True)
+    lam, G, th = sp.symbols("lambda G theta", positive=True)
+    k = X / lam
+    g = G * Z
+    kt = ry(w).T * k  # dif-scan-frame with R_L = W, P = R_A = I
+    g_par = g.dot(Z) * Z
+    g_perp = g - g_par
+    assert is_zero(kt.dot(g_perp)) and is_zero(kt.dot(Z.cross(g_perp)))
+    delta = -g.dot(g) / 2 - kt.dot(g_par)
+    assert is_zero(delta - (-G / 2) * (G + 2 * sp.sin(w) / lam))  # zero iff sin w = -lambda G / 2
+    bragg = {G: 2 * sp.sin(th) / lam}
+    assert is_zero(delta.subs(w, -th).subs(bragg))
+    g_lab = ry(-th) * rz(om) * g
+    assert is_zero((k.dot(g_lab) + g_lab.dot(g_lab) / 2).subs(bragg))
+
+
 def omega_solutions() -> tuple:
     al, be, de = sp.symbols("alpha beta delta", real=True)
     R, phi = sp.sqrt(al**2 + be**2), sp.atan2(al, be)
@@ -252,23 +301,56 @@ def test_kout_code():
 
 
 def test_dty():
-    """dif-dty: the point W C R(omega) v + (0, dty - y0, 0) is on the beam's horizontal line y = (k_y / k_x) x when
-    dty = y0 + (k_y / k_x) x_lab - y_lab; for k along x and no tilts that is y0 - (x_s sin(omega) + y_s cos(omega))."""
+    """dif-dty: the point o + dty d (frm-reduce, o the point at a dty reading of zero) is on the beam's horizontal line
+    k_x y = k_y x when dty = (k_y o_x - k_x o_y) / (k_x d_y - k_y d_x). On the default stack (o = W C R(omega) v -
+    (0, y0, 0), d = y) that is y0 + (k_y / k_x) x_lab - y_lab, and for k along x and no tilts
+    y0 - (x_s sin(omega) + y_s cos(omega))."""
+    o, d = vec("o"), vec("d")
+    dty, kx, ky = sp.symbols("dty k_x k_y", real=True)
+    sol = sp.solve(sp.Eq(kx * (o[1] + dty * d[1]), ky * (o[0] + dty * d[0])), dty)
+    assert len(sol) == 1 and is_zero(sol[0] - (ky * o[0] - kx * o[1]) / (kx * d[1] - ky * d[0]))
     v = vec("v")
-    om, w, ch, y0, dty, kx, ky = sp.symbols("omega w chi y0 dty k_x k_y", real=True)
+    om, w, ch, y0 = sp.symbols("omega w chi y0", real=True)
     lab0 = ry(w) * rx(ch) * rz(om) * v
-    sol = sp.solve(sp.Eq(lab0[1] + dty - y0, ky / kx * lab0[0]), dty)
-    assert len(sol) == 1 and is_zero(sol[0] - (y0 + ky / kx * lab0[0] - lab0[1]))
-    flat = sol[0].subs({w: 0, ch: 0, ky: 0})
+    default = sol[0].subs(dict(zip(o, lab0 - sp.Matrix([0, y0, 0])))).subs(dict(zip(d, (0, 1, 0))))
+    assert is_zero(default - (y0 + ky / kx * lab0[0] - lab0[1]))
+    flat = default.subs({w: 0, ch: 0, ky: 0})
     assert is_zero(flat - (y0 - (v[0] * sp.sin(om) + v[1] * sp.cos(om))))
 
 
+def _frame_case(r: np.random.Generator) -> tuple:
+    """A general scan frame, exactly: R_L and R_A rational rotations, rational t_L, t_A and d (d mostly along y), as
+    sympy and as the dict anri takes."""
+    rat = lambda x: sp.Rational(round(x * 1000), 1000)
+    R_L, R_A = (cayley(sp.Matrix([rat(x) for x in r.normal(size=3) * 0.1])) for _ in range(2))
+    t_L, t_A = (sp.Matrix([rat(x) for x in r.normal(size=3) * 20]) for _ in range(2))
+    d = sp.Matrix([rat(x) for x in r.normal(size=3) * 0.1]) + sp.Matrix([0, 1, 0])
+    exact = {"R_L": R_L, "t_L": t_L, "d": d, "R_A": R_A, "t_A": t_A}
+    return exact, {k: evaluate(x, {}).reshape(x.shape if x.shape[1] > 1 else (3,)) for k, x in exact.items()}
+
+
 def test_dty_code():
+    """dif-dty: find_dty_for_beam_xy against it for a general frame (frm-reduce), and on the default stack through
+    default_frame."""
     v = vec("v")
-    om, w, ch, y0, kx, ky = sp.symbols("omega w chi y0 k_x k_y", real=True)
+    om, kx, ky = sp.symbols("omega k_x k_y", real=True)
+    r = rng(13)
+    for _ in range(3):
+        exact, frame = _frame_case(r)
+        o = exact["R_L"] * rz(sp.rad(om)) * (exact["R_A"] * v + exact["t_A"]) + exact["t_L"]
+        d = exact["d"]
+        dty = (ky * o[0] - kx * o[1]) / (kx * d[1] - ky * d[0])
+        vals = dict(zip(v, r.normal(size=3) * 50))
+        vals.update({om: r.uniform(-180, 180), kx: 3.0, ky: r.normal() * 0.03})
+        kin = np.array([3.0, vals[ky], 0.0])
+        vs = np.array([vals[x] for x in v])
+        # the point's components, each a sum of three products (16 ulps of |v| + |t_A| + |t_L|), times k (3), over
+        # the denominator (about 3, d_y near 1): 16 ulps of three times their size
+        scale = 3 * (np.abs(vs).max() + np.abs(frame["t_A"]).max() + np.abs(frame["t_L"]).max())
+        agree(evaluate(dty, vals), gonio.find_dty_for_beam_xy, vs, kin, vals[om], frame, **tol(scale))
+    w, ch, y0 = sp.symbols("w chi y0", real=True)
     lab0 = ry(sp.rad(w)) * rx(sp.rad(ch)) * rz(sp.rad(om)) * v
     dty = y0 + ky / kx * lab0[0] - lab0[1]
-    r = rng(13)
     for _ in range(3):
         vals = dict(zip(v, r.normal(size=3) * 50))
         vals.update(
@@ -276,9 +358,10 @@ def test_dty_code():
         )
         kin = np.array([3.0, vals[ky], 0.0])
         vs = np.array([vals[x] for x in v])
-        args = (vals[om], vals[w], vals[ch], vals[y0])
+        with float64():
+            frame = gonio.default_frame(vals[w], vals[ch], vals[y0])
         t = tol(np.abs(vs).max() * 3 + abs(vals[y0]))  # rotated components, each a sum of three terms <= |v|
-        agree(evaluate(dty, vals), gonio.find_dty_for_beam_xy, vs, kin, *args, **t)
+        agree(evaluate(dty, vals), gonio.find_dty_for_beam_xy, vs, kin, vals[om], frame, **t)
 
 
 def test_column_height():
@@ -307,7 +390,8 @@ def test_column_code():
             [np.cos(vals[a]) * np.cos(vals[psi]), np.cos(vals[a]) * np.sin(vals[psi]), np.sin(vals[a])]
         )
         vs = np.array([vals[x] for x in v])
-        args = (vals[om], 0.0, 0.0, vals[dty], vals[y0])
+        with float64():
+            args = (vals[om], gonio.default_frame(0.0, 0.0, vals[y0]), vals[dty])
         t = tol(np.abs(vs).max() * 3 + abs(vals[dty]) + 1.0)  # as frm-stack, plus the rise, smaller than |v|
         agree(ev(col, vals), gonio.origin_lab, vs, kin, *args, True, **t)
         agree(ev(lab, vals), gonio.origin_lab, vs, kin, *args, False, **t)
@@ -331,10 +415,10 @@ def test_dty_and_origin_code():
         kin = 2.0 * ev(k, vals)
         vs = np.array([vals[x] for x in v])
         t = tol(np.abs(vs).max() * 3 + abs(vals[y0]) + 1.0)  # as test_dty_code and test_column_code
-        agree(float(evaluate(dty, vals)), lambda *z: gonio.dty_and_origin_lab(*z)[0], vs, kin, vals[om], vals[w],
-              vals[ch], vals[y0], **t)  # fmt: skip
-        agree(ev(col, vals), lambda *z: gonio.dty_and_origin_lab(*z)[1], vs, kin, vals[om], vals[w], vals[ch],
-              vals[y0], **t)  # fmt: skip
+        with float64():
+            frame = gonio.default_frame(vals[w], vals[ch], vals[y0])
+        agree(float(evaluate(dty, vals)), lambda *z: gonio.dty_and_origin_lab(*z)[0], vs, kin, vals[om], frame, **t)
+        agree(ev(col, vals), lambda *z: gonio.dty_and_origin_lab(*z)[1], vs, kin, vals[om], frame, **t)
 
 
 def test_raytrace():
@@ -491,7 +575,9 @@ def test_divergence_code():
     for hkl, es in (((1, 1, 0), 1.0), ((2, 0, 0), -1.0)):
         e = centroid_expr(c["ubi"], c["pos"], hkl, es, sp.Float(c["lam"], 30), c["k"], sp.Float(2e-4, 30),
                           sp.Float(-3e-4, 30), c["wedge"], c["chi"], None, c["y0"], c["det"], True, dom=dom)  # fmt: skip
-        args = (c["ubi"], np.array(hkl, float), es, c["lam"], c["k"], 2e-4, -3e-4, c["wedge"], c["chi"])
+        with float64():
+            frame = gonio.default_frame(c["wedge"], c["chi"], c["y0"])
+        args = (c["ubi"], np.array(hkl, float), es, c["lam"], c["k"], 2e-4, -3e-4, frame)
         t_om, _ = centroid_tol(e, dom, c["k"], c["lam"])
         # k_in: a unit vector plus small tilts along unit vectors, 16 ulps of 1; k_out: g turned (16 ulps of |g| =
         # 2 sin(theta) / lambda < 2 / lambda) by omega, whose error moves it by |g| times it in radians
@@ -513,15 +599,16 @@ def test_centroid_code():
     c = _centroid_case()
     dom = sp.Symbol("dom")
     L, z = sp.Float(c["lam"], 30), sp.Integer(0)
-    common = (c["lam"], c["k"], 0.0, 0.0, c["wedge"], c["chi"])
+    with float64():
+        frame, frame0 = (gonio.default_frame(c["wedge"], c["chi"], y0) for y0 in (c["y0"], 0.0))
     for hkl, es in (((1, 1, 0), 1.0), ((2, 0, 0), -1.0), ((2, 1, 1), 1.0)):
         h = np.array(hkl, float)
-        args = (c["ubi"], c["pos"], h, es, *common)
+        args = (c["ubi"], c["pos"], h, es, c["lam"], c["k"], 0.0, 0.0)
         cases = [  # (dty, y0, column) and the call
-            ((1.3, c["y0"], True), lambda a=args: get_centroid(*a, 1.3, c["y0"], *c["det"], True)),
-            ((1.3, c["y0"], False), lambda a=args: get_centroid(*a, 1.3, c["y0"], *c["det"], False)),
-            ((None, c["y0"], True), lambda a=args: get_centroid_scan(*a, c["y0"], *c["det"])),
-            ((0.0, 0.0, False), lambda a=args: get_centroid_box(*a, *c["det"])),
+            ((1.3, c["y0"], True), lambda a=args: get_centroid(*a, frame, 1.3, *c["det"], True)),
+            ((1.3, c["y0"], False), lambda a=args: get_centroid(*a, frame, 1.3, *c["det"], False)),
+            ((None, c["y0"], True), lambda a=args: get_centroid_scan(*a, frame, *c["det"])),
+            ((0.0, 0.0, False), lambda a=args: get_centroid_box(*a, frame0, *c["det"])),
         ]
         for (dty, y0, column), fn in cases:
             e = centroid_expr(c["ubi"], c["pos"], hkl, es, L, c["k"], z, z, c["wedge"], c["chi"], dty, y0, c["det"],

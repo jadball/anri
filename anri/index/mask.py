@@ -21,7 +21,7 @@ import numpy as np
 from jax.typing import ArrayLike
 from scipy.ndimage import median_filter
 
-from anri.geom.gonio import find_dty_for_beam_xy
+from anri.geom.gonio import default_frame, find_dty_for_beam_xy
 from anri.geom.scan import recon_positions, regrid, sino_shift_and_pad
 
 from .data import scan_beam
@@ -67,10 +67,10 @@ def extend(sino: ArrayLike, nf: int) -> np.ndarray:
     return np.concatenate([sino, sino[:, -1:] * w + sino[:, :1] * v], 1)
 
 
-def _rows(pos: jax.Array, k_in: jax.Array, o: jax.Array, d: jax.Array, wedge: float, chi: float, y0: float,
-          dty0: float, ystep: float, n_k: int) -> tuple[jax.Array, jax.Array]:  # fmt: skip
+def _rows(pos: jax.Array, k_in: jax.Array, o: jax.Array, d: jax.Array, frame: dict, dty0: float, ystep: float,
+          n_k: int) -> tuple[jax.Array, jax.Array]:  # fmt: skip
     """Row below each voxel's beam position at omega o, and how far towards the next (``d``: the rows' dty offsets)."""
-    fk = (find_dty_for_beam_xy(pos, k_in, o, wedge, chi, y0) - dty0) / ystep
+    fk = (find_dty_for_beam_xy(pos, k_in, o, frame) - dty0) / ystep
     fk = fk - d[jnp.clip(jnp.round(fk).astype(jnp.int32), 0, n_k - 1)] / ystep
     k0 = jnp.floor(fk).astype(jnp.int32)
     return k0, fk - k0
@@ -87,12 +87,13 @@ def backproject(
     tilted by ``wedge`` and ``chi``), as in :func:`anri.index.occupancy.system`; ``ddty`` [row, omega] is each row's offset
     from its nominal dty (fly, helical scans: :func:`anri.index.data.dty_offsets`).
     """
+    frame = default_frame(wedge, chi, y0)
     n_k = sino.shape[1]
     dd = jnp.zeros((sino.shape[0], n_k), sino.dtype) if ddty is None else jnp.asarray(ddty, sino.dtype).T
 
     def step(acc: jax.Array, so: tuple) -> tuple:
         row, o, d = so
-        k0, t = _rows(pos, k_in, o, d, wedge, chi, y0, dty0, ystep, n_k)
+        k0, t = _rows(pos, k_in, o, d, frame, dty0, ystep, n_k)
 
         def at(k: jax.Array) -> jax.Array:
             return jnp.where((k >= 0) & (k < n_k), row[jnp.clip(k, 0, n_k - 1)], 0.0)
@@ -225,12 +226,13 @@ def support(
     The same rows as :func:`backproject` (linearly between two); omegas where the voxel is outside the scanned rows
     are skipped. A voxel the scan never covers gets 0.
     """
+    frame = default_frame(wedge, chi, y0)
     n_k = sino.shape[1]
     dd = jnp.zeros((sino.shape[0], n_k), sino.dtype) if ddty is None else jnp.asarray(ddty, sino.dtype).T
 
     def step(acc: jax.Array, so: tuple) -> tuple:
         row, o, d = so
-        k0, t = _rows(pos, k_in, o, d, wedge, chi, y0, dty0, ystep, n_k)
+        k0, t = _rows(pos, k_in, o, d, frame, dty0, ystep, n_k)
         inside = (k0 >= 0) & (k0 + 1 < n_k)
         v = (1 - t) * row[jnp.clip(k0, 0, n_k - 1)] + t * row[jnp.clip(k0 + 1, 0, n_k - 1)]
         return jnp.where(inside, jnp.minimum(acc, v.astype(acc.dtype)), acc), None
@@ -252,13 +254,14 @@ def seen(
     direction; over a full turn (``full_turn``: an even number of bins) omega and omega + 180 are the same direction,
     seen if either is.
     """
+    frame = default_frame(wedge, chi, y0)
     n_o = om_deg.shape[0]
     om = jnp.asarray(om_deg)
     dd = jnp.zeros((n_o, n_k), jnp.float32) if ddty is None else jnp.asarray(ddty, jnp.float32).T
     k_in = jnp.asarray((1.0, 0.0, 0.0) if k_in_lab is None else k_in_lab)
 
     def inside(o: jax.Array, d: jax.Array) -> jax.Array:
-        k0, t = _rows(pos, k_in, o, d, wedge, chi, y0, dty0, ystep, n_k)
+        k0, t = _rows(pos, k_in, o, d, frame, dty0, ystep, n_k)
         return (k0 + t >= -0.5) & (k0 + t <= n_k - 0.5)
 
     k = n_o // 2 if full_turn else n_o

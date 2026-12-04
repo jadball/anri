@@ -25,7 +25,7 @@ import numpy as np
 from jax.scipy.ndimage import map_coordinates
 from jax.typing import ArrayLike
 
-from anri.maths.rotation import rot_x, rot_y, rot_z
+from anri.maths.rotation import rot_z
 
 
 @partial(jax.jit, static_argnames=("n_phi",))
@@ -116,7 +116,7 @@ def attenuation_map(
 
 
 def ray_directions(
-    k_in_lab: ArrayLike, k_out_lab: ArrayLike, omega: ArrayLike, wedge: ArrayLike = 0.0, chi: ArrayLike = 0.0
+    k_in_lab: ArrayLike, k_out_lab: ArrayLike, omega: ArrayLike, frame: dict
 ) -> tuple[jax.Array, jax.Array]:
     """Return the unit directions, in the sample frame, of the two paths from a diffracting voxel to the sample's edge.
 
@@ -128,8 +128,8 @@ def ray_directions(
         [..., 3] diffracted directions in the lab frame (e.g. :func:`anri.diffract.scatter.tth_eta_to_k_out`)
     omega
         [...] omega of each (degrees)
-    wedge, chi
-        Goniometer tilts (degrees), as :func:`anri.geom.gonio.lab_to_sample`
+    frame
+        The scan's frame (:func:`anri.geom.gonio.scan_frame`, :func:`anri.geom.gonio.default_frame`)
 
     Returns
     -------
@@ -137,12 +137,13 @@ def ray_directions(
         [..., 3] each: back along the incoming beam (towards the source), and along the diffracted ray
     """
     om = jnp.asarray(omega)
-    M = jax.vmap(rot_z)(om.ravel()).reshape(*om.shape, 3, 3)  # sample -> lab is W C R, so lab -> sample is R^T C^T W^T
-    WC = rot_y(wedge) @ rot_x(chi)
+    M = jax.vmap(rot_z)(om.ravel()).reshape(*om.shape, 3, 3)  # sample -> lab turns by R_L R_z R_A (frm-reduce)
+    dt = jnp.result_type(jnp.asarray(k_out_lab).dtype, jnp.float32)
+    R_L, R_A = (jnp.asarray(frame[k], dt) for k in ("R_L", "R_A"))
 
     def to_sample(v: jax.Array) -> jax.Array:
         v = v / jnp.linalg.norm(v, axis=-1, keepdims=True)
-        return jnp.einsum("...ji,...j->...i", M, jnp.einsum("ji,...j->...i", WC, v))
+        return jnp.einsum("ji,...j->...i", R_A, jnp.einsum("...ji,...j->...i", M, jnp.einsum("ji,...j->...i", R_L, v)))
 
     k_in = jnp.broadcast_to(jnp.asarray(k_in_lab, jnp.float32), om.shape + (3,))
     return to_sample(-k_in), to_sample(jnp.asarray(k_out_lab, jnp.float32))

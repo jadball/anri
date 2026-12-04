@@ -120,7 +120,9 @@ Two conventions to know when comparing with other software:
   :math:`\matr{U}`.
 - **The sample frame is the turntable's.** FABLE allows a further matrix :math:`\matr{S}` between the frame fixed to the
   ω turntable and a frame fixed to the sample (rolling, transverse and normal directions of a sheet, say). In Anri
-  :math:`\matr{S} = \matr{I}`: the sample frame turns with ω, and is the lab frame at ω = 0 with no tilts or dty offset.
+  :math:`\matr{S} = \matr{I}`: the sample frame turns with ω, and is the lab frame in the stack's zero configuration
+  (ω = 0, no tilts, dty at :math:`y_0`). Stages above ω are FABLE's :math:`\matr{S}`, and a scan cannot see them
+  (:eq:`frm-gauge`).
 
 Symmetrically equivalent orientations :math:`\matr{U}\matr{S}_k` give the same reflections (:doc:`crystal`).
 
@@ -138,9 +140,123 @@ origin is where the ω axis crosses the beam (FABLE section 2: the beam is the r
 
     Lab and sample frames, the dty translation, and a diffracted ray.
 
-The sample sits on a stack of stages. From the floor up: the dty translation along :math:`\hat{y}_l`, wedge (a rotation
-about :math:`y`), chi (about :math:`x`) and ω (about :math:`z`). A point :math:`\vec{v}_s` in the sample frame is in the
-lab at
+The sample sits on a stack of stages, numbered from the floor (stage 1) up to the sample (stage :math:`n`). Each stage
+moves everything above it, and is one of two kinds. Both are defined in the lab frame with every stage at zero (the
+*zero configuration*):
+
+- a **rotation** by :math:`q` about a unit axis :math:`\hat{a}` through a pivot :math:`\vec{p}`;
+- a **translation** by :math:`q` along a unit direction :math:`\hat{a}`.
+
+A stage moves a point :math:`\vec{v}` to
+
+.. math::
+    :label: frm-stage
+
+    M(q)\,\vec{v} = \vec{p} + \matr{R}(\hat{a}, q)\,(\vec{v} - \vec{p})
+    \quad \text{(rotation)}, \qquad
+    M(q)\,\vec{v} = \vec{v} + q\,\hat{a}
+    \quad \text{(translation)},
+
+with :math:`\matr{R}(\hat{a}, q) = \matr{I} + \sin q\,[\hat{a}]_\times + (1 - \cos q)\,[\hat{a}]_\times^2` the
+right-handed rotation about :math:`\hat{a}`. The stage's coordinate is its motor's reading less the reading at the zero
+configuration, :math:`q = m - m_0`. A motor that turns left-handedly is a rotation about :math:`-\hat{a}`, since
+:math:`\matr{R}(-\hat{a}, q) = \matr{R}(\hat{a}, -q)`: an axis carries the sign, and a stage has no other.
+
+**Definition:** a stage. **Proof:** ``tests/theory/test_frames.py::test_stage`` (on the lab axes :math:`\matr{R}` is
+:math:`\matr{R}_x`, :math:`\matr{R}_y`, :math:`\matr{R}_z`; about any unit axis it is a proper rotation; a negated axis
+is a negated angle; :math:`M(-q)` undoes :math:`M(q)`).
+
+A point :math:`\vec{v}_s` in the sample frame is in the lab at
+
+.. math::
+    :label: frm-gonio
+
+    \vec{v}_{\text{lab}} = M_1(q_1)\, M_2(q_2) \cdots M_n(q_n)\, \vec{v}_s,
+
+and a direction (a reflection :math:`\vec{g}_s`, a wave-vector) is turned by the rotations alone,
+:math:`\vec{g}_{\text{lab}} = \matr{R}_1 \matr{R}_2 \cdots \matr{R}_n\, \vec{g}_s`, with :math:`\matr{R}_k =
+\matr{I}` for a translation. The inverse is :math:`\vec{v}_s = M_n(-q_n) \cdots M_1(-q_1)\, \vec{v}_{\text{lab}}`. The
+sample frame is the lab frame in the zero configuration.
+
+**Definition:** the goniometer stack. **Proof:** ``tests/theory/test_frames.py::test_gonio_code`` (the code
+against it, for a stack with pivots and translations).
+
+**Code:** :func:`anri.geom.gonio.stack_motion`, :func:`anri.geom.gonio.stack_to_lab`,
+:func:`anri.geom.gonio.stack_to_sample`.
+
+**Why a product.** Each stage is defined in the zero configuration, but turns about its axis where the stages below
+have carried it. A rigid motion :math:`G` (:math:`\vec{v} \mapsto \matr{R}_G \vec{v} + \vec{t}`) carries a stage to the
+same stage about the carried axis, through the carried pivot:
+
+.. math::
+    :label: frm-carry
+
+    G\, M(\hat{a}, \vec{p}, q)\, G^{-1} = M(\matr{R}_G\hat{a},\ G\vec{p},\ q)
+    \quad \text{(rotation)}, \qquad
+    G\, M(\hat{a}, q)\, G^{-1} = M(\matr{R}_G\hat{a},\ q)
+    \quad \text{(translation)}.
+
+**Proof:** ``tests/theory/test_frames.py::test_stage_carried`` (for any rotation :math:`\matr{R}_G`, translation
+:math:`\vec{t}`, axis and pivot).
+
+Move the motors from the floor up. Once stages 1 to :math:`k - 1` have moved, by
+:math:`G_{k-1} = M_1 \cdots M_{k-1}`, stage :math:`k` moves the lab by :math:`G_{k-1} M_k G_{k-1}^{-1}`
+(:eq:`frm-carry`). After :math:`G_{k-1}` that is :math:`G_{k-1} M_k G_{k-1}^{-1} G_{k-1} = G_{k-1} M_k`, so by
+induction the whole stack is :eq:`frm-gonio`, whatever its length. So:
+
+- **Stages compose.** A stage is added anywhere in the list with its axis and pivot in the zero configuration, and
+  the stages below carry them. No pivot is updated by hand when a lower motor moves: a tilt above a vertical
+  translation turns about a pivot that rises with the translation.
+- **The order of moving does not matter**, only the readings: :eq:`frm-gonio` depends on the :math:`q_k` alone.
+- **Translations commute.** Two translations next to each other can swap, and parallel ones add: a second vertical
+  translation below the first is a second motor on the same coordinate.
+
+A motor may move during a frame (ω always, dty in some scans). The stack is then evaluated along the motion, as every
+frame integrates over it.
+
+**A scan.** A scan turns one rotation stage :math:`s` (ω in a rotation scan, a tilt in a rocking scan) and steps one
+translation stage :math:`d` below it between rows (dty), while every other stage holds its reading. Let :math:`s` have
+axis :math:`\hat{a}` and pivot :math:`\vec{p}`, take any rotation :math:`\matr{P}` with :math:`\matr{P}\hat{z} =
+\hat{a}`, and let :math:`d` have direction :math:`\hat{a}_d` and zero offset :math:`y_0`, so that its coordinate is
+:math:`\text{dty} - y_0`. Then a point of the sample frame is in the lab at
+
+.. math::
+    :label: frm-reduce
+
+    \vec{v}_{\text{lab}} = \text{dty}\,\hat{d} + \matr{R}_L \matr{R}_z(q_s) \big(\matr{R}_A \vec{v}_s + \vec{t}_A\big)
+    + \vec{t}_L,
+    \qquad
+    \hat{d} = \matr{R}_1 \cdots \matr{R}_{d-1}\, \hat{a}_d,
+
+with two constant rigid motions, :math:`L = M_1 \cdots M_{s-1}\, T(\vec{p})\, \matr{P}` below the scanned stage and
+:math:`A = \matr{P}^T T(-\vec{p})\, M_{s+1} \cdots M_n` above it (:math:`T(\vec{p})` the translation by
+:math:`\vec{p}`), each evaluated with the dty reading at zero (:math:`q_d = -y_0`). A direction is turned by
+:math:`\matr{R}_L \matr{R}_z(q_s) \matr{R}_A`. It follows from two steps. The dty stage moves to the front:
+:math:`M_d(q_d) = T((\text{dty} - y_0)\hat{a}_d) = T(\text{dty}\,\hat{a}_d)\, M_d(-y_0)`, and by :eq:`frm-carry` the
+stages below carry the translation to :math:`T(\text{dty}\,\hat{d})` in front of them. The scanned stage is
+:math:`M_s = T(\vec{p})\, \matr{R}(\hat{a}, q_s)\, T(-\vec{p})` with :math:`\matr{R}(\hat{a}, q_s) = \matr{P}
+\matr{R}_z(q_s) \matr{P}^T`, as :math:`\matr{P}[\hat{z}]_\times \matr{P}^T = [\matr{P}\hat{z}]_\times` for a proper
+rotation. Another choice of :math:`\matr{P}` is :math:`\matr{P}\matr{R}_z(\phi)`, and :math:`\matr{R}_z(\phi)` commutes
+with :math:`\matr{R}_z(q_s)`, so :math:`L` and :math:`A` change but the product does not.
+
+**Definition:** :math:`L`, :math:`A` and :math:`\hat{d}`. **Proof:** ``tests/theory/test_frames.py::test_reduce`` (for
+stages below, between and above of any rigid motion, and any axis and pivot of the scanned stage),
+``tests/theory/test_frames.py::test_reduce_code``.
+
+**Code:** :func:`anri.geom.gonio.scan_frame` (:math:`L`, :math:`\hat{d}` and :math:`A` from a stack),
+:func:`anri.geom.gonio.scan_to_lab`, :func:`anri.geom.gonio.scan_to_sample`.
+
+So whatever the stack, a scan has the shape of the default stack below: a fixed motion of the sample frame
+(:math:`A`), a turn about :math:`\hat{z}` (the frame of the turntable's top, in which the scanned axis is
+:math:`\hat{z}`), a fixed tilt and offset (:math:`L`), and dty along a fixed direction. Every computation along a scan
+(solving for ω, the dty that lights a voxel, the paths through the sample) is written in that shape once, and the
+stack enters only through :math:`L`, :math:`\hat{d}` and :math:`A`. A stage that does not move during a scan but does
+between its steps (ω in a topotomography scan, which scans a tilt at each ω) changes :math:`A` or :math:`L` from step to
+step.
+
+**Anri's default stack** has four stages, from the floor up: dty, a translation along :math:`\hat{y}_l` with zero
+offset :math:`y_0`; wedge, a rotation about :math:`\hat{y}_l`; chi, a rotation about :math:`\hat{x}_l`; and ω, a
+rotation about :math:`\hat{z}_l`, all with their pivots at the origin. By :eq:`frm-gonio`,
 
 .. math::
     :label: frm-stack
@@ -148,14 +264,17 @@ lab at
     \vec{v}_{\text{lab}} = (0,\ \text{dty} - y_0,\ 0) + \matr{W} \matr{C} \matr{R}(\omega)\, \vec{v}_s,
 
 with :math:`\matr{W}`, :math:`\matr{C}`, :math:`\matr{R}` right-handed rotations by wedge, chi and ω, and
-:math:`y_0` the dty at which the rotation axis crosses the beam. A direction (a reflection :math:`\vec{g}_s`, a
-wave-vector) is not translated: :math:`\vec{g}_{\text{lab}} = \matr{W}\matr{C}\matr{R}(\omega)\,\vec{g}_s`. The inverse
-is :math:`\vec{v}_s = \matr{R}^T\matr{C}^T\matr{W}^T (\vec{v}_{\text{lab}} - (0, \text{dty} - y_0, 0))`.
+:math:`y_0` the dty at which the rotation axis crosses the beam. A direction is not translated:
+:math:`\vec{g}_{\text{lab}} = \matr{W}\matr{C}\matr{R}(\omega)\,\vec{g}_s`. The inverse is
+:math:`\vec{v}_s = \matr{R}^T\matr{C}^T\matr{W}^T (\vec{v}_{\text{lab}} - (0, \text{dty} - y_0, 0))`. It is
+:eq:`frm-reduce` with ω scanned, :math:`\matr{P} = \matr{I}`, :math:`\matr{R}_L = \matr{W}\matr{C}`,
+:math:`\vec{t}_L = -y_0\hat{y}_l`, :math:`\hat{d} = \hat{y}_l` and :math:`A` the identity.
 
-**Definition:** the goniometer stack. **Proof:** ``tests/theory/test_frames.py::test_stack_inverse``,
-``tests/theory/test_frames.py::test_stack_code``.
+**Proof:** ``tests/theory/test_frames.py::test_stack_reduces`` (:eq:`frm-gonio` with these four stages, and its
+:eq:`frm-reduce`), ``tests/theory/test_frames.py::test_stack_inverse``, ``tests/theory/test_frames.py::test_stack_code``.
 
-**Code:** :func:`anri.geom.gonio.sample_to_lab`, :func:`anri.geom.gonio.lab_to_sample`.
+**Code:** :func:`anri.geom.gonio.sample_to_lab`, :func:`anri.geom.gonio.lab_to_sample` (:eq:`frm-gonio`'s code,
+with the four stages of ``anri.geom.gonio.DEFAULT_STACK``).
 
 .. figure:: figures/frames_gonio.svg
     :width: 100%
@@ -166,13 +285,20 @@ is :math:`\vec{v}_s = \matr{R}^T\matr{C}^T\matr{W}^T (\vec{v}_{\text{lab}} - (0,
     The goniometer stack, exploded, with the positive sense of each rotation. :math:`\matr{R}(\omega)` acts first, so
     chi and wedge tilt the ω axis.
 
-ω is positive anticlockwise seen from above, as FABLE's equation 2.1. Where Anri differs from FABLE and ImageD11:
+ω is positive anticlockwise seen from above, as FABLE's equation 2.1. Where Anri differs from FABLE, ImageD11 and DCT:
 
 - **Tilts below ω.** FABLE's general goniometer puts its extra rotations above ω (:math:`\Gamma = \Omega X \Theta`, its
-  equation 2.2): ω turns the tilted stages. In Anri, wedge and chi sit below ω and tilt its axis.
-- **Wedge's sign.** ImageD11 signs wedge the other way; Anri's wedge is a positive rotation about :math:`y`.
+  equation 2.2): ω turns the tilted stages. In Anri's default stack, wedge and chi sit below ω and tilt its axis.
+  :eq:`frm-gonio` allows stages on either side; those above ω are a constant motion of the sample frame
+  (:eq:`frm-gauge`).
+- **Wedge's sign.** ImageD11 signs wedge the other way; Anri's wedge is a positive rotation about :math:`y`, so
+  ImageD11's wedge is a stage about :math:`-\hat{y}_l`.
 - **Translations.** FABLE has none. Anri's dty moves the whole stack along :math:`\hat{y}_l`, so a scanning 3DXRD
   pencil beam lights each voxel at the dty of :eq:`dif-dty`.
+- **DCT.** DCT's diffractometer (``gtGeoDiffractometerTensor`` in the DCT code) is :eq:`frm-gonio` with, from the floor
+  up, a base tilt, ω, two sample tilts and three sample translations, each rotation with its own pivot. It has no dty.
+  It defines its sample frame as the lab frame in a reference configuration (usually the first scan's), not the zero
+  configuration: the two differ by the constant motion of the reference configuration, as in :eq:`frm-gauge`.
 
 **The beam frame.** For a beam along :math:`\hat{k}` (not vertical, possibly tilted from :math:`\hat{x}_l`), the
 directions across it are horizontal, :math:`\hat{e}_h = \hat{z} \times \hat{k} / |\hat{z} \times \hat{k}|`, and
@@ -182,6 +308,51 @@ wherever it points. They are orthonormal and right-handed, :math:`\hat{e}_h \tim
 ``tests/theory/test_frames.py::test_beam_frame``, ``tests/theory/test_frames.py::test_beam_frame_code``).
 
 **Code:** :func:`anri.geom.beam.beam_basis`.
+
+What one scan determines of the stack
+-------------------------------------
+
+**Pivots.** A rotation about a pivot is the rotation about the origin, then a constant translation across its axis:
+
+.. math::
+    :label: frm-pivot
+
+    M(\hat{a}, \vec{p}, q)\,\vec{v} = \matr{R}(\hat{a}, q)\,\vec{v} + \big(\matr{I} - \matr{R}(\hat{a}, q)\big)\,\vec{p},
+    \qquad
+    \hat{a} \cdot \big(\matr{I} - \matr{R}(\hat{a}, q)\big)\,\vec{p} = 0.
+
+**Proof:** ``tests/theory/test_frames.py::test_pivot``.
+
+In a scan a tilt below ω (wedge, chi) does not move, so its pivot only translates the ω axis, by a constant. For a beam
+along :math:`\hat{x}_l`, a constant translation splits into parts along :math:`\hat{x}_l`, along :math:`\hat{y}_l` and
+along the ω axis, and each trades exactly with a number that is fitted or chosen anyway: along the beam with the
+detector's distance (the same ray is lit, and every spot moves as if the detector had moved the other way), along
+:math:`\hat{y}_l` with :math:`y_0` (it is a change of dty), and along the axis with the heights of the voxels (ω does
+not turn a shift along its own axis). **One scan cannot measure a pivot**, so an instrument's pivots are given, never
+fitted. With chi at zero, a pivot of the wedge (a rotation about :math:`\hat{y}_l`) moves the axis along the beam and
+along itself only (:math:`\hat{a} \cdot (\matr{I} - \matr{R})\vec{p} = 0`), so it does not change :math:`y_0`.
+Pivots matter between scans at different tilts, which :eq:`frm-gonio` relates through the motors' readings, and in a
+scan that moves a tilt (a rocking scan of the wedge, as in topotomography): there the translation
+:math:`(\matr{I} - \matr{R})\vec{p}` changes from frame to frame, and the data can measure the pivot.
+
+**Stages above ω.** Stages above ω (sample tilts and translations) do not move during a scan. Their product :math:`A`,
+:math:`\vec{v} \mapsto \matr{R}_A \vec{v} + \vec{t}_A`, is one constant rigid motion, and a grain of orientation
+:math:`\matr{U}` at :math:`\vec{x}` on a stack with :math:`A` is seen exactly as
+
+.. math::
+    :label: frm-gauge
+
+    \matr{U}_t = \matr{R}_A \matr{U}, \qquad \vec{x}_t = \matr{R}_A \vec{x} + \vec{t}_A
+
+on the same stack without :math:`A`: every reflection has the same lab direction and every voxel the same lab
+position. A zero offset :math:`o` of ω is a rotation by :math:`-o` about :math:`\hat{z}_l` added to :math:`A`.
+
+**Proof:** ``tests/theory/test_frames.py::test_gauge_above_omega``.
+
+So a scan determines its grains in the frame of the top of the turntable (:math:`A = \matr{I}`), never :math:`A`
+itself: **stages above ω are applied from their motors' readings, never fitted.** :math:`\matr{R}_A` is FABLE's
+:math:`\matr{S}`. :math:`A^{-1}` takes a map into the frame fixed to the specimen, and two scans at different sample
+tilts are related by :math:`A_2 A_1^{-1}`; there the pivots of the stages above ω enter.
 
 Angles of a diffracted ray
 --------------------------

@@ -22,7 +22,7 @@ from jax.scipy.special import gammainc, gammaincc, gammaln, xlogy
 from jax.typing import ArrayLike
 
 from anri.geom.beam import beam_basis, chord_lookup, chord_table, chord_table_error, chord_weight
-from anri.geom.gonio import find_dty_for_beam_xy, wrap_omega
+from anri.geom.gonio import default_frame, find_dty_for_beam_xy, wrap_omega
 from anri.geom.paths import edge_distances, ray_directions, transmission
 from anri.geom.scan import recon_positions
 from anri.io.imaged11 import PIXELS_IN_SPOT
@@ -304,15 +304,16 @@ def system(
     use = use & real[:, None, None]
     pos = jnp.where(real[:, None], pos, 0.0)
     k_in, wedge, chi = scan_beam(scan)
+    frame = default_frame(wedge, chi, scan["y0"])
     if pos.shape[1] > 3:  # absorption: each voxel's edge distances follow its position
         k, e_h, e_v = beam_basis(k_in)
         tth = jnp.radians(jnp.asarray(scan["ring_tth"]))[ring_j][..., None]
         er = jnp.radians(eta)[..., None]
         k_out = jnp.cos(tth) * k + jnp.sin(tth) * (-jnp.sin(er) * e_h + jnp.cos(er) * e_v)  # [1 or Nv, Q, Nj, 3]
-        d_in, d_out = ray_directions(k_in, k_out, om, wedge, chi)
+        d_in, d_out = ray_directions(k_in, k_out, om, frame)
         w = w * transmission(pos[:, 3:], d_in, d_out, scan["mu"])
         pos = pos[:, :3]
-    dty = find_dty_for_beam_xy(pos[:, None, None, :], k_in, om, wedge, chi, scan["y0"])
+    dty = find_dty_for_beam_xy(pos[:, None, None, :], k_in, om, frame)
     fk = (dty - scan["dty0"]) / scan["ystep"]  # the row whose beam is centred on the voxel
     if "ddty" in scan:  # rows not at their nominal dty (fly, helical scans): the beam's real dty in this omega bin
         io = jnp.clip(omega_bin(wrap_omega(om, scan["om0"]), scan["om0"], b_o), 0, n_o - 1)

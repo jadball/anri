@@ -21,7 +21,7 @@ from anri.crystal.orientation import orientation_grid
 from anri.diffract.factors import lorentz, polarisation
 from anri.diffract.scatter import k_out_to_tth_eta
 from anri.fwd.peak import hkl_to_k_omega
-from anri.geom.gonio import sample_to_lab, wrap_omega
+from anri.geom.gonio import default_frame, wrap_omega
 
 from .data import coverage_at, eta_bin, lit_table, omega_bin, scan_bins
 
@@ -56,12 +56,11 @@ def predict(
     """
     ubi = U_B_to_UBI(U, B)
     use_l, use_p = geom.get("lorentz", 1.0), geom.get("polarisation", 1.0)
-    rot_axis = sample_to_lab(jnp.array([0.0, 0.0, 1.0], U.dtype), 0.0, geom["wedge"], geom["chi"], 0.0, 0.0)
+    frame = default_frame(geom["wedge"], geom["chi"], 0.0)  # directions only: y0 does not enter
+    rot_axis = jnp.asarray(frame["R_L"], U.dtype)[:, 2]  # the omega axis in the lab
 
     def one(u: jax.Array, h: jax.Array, e: jax.Array) -> tuple:
-        k_in, k_out, om, ok = hkl_to_k_omega(
-            u, h, e, geom["wavelength"], geom["k_in_lab"], 0.0, 0.0, geom["wedge"], geom["chi"]
-        )
+        k_in, k_out, om, ok = hkl_to_k_omega(u, h, e, geom["wavelength"], geom["k_in_lab"], 0.0, 0.0, frame)
         lp = jnp.where(use_l > 0, lorentz(k_in, k_out, rot_axis), 1.0) * jnp.where(
             use_p > 0, polarisation(k_in, k_out, geom["pol_factor"]), 1.0
         )
