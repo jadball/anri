@@ -873,6 +873,142 @@ def write_xye(powder_file: str, path: str | None = None, min_coverage: float = 0
     return path
 
 
+# ------------------------------------------------------------------------------------- each phase's lattice (powder)
+def stage_lattice(
+    powder_file: str, out: str | None = None, *, select: str | None = None, tth_min: float | None = None,
+    tth_max: float | None = None, min_coverage: float = 0.3, width: float = 0.01, scale_range: float = 0.02,
+    background: int = 2, isolation: float = 4.0, command: str | None = None, origin: dict | None = None,
+    log: Callable = print,
+) -> str:  # fmt: skip
+    """Fit each phase's lattice to a powder stage's pattern, and write it as a new CIF (theory page, lattice).
+
+    Literature CIFs are approximate: run this before indexing, look at the fit, then point ``[phases]`` at the CIFs
+    it wrote. The phases are those the powder stage recorded (their CIFs' text, from its provenance). Each phase's
+    metric within its space group, its line widths, a free area per line and a Chebyshev background are fitted by
+    least squares (:func:`anri.index.lattice.fit`): a scale grid per phase, widths coarse to fine, then all free.
+    The lattice is the phase's mean in this sample (its mean elastic strain included), on the calibration's scale.
+    Lines far from every other line then get their own position: their strains from the lattice show what one
+    lattice cannot absorb.
+
+    Parameters
+    ----------
+    powder_file
+        A :func:`stage_powder` file
+    out
+        Output file (default: the powder file's name with ``_lattice``); the CIFs are written beside it as
+        ``<out stem>_<phase>.cif`` (``.par`` for a phase with no CIF)
+    select
+        Comma-separated phases to fit (default: all the powder stage recorded)
+    tth_min, tth_max
+        2theta range fitted (degrees; default: from just below the first line, to the last bin measured)
+    min_coverage
+        Fit the bins whose ring is measured over at least this share of its solid angle
+    width
+        The lines' starting standard deviation (degrees 2theta); the start uses 8, 4 and 2 times it
+    scale_range
+        Each phase's scale is searched within 1 +- this of its CIF's
+    background
+        Degree of the Chebyshev background
+    isolation
+        Lines farther than this many widths from every other line get a line strain
+    command
+        The command line, for the provenance
+    origin
+        Where the options came from, on the command line (:func:`anri.io.params.resolve`); None for a Python call
+    log
+        Progress messages
+
+    Returns
+    -------
+    str
+        The file written
+    """
+    import tempfile
+
+    import anri.io
+
+    from .lattice import LEVELS, fit, lines, two_theta
+
+    log, lines_logged = recorder(log)
+    options, sources, parameter_file = record(stage_lattice, locals(), origin, skip=("powder_file",))
+    prov = read_provenance(powder_file)
+    if prov["stage"] != "powder":
+        raise ValueError(f"{powder_file} is a {prov['stage']} stage file, not a powder one")
+    wl = float(prov["resolved"]["wavelength"])
+    with h5py.File(powder_file, "r") as h:
+        recorded = anri.io.phases.read(h)
+        tth, y, sig, cov = (h[k][()] for k in ("tth", "intensity", "sigma", "coverage"))
+    names = list(recorded) if select is None else [n.strip() for n in select.split(",") if n.strip()]
+    missing = [n for n in names if n not in recorded]
+    if missing or not names:
+        raise ValueError(f"phases {missing or names} are not among those {powder_file} recorded: {list(recorded)}")
+    keep = (cov >= min_coverage) & (sig > 0)
+    t_hi = float(tth_max) if tth_max is not None else float(tth[keep].max())
+    start = {}
+    for n in names:
+        start[n] = lines(recorded[n]["lattice"], recorded[n]["space_group"], wl, t_hi * (1 + scale_range) + 1.0)
+        start[n]["lattice"] = recorded[n]["lattice"]
+    first = min(float(two_theta(start[n]["p"], start[n]["q"][0], wl)) for n in names)
+    t_lo = float(tth_min) if tth_min is not None else first * (1 - scale_range) - 3 * LEVELS[0] * width
+    keep &= (tth >= t_lo) & (tth <= t_hi)
+    log(f"phases {names} at wavelength {wl:.6f} A; {keep.sum()} bins from {t_lo:.3f} to {t_hi:.3f} deg "
+        f"(coverage >= {min_coverage:g})")  # fmt: skip
+    for n in names:
+        log(f"  {n} ({recorded[n]['kind']} {recorded[n]['file']}): space group {recorded[n]['space_group']}, "
+            f"lattice {np.round(recorded[n]['lattice'], 6).tolist()}")  # fmt: skip
+    res = fit(tth[keep], y[keep], sig[keep], start, wl, width, scale_range, background, isolation, log=log)
+
+    out = out or os.path.splitext(powder_file)[0] + "_lattice.h5"
+    stem = os.path.splitext(out)[0]
+    check_out(out, chain(powder_file))
+    os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
+    written = {}
+    for n, r in res["phases"].items():
+        ph = recorded[n]
+        ppm = (r["lattice"] / ph["lattice"] - 1) * 1e6
+        log(f"{n}: lattice {np.round(r['lattice'], 6).tolist()}, esd {np.round(r['lattice_esd'], 6).tolist()} "
+            f"(0: fixed by the space group); change from the CIF's (ppm) {np.round(ppm).tolist()}")  # fmt: skip
+        st = r["strain"][r["isolated"]]
+        if len(st):
+            log(f"  line strains of {len(st)} isolated lines (1e-5): rms {np.sqrt(np.mean(st**2)) * 1e5:.1f}, "
+                f"largest {np.abs(st).max() * 1e5:.1f}")  # fmt: skip
+        if ph["kind"] == "cif":
+            with tempfile.TemporaryDirectory() as tmp:
+                src = os.path.join(tmp, f"{n}.cif")
+                with open(src, "w") as f:
+                    f.write(ph["text"])
+                written[n] = anri.io.phases.write_cif(
+                    src, f"{stem}_{n}.cif", r["lattice"],
+                    f"written by anri from {ph['file']} (sha256 {ph['sha256']}), lattice fitted by {os.path.abspath(out)}",
+                )  # fmt: skip
+        else:
+            written[n] = f"{stem}_{n}.par"
+            anri.io.imaged11.write_par(written[n], anri.io.imaged11.cell_from_lattice(r["lattice"], ph["space_group"]))
+    resolved = {"wavelength": wl, "tth_min": t_lo, "tth_max": t_hi, "n_bins": int(keep.sum()), "phases": names,
+                "chi2": res["chi2"], "n_free": res["n_free"],
+                "steps": [f"{s[0]}: {s[1]} iterations{'' if s[2] else ', not converged'}" for s in res["steps"]]}  # fmt: skip
+    with h5py.File(out, "w") as h:
+        write_provenance(h, "lattice", powder_file, options, resolved, command, sources, parameter_file)
+        anri.io.phases.write(h, {n: recorded[n] for n in names})
+        for k, v in (("tth", tth[keep]), ("intensity", y[keep]), ("sigma", sig[keep]), ("model", res["mu"]),
+                     ("background", res["background"])):  # fmt: skip
+            h[k] = v
+        for n, r in res["phases"].items():
+            g = h.create_group(f"phases/{n}")
+            for k in ("lattice", "lattice_esd", "lattice_start", "scale", "widths", "widths_esd"):
+                g.attrs[k] = r[k]
+            g.attrs["file"] = os.path.abspath(written[n])
+            for k in ("hkl", "multiplicity", "tth", "sigma", "area", "area_esd", "isolated", "tth_free", "strain",
+                      "strain_esd"):  # fmt: skip
+                g[k] = r[k]
+    table = "\n".join(f'{n} = "{os.path.abspath(written[n])}"' for n in names)
+    write_results(out, {**{f"{n}_lattice": r["lattice"] for n, r in res["phases"].items()},
+                        "files": [os.path.abspath(written[n]) for n in names]})  # fmt: skip
+    log(f"-> {out}; to index with the fitted lattices, the parameter file's table:\n[phases]\n{table}")
+    write_log(out, lines_logged)
+    return out
+
+
 # ------------------------------------------------------------------------------------------ phase map (no orientations)
 PHASE_MIN_COVERAGE = 0.05  # rings recorded over less than this share (mean_coverage) are left out of the phase map
 

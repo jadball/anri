@@ -502,3 +502,29 @@ def phase_maps(phases_file: str, fit_file: str | None = None) -> dict:
         out["fraction"] = np.where(out["material"][None], frac, np.nan)
         out["unexplained"] = np.where(out["material"][None], unexp, np.nan)
     return out
+
+
+def lattice_fit(lattice_file: str) -> dict:
+    """Read a lattice stage file for :func:`anri.index.plots.plot_lattice`: the pattern, the fit and each phase's lines.
+
+    Parameters
+    ----------
+    lattice_file
+        A :func:`anri.index.stages.stage_lattice` file
+
+    Returns
+    -------
+    dict
+        "tth", "intensity", "sigma", "model", "background" [N]; "normalised" [N] (data less model over the esd);
+        "phases": name -> its group's attributes ("lattice", "lattice_esd", "lattice_start", "scale", "widths",
+        "file") and lines ("hkl", "tth", "sigma", "area", "isolated", "tth_free", "strain", "strain_esd")
+    """
+    import h5py
+
+    with h5py.File(lattice_file, "r") as h:
+        out = {k: h[k][()] for k in ("tth", "intensity", "sigma", "model", "background")}
+        out["phases"] = {}
+        for n, g in h["phases"].items():
+            out["phases"][n] = {**{k: g.attrs[k] for k in g.attrs}, **{k: g[k][()] for k in g}}
+    out["normalised"] = (out["intensity"] - out["model"]) / out["sigma"]
+    return out

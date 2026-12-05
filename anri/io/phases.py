@@ -188,7 +188,7 @@ def read(h: h5py.File) -> dict:
     return out
 
 
-def write_cif(cif: str, out: str, lattice: ArrayLike) -> str:
+def write_cif(cif: str, out: str, lattice: ArrayLike, comment: str | None = None) -> str:
     """Write a CIF with another lattice: the structure of ``cif`` (space group, atoms) in a new cell.
 
     The one way Anri changes a phase's lattice, e.g. to a calibration's refined cell: a new CIF, never an override.
@@ -204,6 +204,8 @@ def write_cif(cif: str, out: str, lattice: ArrayLike) -> str:
         The CIF to write
     lattice
         [6] a, b, c (angstrom), alpha, beta, gamma (degrees)
+    comment
+        The CIF's header line (default: "written by anri from <cif>, lattice changed")
 
     Returns
     -------
@@ -226,7 +228,7 @@ def write_cif(cif: str, out: str, lattice: ArrayLike) -> str:
         values[key] = repr(v)
     values["_symmetry_Int_Tables_number"] = values["_space_group_IT_number"] = str(sg)
     with contextlib.redirect_stdout(io.StringIO()):  # it prints each CIF item it has no value for
-        text = dans_write_cif(values, None, f"written by anri from {os.path.abspath(cif)}, lattice changed")
+        text = dans_write_cif(values, None, comment or f"written by anri from {os.path.abspath(cif)}, lattice changed")
     with open(out, "w") as f:
         f.write(text)
     return out

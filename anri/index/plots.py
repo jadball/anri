@@ -835,3 +835,52 @@ def plot_phases(fig: Figure, maps: dict) -> Callable:
 
     update(int(np.argmax(maps["left_out"])))
     return update
+
+
+def plot_lattice(fig: Figure, fit: dict) -> Callable:
+    """Draw a lattice fit, and ``update(tth_min, tth_max)``: zoom in on a range of 2theta.
+
+    The pattern with the model and each phase's lines, the misfit over the esd, and the isolated lines' strains.
+
+    Parameters
+    ----------
+    fig
+        A matplotlib figure
+    fit
+        From :func:`anri.index.diagnostics.lattice_fit`
+    """
+    ax = fig.subplots(3, 1, sharex=True, gridspec_kw={"height_ratios": [3, 1, 1.5]})
+    t = fit["tth"]
+    ax[0].plot(t, fit["intensity"], ".", ms=2, color="k", label="data")
+    ax[0].plot(t, fit["model"], color="tab:red", lw=0.8, label="model")
+    ax[0].plot(t, fit["background"], color="0.5", lw=0.8, label="background")
+    ax[1].plot(t, fit["normalised"], color="k", lw=0.5)
+    ax[1].axhline(0, color="0.5", lw=0.5)
+    for i, (n, ph) in enumerate(fit["phases"].items()):
+        c = f"C{i}"
+        lat = ", ".join(f"{v:.5f}" for v in ph["lattice"][:3])
+        ax[0].vlines(ph["tth"], 0, 1, transform=ax[0].get_xaxis_transform(), colors=c, lw=0.6, alpha=0.6,
+                     label=f"{n}: {lat} A")  # fmt: skip
+        iso = ph["isolated"]
+        ax[2].errorbar(ph["tth"][iso], ph["strain"][iso] * 1e5, ph["strain_esd"][iso] * 1e5, fmt="o", ms=3, color=c,
+                       label=n)  # fmt: skip
+        for x, s, h in zip(ph["tth"][iso], ph["strain"][iso], ph["hkl"][iso]):
+            ax[2].annotate("".join(str(v) for v in h), (x, s * 1e5), fontsize=6, xytext=(2, 2),
+                           textcoords="offset points")  # fmt: skip
+    ax[2].axhline(0, color="0.5", lw=0.5)
+    ax[0].set(ylabel="intensity (per sr per frame)")
+    ax[0].legend(fontsize=7, loc="upper right")
+    ax[1].set(ylabel="(data - model) / esd")
+    ax[2].set(xlabel="2theta (deg)", ylabel="line strain (1e-5)")
+
+    def update(tth_min: float, tth_max: float) -> str:
+        sel = (t >= tth_min) & (t <= tth_max)
+        ax[0].set_xlim(tth_min, tth_max)
+        if sel.any():
+            ax[0].set_ylim(0, 1.05 * float(max(fit["intensity"][sel].max(), fit["model"][sel].max())))
+        fig.canvas.draw_idle()
+        chi = float(np.sum(fit["normalised"][sel] ** 2) / max(sel.sum(), 1))
+        return f"{tth_min:.3f} - {tth_max:.3f} deg: chi2 per bin {chi:.3f}"
+
+    update(float(t.min()), float(t.max()))
+    return update

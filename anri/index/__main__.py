@@ -12,13 +12,15 @@ The indexer runs in five stages, each a subcommand that writes one HDF5 file the
     python -m anri.index show <any stage file> [--log]                           how it was made, back to the dataset
     python -m anri.index powder <analysisroot> <sample> <dataset> [options]      -> <sample>_<dataset>_powder.h5, .xye
     python -m anri.index phases <analysisroot> <sample> <dataset> --phases A=a.cif,B=b.cif  -> <sample>_<dataset>_phases.h5
+    python -m anri.index lattice <..._powder.h5> [options]                       -> <...>_lattice.h5, <...>_lattice_<phase>.cif
 
 The fit refines the filter's orientations off the search grid and fits the voxels coarse to fine (``--refine-to``,
 ``--levels``); ``--refine-to 0 --levels 0`` fits the grid orientations as they are (for ``python -m anri.calib``).
 ``populations`` also takes the local search files of earlier versions.
 ``powder`` is not a stage of the indexer: it exports the whole scan as a powder pattern (e.g. for phase
 identification, or a Rietveld or Le Bail fit in another program). ``phases`` is not one either: it maps each phase's
-volume per voxel without orientations, to check the indexer's maps phase by phase.
+volume per voxel without orientations, to check the indexer's maps phase by phase. ``lattice`` fits each phase's
+lattice to the powder pattern and writes it as a new CIF: run it before indexing, and index with the CIFs it writes.
 
 Every option is the stage function's (anri.index.stages): its name, default and help come from there. Options can
 also be given in a TOML parameter file, one table per stage (``--params run.toml``, with ``[histogram]``,
@@ -55,6 +57,7 @@ STAGES = {
     "populations": (_stages.stage_populations, ("fit_file",)),
     "powder": (_stages.stage_powder, ()),
     "phases": (_stages.stage_phases, ()),
+    "lattice": (_stages.stage_lattice, ("powder_file",)),
 }
 RUN = ("histogram", "search", "filter", "fit", "populations")
 DATASET_STAGES = ("histogram", "powder", "phases")  # read the dataset itself, not a stage file
@@ -79,7 +82,8 @@ def parser() -> argparse.ArgumentParser:
              "fit": "occupancies of orientations per voxel, coarse to fine",
              "populations": "orientation populations, TensorMap and entries",
              "powder": "export the scan as a powder pattern (.h5 and .xye)",
-             "phases": "each phase's volume per voxel, without orientations"}  # fmt: skip
+             "phases": "each phase's volume per voxel, without orientations",
+             "lattice": "fit each phase's lattice to a powder pattern, and write it as a new CIF"}  # fmt: skip
     for name, (func, skip) in STAGES.items():
         q = sub.add_parser(name, parents=[common], help=helps[name])
         if skip:

@@ -76,18 +76,20 @@ Measurement and limits
 Indexer
 =======
 
-13. :doc:`indexing`: the data as a linear tomography of orientation occupancies, and the histogram it is fitted to.
-14. :doc:`search`: which orientations to try: grids over the fundamental zone, and completeness.
-15. :doc:`likelihood`: fitting occupancies: Poisson likelihood, MLEM, SQUAREM, censoring and the likelihood ratio.
-16. :doc:`localsearch`: refining the orientations off the search grid, and fitting the voxels coarse to fine.
-17. :doc:`populations`: from occupancies to orientation populations per voxel, and the sample mask.
-18. :doc:`phases`: each phase's volume per voxel without orientations, from the rings summed over a turn: a check on
+13. :doc:`lattice`: each phase's lattice, fitted to the whole scan's powder pattern before indexing, written as a
+    new CIF.
+14. :doc:`indexing`: the data as a linear tomography of orientation occupancies, and the histogram it is fitted to.
+15. :doc:`search`: which orientations to try: grids over the fundamental zone, and completeness.
+16. :doc:`likelihood`: fitting occupancies: Poisson likelihood, MLEM, SQUAREM, censoring and the likelihood ratio.
+17. :doc:`localsearch`: refining the orientations off the search grid, and fitting the voxels coarse to fine.
+18. :doc:`populations`: from occupancies to orientation populations per voxel, and the sample mask.
+19. :doc:`phases`: each phase's volume per voxel without orientations, from the rings summed over a turn: a check on
     the indexer's maps, phase by phase.
 
 Calibration
 ===========
 
-19. :doc:`calibration`: the detector and beam geometry from powder rings, then from the indexed scan's peaks.
+20. :doc:`calibration`: the detector and beam geometry from powder rings, then from the indexed scan's peaks.
 
 :doc:`references` lists every work cited.
 
@@ -107,6 +109,7 @@ Calibration
     limits
     robustness
     refiner
+    lattice
     indexing
     raw
     search

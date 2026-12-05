@@ -599,7 +599,9 @@ def write_pars(calib_file: str, folder: str) -> str:
             src = os.path.join(tmp, f"{name}.cif")
             with open(src, "w") as f:
                 f.write(ph["text"])
-            io_phases.write_cif(src, os.path.join(folder, f"{name}.cif"), a)
+            io_phases.write_cif(src, os.path.join(folder, f"{name}.cif"), a,
+                                f"written by anri from {ph['file']} (sha256 {ph['sha256']}), lattice scaled by "
+                                f"{os.path.abspath(calib_file)}")  # fmt: skip
     return path
 
 
