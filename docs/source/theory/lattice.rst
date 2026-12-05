@@ -116,7 +116,7 @@ The esds are those of :math:`(\matr{J}^T\matr{J})^{-1}\chi^2/(N - m)` over the p
 **Definition:** weighted least squares, the bins' esds as weights.
 
 **Code:** :func:`anri.index.lattice.fit`. A least-squares fit, so it has no check at the level of the maths: its unit
-tests (``tests/unit/index/test_lattice.py``) recover known lattices from patterns made by ``model``.
+tests (``tests/unit/index/test_lattice_fit.py``) recover known lattices from patterns made by ``model``.
 
 **Anri's choice:** free areas. A scan's few hundred to a few thousand grains are not a powder, and a CIF's atoms are
 approximate, so the areas are not computed from structure factors: only the positions carry the lattice. Lines of
@@ -163,7 +163,7 @@ unblurred, so the blur biases nothing but which minimum the fit falls into. With
 sharp lines, and its misfit, the same wherever a line sits within the coarse width, hides the scale: on the Ti
 :math:`\alpha + \beta` test pattern the grid's :math:`\chi^2` then changed by 10 % over the whole grid and put
 :math:`\alpha` at its edge, and the fit from a :math:`\beta` 1.6 % out failed; blurred, it recovers both phases from
-:math:`\beta` up to 2 % out (``tests/unit/index/test_lattice.py::TestFit::test_start``).
+:math:`\beta` up to 2 % out (``tests/unit/index/test_lattice_fit.py::TestFit::test_start``).
 
 **Anri's choice:** the grid's step moves the outermost line by half the coarse width, so a phase is found if its
 scale is within ``scale_range``. A shape error that no scale removes (a hexagonal phase's :math:`c/a` far from the
