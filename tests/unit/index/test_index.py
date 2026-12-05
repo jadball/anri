@@ -20,6 +20,7 @@ PARS = {
     "wavelength": 12.398419843320026 / 43.0, "wedge": 0.0, "chi": 0.0,
 }  # fmt: skip
 A_FE = 2.8665
+FE_CIF = os.path.join(os.path.dirname(__file__), "..", "..", "data", "cif", "Fe.cif")
 E32 = float(np.finfo(np.float32).eps)
 
 
@@ -895,16 +896,19 @@ class TestProvenance(unittest.TestCase):
                 with h5py.File(path, "w") as h:
                     write_provenance(h, stage, source, opts, {"iterations": 50} if stage == "filter" else {},
                                      sources=sources)  # fmt: skip
+                    if stage == "histogram":  # the phases it read: the shared table [phases], as absolute paths
+                        anri.io.phases.write(h, anri.io.phases.load({"Fe": FE_CIF}))
+                        recorded[stage]["phases"] = {"Fe": os.path.abspath(FE_CIF)}
                 source = path
             text = ix.stages.run_parameters(source)
             path = os.path.join(tmp, "run.toml")
             with open(path, "w", encoding="utf-8") as f:
                 f.write(text)
             tables, _ = params.read(path)
-        self.assertEqual(set(tables), set(STAGES))
+        self.assertEqual(set(tables), {"phases", *STAGES})
         for stage, opts in recorded.items():  # the filter and the fit keep their own rtol and censor
             func, skip = CLI[stage]
-            kwargs, sources = params.resolve(func, {}, tables[stage], skip)
+            kwargs, sources = params.resolve(func, {}, params.stage_table(tables, stage, func), skip)
             self.assertEqual(kwargs, opts, msg=stage)
             self.assertEqual(set(sources.values()), {"file"}, msg=stage)
 
@@ -1434,8 +1438,8 @@ class TestPhases(unittest.TestCase):
             sample = ((np.abs(p0[:, 0]) < 4) & (np.abs(p0[:, 1]) < 4)).reshape(9, 9)
             mask_file = os.path.join(tmp, "sample_mask.npz")
             ix.mask.save_mask(mask_file, sample, 1.0)
-            out = ix.stages.stage_phases(tmp, "fe", "full", os.path.join(tmp, "p.h5"), phases=["Fe", "Cu"],
-                                         cifs={"Fe": cif}, mask=mask_file,
+            table = {"Fe": cif, "Cu": os.path.join(tmp, "pars", "Cu.par")}  # Cu without a CIF: its .par
+            out = ix.stages.stage_phases(tmp, "fe", "full", os.path.join(tmp, "p.h5"), phases=table, mask=mask_file,
                                          tth_max=12.0, log=lambda m: None)  # fmt: skip
             with h5py.File(out, "r") as h:  # no volume outside the mask
                 self.assertEqual(float(np.abs(h["rho"][()][:, ~h["mask"][()]]).max()), 0.0)
@@ -1443,7 +1447,11 @@ class TestPhases(unittest.TestCase):
             # the powder stage reads the detector the same way (the shared helper), check only
             self.assertEqual(ix.stages.stage_powder(tmp, "fe", "full", phase="Fe", check=True, log=lambda m: None), "")
             prov = anri.io.provenance.read_provenance(out)
-            self.assertEqual(prov["options"]["cifs"], [f"Fe={cif}"])
+            self.assertEqual(prov["options"]["phases"], [f"{k}={v}" for k, v in table.items()])
+            with h5py.File(out, "r") as h:  # what was read, in the provenance
+                read = anri.io.phases.read(h)
+            self.assertEqual({k: v["kind"] for k, v in read.items()}, {"Fe": "cif", "Cu": "par"})
+            self.assertEqual(read["Fe"]["space_group"], 229)
             res = prov["results"]
             self.assertGreater(res["share_Fe"], 0.95)
             maps = ix.diagnostics.phase_maps(out)

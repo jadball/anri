@@ -11,14 +11,16 @@ The indexer runs in five stages, each a subcommand that writes one HDF5 file the
     python -m anri.index run <analysisroot> <sample> <dataset> [options]         all five
     python -m anri.index show <any stage file> [--log]                           how it was made, back to the dataset
     python -m anri.index powder <analysisroot> <sample> <dataset> [options]      -> <sample>_<dataset>_powder.h5, .xye
-    python -m anri.index phases <analysisroot> <sample> <dataset> --phases A,B [options]  -> <sample>_<dataset>_phases.h5
+    python -m anri.index phases <analysisroot> <sample> <dataset> --phases A=a.cif,B=b.cif  -> <sample>_<dataset>_phases.h5
+    python -m anri.index lattice <..._powder.h5> [options]                       -> <...>_lattice.h5, <...>_lattice_<phase>.cif
 
 The fit refines the filter's orientations off the search grid and fits the voxels coarse to fine (``--refine-to``,
 ``--levels``); ``--refine-to 0 --levels 0`` fits the grid orientations as they are (for ``python -m anri.calib``).
 ``populations`` also takes the local search files of earlier versions.
 ``powder`` is not a stage of the indexer: it exports the whole scan as a powder pattern (e.g. for phase
 identification, or a Rietveld or Le Bail fit in another program). ``phases`` is not one either: it maps each phase's
-volume per voxel without orientations, to check the indexer's maps phase by phase.
+volume per voxel without orientations, to check the indexer's maps phase by phase. ``lattice`` fits each phase's
+lattice to the powder pattern and writes it as a new CIF: run it before indexing, and index with the CIFs it writes.
 
 Every option is the stage function's (anri.index.stages): its name, default and help come from there. Options can
 also be given in a TOML parameter file, one table per stage (``--params run.toml``, with ``[histogram]``,
@@ -27,7 +29,10 @@ value and where it came from, the parameter file's text, the values resolved fro
 from (checked by id when read) and the anri version and git commit; ``show --params`` prints the parameter file that
 makes a stage file again. Re-run a stage with other options and a different ``--out`` to keep
 variants side by side. Paths follow ImageD11's layout: ``{analysisroot}/{sample}/{sample}_{dataset}/
-{sample}_{dataset}_dataset.h5`` and ``_sparse.h5``; the geometry and phase come from ``pars.json``.
+{sample}_{dataset}_dataset.h5`` and ``_sparse.h5``; the geometry comes from ``pars.json``. The phases are one table,
+name to CIF, that every stage shares: ``[phases]`` in the parameter file (``Ni = "Ni.cif"``), or ``--phases
+Ni=Ni.cif,TiN=TiN.cif``; the first is the main phase, and the one indexed unless ``--phase`` names another. A phase
+with no CIF may be an ImageD11 ``.par`` (``|F|^2 = 1``, no attenuation); with no table, pars.json's phases are used.
 """
 
 from __future__ import annotations
@@ -52,6 +57,7 @@ STAGES = {
     "populations": (_stages.stage_populations, ("fit_file",)),
     "powder": (_stages.stage_powder, ()),
     "phases": (_stages.stage_phases, ()),
+    "lattice": (_stages.stage_lattice, ("powder_file",)),
 }
 RUN = ("histogram", "search", "filter", "fit", "populations")
 DATASET_STAGES = ("histogram", "powder", "phases")  # read the dataset itself, not a stage file
@@ -76,7 +82,8 @@ def parser() -> argparse.ArgumentParser:
              "fit": "occupancies of orientations per voxel, coarse to fine",
              "populations": "orientation populations, TensorMap and entries",
              "powder": "export the scan as a powder pattern (.h5 and .xye)",
-             "phases": "each phase's volume per voxel, without orientations"}  # fmt: skip
+             "phases": "each phase's volume per voxel, without orientations",
+             "lattice": "fit each phase's lattice to a powder pattern, and write it as a new CIF"}  # fmt: skip
     for name, (func, skip) in STAGES.items():
         q = sub.add_parser(name, parents=[common], help=helps[name])
         if skip:
@@ -119,22 +126,22 @@ def main() -> None:
     cmd = args.command
     command = "python -m anri.index " + shlex.join(sys.argv[1:])
     tables, text = params.read(args.params) if args.params else ({}, None)
-    unknown = set(tables) - set(STAGES)
+    unknown = set(tables) - set(STAGES) - set(params.SHARED)
     if unknown:
-        msg = f"{args.params}: no stages {sorted(unknown)} (the tables are {sorted(STAGES)})"
+        msg = f"{args.params}: no stages {sorted(unknown)} (the tables are {sorted(STAGES)} and {list(params.SHARED)})"
         raise SystemExit(msg)
     given = {k: v for k, v in vars(args).items() if k not in NOT_OPTIONS}
 
     def call(name: str, source: str | None, out: str | None, **extra: object) -> str:
         func, skip = STAGES[name]
-        kwargs, sources = params.resolve(func, given, tables.get(name), skip)
+        kwargs, sources = params.resolve(func, given, params.stage_table(tables, name, func), skip)
         first = () if source is None else (source,)
         return func(*first, out, **kwargs, **extra, command=command, origin={"sources": sources, "text": text},
                     log=log)  # fmt: skip
 
     if cmd in (*DATASET_STAGES, "run"):
         name = "histogram" if cmd == "run" else cmd
-        kw, _ = params.resolve(STAGES[name][0], given, tables.get(name))
+        kw, _ = params.resolve(STAGES[name][0], given, params.stage_table(tables, name, STAGES[name][0]))
         stem = f"{kw['sample']}_{kw['dataset']}"
         out = getattr(args, "out", None) or os.path.join(args.outdir, f"{stem}_{name}.h5")
         source = call(name, None, out, check=args.check)

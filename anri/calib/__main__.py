@@ -2,17 +2,20 @@
 
     python -m anri.calib rings <..._dataset.h5 | image> [options] -> <...>_rings.h5
     python -m anri.calib fit <..._fit.h5> [options]      -> <...>_calib.h5
-    python -m anri.calib pars <..._calib.h5> <folder>    ImageD11 parameter files (geometry.par, <phase>.par, pars.json)
+    python -m anri.calib pars <..._calib.h5> <folder>    ImageD11 parameter files (geometry.par, <phase>.par,
+                                                         pars.json) and <phase>.cif at the calibrated lattice
     python -m anri.calib show <any stage file> [--log]   how it was made, back to the dataset
 
 rings fits the distance, beam centre, tilt_y and tilt_z to a known phase's powder rings (ImageD11's powder
-calibration), so that the sample indexes; ``pars`` turns the result into the pars.json to index with. That pars.json
+calibration), so that the sample indexes; ``pars`` turns the result into the pars.json (and the phase's CIF, its
+lattice scaled where the lattice scale was free) to index with. That pars.json
 names the file it came from, and the indexer's histogram stage records it as its source, so ``show`` goes back
 through the indexing and the rings to the dataset.
 
 The map comes from ``python -m anri.index`` (its fit stage), indexed with a geometry good enough to index; the peaks
 from ImageD11's peaks table (the DataSet's). A calibrant frees the wavelength (``--free`` default); any other sample
-frees the lattice scale instead (``--free distance,y_center,z_center,tilt_x,tilt_y,tilt_z,lattice``).
+frees the lattice scale instead (``--free distance,y_center,z_center,tilt_x,tilt_y,tilt_z,lattice``). The reference
+lattice is always the indexed phase's CIF: a calibrant's certified lattice is a CIF of its own.
 """
 
 from __future__ import annotations
@@ -40,8 +43,6 @@ def parser() -> argparse.ArgumentParser:
     f.add_argument("source", help="anri.index fit stage file")
     f.add_argument("--out", help="output file (default: the source's name with _calib)")
     f.add_argument("--peaks", help="ImageD11 peaks table (default: the DataSet's pksfile)")
-    f.add_argument("--lattice", type=float, nargs=6, metavar=("A", "B", "C", "ALPHA", "BETA", "GAMMA"),
-                   help="reference lattice, e.g. a calibrant's certified one (default: the phase's)")  # fmt: skip
     f.add_argument("--free", default="distance,y_center,z_center,tilt_x,tilt_y,tilt_z,wavelength",
                    help="comma-separated free parameters (default: detector and wavelength); 'lattice' (the lattice "
                    "scale) instead of 'wavelength' for a sample that is not a calibrant")  # fmt: skip
@@ -60,8 +61,10 @@ def parser() -> argparse.ArgumentParser:
     r = sub.add_parser("rings", help="fit the geometry to powder rings, close enough to index")
     r.add_argument("source", help="ImageD11 DataSet (..._dataset.h5; its sparse pixels are summed) or a detector image")
     r.add_argument("--out", help="output file (default <sample>_<dataset>_rings.h5 or <image>_rings.h5)")
-    r.add_argument("--parfile", help="pars.json: starting geometry and phase (default: the DataSet's)")
-    r.add_argument("--phase", help="phase whose rings are fitted (default: the only one)")
+    r.add_argument("--parfile", help="pars.json (or .par): starting geometry (default: the DataSet's)")
+    r.add_argument("--phases", help="the phases, NAME=CIF,NAME=CIF or a parameter file's [phases] (a .par for a "
+                   "phase without a CIF; default: pars.json's)")  # fmt: skip
+    r.add_argument("--phase", help="phase whose rings are fitted (default: the first)")
     r.add_argument("--mask", dest="detector_mask", help="detector mask, non-zero where masked (default: the DataSet's)")
     r.add_argument("--spatial", nargs=2, metavar=("E2DX", "E2DY"), help="distortion files for an image")
     r.add_argument("--scans", type=int, help="sum only this many scans, spread evenly (default: all)")
@@ -111,7 +114,7 @@ def parser() -> argparse.ArgumentParser:
 
     w = sub.add_parser("pars", help="write a calibration as ImageD11 parameter files")
     w.add_argument("source", help="calibration file")
-    w.add_argument("folder", help="where to write geometry.par, <phase>.par and pars.json")
+    w.add_argument("folder", help="where to write geometry.par, <phase>.par, pars.json and <phase>.cif")
 
     s = sub.add_parser("show", help="how a stage file was made, all the way back to the dataset")
     s.add_argument("file")
@@ -144,7 +147,7 @@ def main() -> None:
     if args.command == "rings":
         from anri.calib.stages import stage_rings
 
-        stage_rings(args.source, args.out, parfile=args.parfile, phase=args.phase, detector_mask=args.detector_mask,
+        stage_rings(args.source, args.out, parfile=args.parfile, phases=args.phases, phase=args.phase, detector_mask=args.detector_mask,
                     spatial=args.spatial, scans=args.scans, threshold=args.threshold,
                     free=tuple(k for k in args.free.split(",") if k),
                     tols=tuple(float(t) for t in args.tols.split(",") if t), n_iter=args.n_iter, n_eta=args.n_eta,
@@ -164,7 +167,7 @@ def main() -> None:
         return
     from anri.calib.stages import stage_fit
 
-    stage_fit(args.source, args.out, peaks=args.peaks, lattice=args.lattice,
+    stage_fit(args.source, args.out, peaks=args.peaks,
               free=tuple(k for k in args.free.split(",") if k),
               tols=tuple(float(t) for t in args.tols.split(",") if t), n_iter=args.n_iter, clip=args.clip,
               extra_rounds=args.extra_rounds, row_step=args.row_step, min_occ=args.min_occ, min_peaks=args.min_peaks,

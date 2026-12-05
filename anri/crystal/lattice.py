@@ -359,3 +359,37 @@ def allowed_hkls(hkls: ArrayLike, sym_matrices: ArrayLike, tol: float = 1e-6) ->
     phase = np.einsum("ni,mi->nm", hkls, t)
     shifted = np.abs(phase - np.round(phase)) > tol
     return ~np.any(fixed & shifted, 1)
+
+
+# the elementary symmetric matrices S_ij, in the order lat-metric takes them
+_ELEMENTARY = ((0, 0), (1, 1), (2, 2), (1, 2), (0, 2), (0, 1))
+
+
+def metric_basis(sym_matrices: ArrayLike) -> np.ndarray:
+    """Return a basis of the reciprocal metrics a space group allows (:eq:`lat-project`, :eq:`lat-metric`).
+
+    The allowed metrics are the symmetric ``X`` with ``R X R^T = X`` for every rotation part ``R``. The group average
+    ``Pi(X) = mean_R R X R^T`` maps onto them, so the projections ``Pi(S_ij)`` of the elementary symmetric matrices,
+    in the order (00), (11), (22), (12), (02), (01), each kept if independent of those before it, are a basis. Their
+    entries are integers over the number of distinct rotation parts ``n``.
+
+    Parameters
+    ----------
+    sym_matrices
+        [M, 4, 4] space-group operations (:func:`anri.crystal.structure.symmetry_matrices`)
+
+    Returns
+    -------
+    np.ndarray
+        [k, 3, 3] the basis: k = 1 (cubic), 2 (hexagonal, trigonal, tetragonal), 3 (orthorhombic), 4 (monoclinic),
+        6 (triclinic)
+    """
+    R = np.unique(np.rint(np.asarray(sym_matrices, float)[:, :3, :3]).astype(np.int64), axis=0)
+    out: list = []
+    for i, j in _ELEMENTARY:
+        S = np.zeros((3, 3), np.int64)
+        S[i, j] = S[j, i] = 1
+        X = np.einsum("nab,bc,ndc->ad", R, S, R)  # n Pi(S_ij), integers
+        if np.linalg.matrix_rank(np.array([*out, X], float).reshape(len(out) + 1, 9)) == len(out) + 1:
+            out.append(X)
+    return np.array(out, float) / len(R)

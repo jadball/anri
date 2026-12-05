@@ -199,18 +199,6 @@ def read_map(map_file: str, z_range: tuple | None = None) -> tuple[list[dict], f
     return phases, float(steps[1])
 
 
-def _cif_of(cif: str | dict | None, name: str, n_phases: int) -> str | None:
-    """Return the CIF for a phase: from {name: path}, or the one path given for a single phase."""
-    if cif is None:
-        return None
-    if isinstance(cif, str):
-        if n_phases > 1:
-            msg = "several phases: give one CIF per phase, as {name: path} (--cif NAME=PATH)"
-            raise ValueError(msg)
-        return cif
-    return cif.get(name)
-
-
 def _tth_max(pars: dict, det_shape: tuple[int, int], margin_px: float = 10.0) -> float:
     """Return the largest 2theta whose ring lies wholly on the detector (approximately: no tilts), less a margin."""
     ns, nf = det_shape
@@ -222,7 +210,7 @@ def _tth_max(pars: dict, det_shape: tuple[int, int], margin_px: float = 10.0) ->
 # ------------------------------------------------------------------------------------------------------- 1. prepare
 def stage_prepare(
     map_file: str, pars_file: str | None, out: str, *, dataset: str | None = None, remap: dict | None = None,
-    cif: str | dict | None = None, optics: str = "al-crl", divergence: float | None = None,
+    phases: str | dict | None = None, optics: str = "al-crl", divergence: float | None = None,
     bandwidth: float = BANDWIDTH, beam: str = "pencil", beam_size: tuple | None = None,
     beam_fwhm: float | None = None, beam_z: float | None = None, layer: int | None = None, psf: float = 0.5,
     psf_wing: tuple | None = None, sensor: tuple | None = None, pol_factor: float = 1.0,
@@ -250,9 +238,12 @@ def stage_prepare(
         omega_step, dty_step, margin and det_shape
     remap
         ``{old prefix: new prefix}`` for the paths the DataSet records (:func:`anri.io.imaged11.read_dataset`)
-    cif
-        CIF for the structure factors: one path for a single phase, or {phase name: path}; phases without one get
-        ``|F|^2`` = 1
+    phases
+        The phases, name to CIF (:mod:`anri.io.phases`: a dict, ``NAME=PATH,NAME=PATH`` or a parameter file's
+        ``[phases]``), one for each of the map's phases, by the map's names: each phase's lattice (the reference the
+        written parameters record), space group, ``|F|^2`` and attenuation come from its CIF, and the map's own
+        lattice is only logged beside it (its UBIs, the sample, are unchanged). A ``.par`` may stand in for a
+        missing CIF. Default: the map's own lattices and space groups, ``|F|^2 = 1`` and no attenuation (warned)
     optics
         ID11's focusing optics, which set the beam's convergence: "al-crl" or "si-nanolens" (see :data:`OPTICS`)
     divergence
@@ -320,9 +311,8 @@ def stage_prepare(
     str
         The file written
     """
-    import Dans_Diffraction
-
-    from anri.crystal.structure import reflections, structure_factors
+    import anri.io.phases as io_phases
+    from anri.crystal.structure import reflections
     from anri.io.imaged11 import motor_grid, read_dataset, read_frame_dty, read_geometry
     from anri.maths.utils import fwhm_to_sigma
 
@@ -355,10 +345,9 @@ def stage_prepare(
                "absorption": absorption, "mu": [f"{k}={v}" for k, v in mu.items()] if isinstance(mu, dict) else mu,
                "mu_map": None if mu_map is None else os.path.abspath(mu_map),
                "remap": None if not remap else [f"{k}={v}" for k, v in remap.items()]}  # fmt: skip
-    if isinstance(cif, str):
-        options["cif"] = os.path.abspath(cif)
-    elif cif:
-        options["cif"] = [f"{k}={os.path.abspath(v)}" for k, v in cif.items()]
+    table = io_phases.parse(phases)
+    if table is not None:
+        options["phases"] = {k: os.path.abspath(v) for k, v in table.items()}
     if divergence is None and optics not in OPTICS:
         msg = f"optics must be one of {sorted(OPTICS)}, not {optics!r} (or give divergence)"
         raise ValueError(msg)
@@ -378,11 +367,27 @@ def stage_prepare(
         height = 0.0 if beam_size is None else beam_size[1]
         reach = height / 2 + 3 * (voxel if beam_fwhm is None else beam_fwhm) + voxel / 2
         z_range = (beam_z - reach, beam_z + reach)
-    phases, voxel = read_map(map_file, z_range)
-    if not any(_n_voxels(p["entries"]) for p in phases):
+    map_phases, voxel = read_map(map_file, z_range)
+    loaded = {}
+    if table is None:
+        log("WARNING: no phases given: the map's own lattices and space groups, |F|^2 = 1 and no attenuation from a "
+            "CIF; give each phase's CIF (phases)")  # fmt: skip
+    else:
+        loaded = io_phases.load(table, log)
+        missing = [p["name"] for p in map_phases if p["name"] not in loaded]
+        if missing:
+            msg = f"the map's phases {missing} have no entry in the phases {list(loaded)}"
+            raise ValueError(msg)
+        for p in map_phases:  # the CIF's lattice is the reference; the map's UBIs (the sample) are unchanged
+            ph = loaded[p["name"]]
+            if not np.allclose(p["lattice"], ph["lattice"], rtol=1e-6) or p["space_group"] != ph["space_group"]:
+                log(f"phase {p['name']}: the map holds lattice {', '.join(f'{v:.6g}' for v in p['lattice'])}, "
+                    f"space group {p['space_group']}; its UBIs are kept, and its reference is {ph['file']}'s")  # fmt: skip
+            p["lattice"], p["space_group"] = [float(v) for v in ph["lattice"]], ph["space_group"]
+    if not any(_n_voxels(p["entries"]) for p in map_phases):
         msg = f"no voxels of {map_file} in z {z_range}"
         raise ValueError(msg)
-    for p in phases:  # heights from the beam's centre; a layer alone is a 2D map, at z = 0
+    for p in map_phases:  # heights from the beam's centre; a layer alone is a 2D map, at z = 0
         e = p["entries"]
         z = e["origin"][2:3] if "labels" in e else e["pos"][:, 2]  # a view: the volume's origin, or each voxel's
         if layer is not None:
@@ -390,7 +395,7 @@ def stage_prepare(
         elif beam_z is not None:
             z[...] -= beam_z
     if z_range is not None:
-        n_lit = sum(_n_voxels(p["entries"]) for p in phases)
+        n_lit = sum(_n_voxels(p["entries"]) for p in map_phases)
         what = f"layer {layer}" if layer is not None else f"the beam at z = {beam_z:g}"
         log(f"{what}: {n_lit} voxels with z in [{z_range[0]:.4g}, {z_range[1]:.4g}] of the map's {len(heights)} layers")
     if dty_step is not None:
@@ -404,7 +409,7 @@ def stage_prepare(
     div = OPTICS[optics] if divergence is None else divergence
     tth = _tth_max(pars, det_shape) if tth_max is None else tth_max
     dsmax = 2 * np.sin(np.radians(tth / 2)) / wl
-    extents = [_extent(p["entries"]) for p in phases if _n_voxels(p["entries"])]
+    extents = [_extent(p["entries"]) for p in map_phases if _n_voxels(p["entries"])]
     radius = max(r_ for r_, _ in extents)
     z = np.concatenate([z_ for _, z_ in extents])
     voxel_3d = beam == "box" and np.unique(np.round(z / voxel)).size > 1
@@ -419,12 +424,12 @@ def stage_prepare(
     else:  # the dataset's own frames
         omega, dty = np.asarray(ds["omega"], float), read_frame_dty(ds)
         omega_step = float(np.median(np.diff(omega[0])))
-    if isinstance(mu, (int, float)) and len(phases) > 1:
+    if isinstance(mu, (int, float)) and len(map_phases) > 1:
         msg = "several phases: give mu per phase, as {name: value} (--mu NAME=VALUE)"
         raise ValueError(msg)
     shape = (f"box beam {size[0]:g} x {size[1]:g}, edges FWHM {fwhm:g}, {'cubes' if voxel_3d else 'columns'}"
              if size is not None else f"beam FWHM {fwhm:g}")  # fmt: skip
-    log(f"map {map_file}: {len(phases)} phase(s), voxel {voxel:g}, sample radius {radius:.4g}; scan {omega.shape[0]} "
+    log(f"map {map_file}: {len(map_phases)} phase(s), voxel {voxel:g}, sample radius {radius:.4g}; scan {omega.shape[0]} "
         f"rows of {ystep:g} x {omega.shape[1]} frames of {omega_step:g} deg; {shape}, convergence {div:g} "
         f"rad ({optics if divergence is None else 'given'}), bandwidth {bandwidth:g} FWHM; 2theta up to {tth:.2f} "
         f"deg")  # fmt: skip
@@ -432,7 +437,7 @@ def stage_prepare(
     resolved = {"wavelength": wl, "voxel_size": voxel, "dty_step": ystep, "beam_fwhm": fwhm, "divergence": div,
                 "sig_wavelength": wl * fwhm_to_sigma(bandwidth), "sig_beam": fwhm_to_sigma(fwhm), "tth_max": tth,
                 "n_rows": omega.shape[0], "n_frames": omega.shape[1], "sample_radius": radius,
-                "phases": [p["name"] for p in phases], "voxel_3d": bool(voxel_3d)}  # fmt: skip
+                "phases": [p["name"] for p in map_phases], "voxel_3d": bool(voxel_3d)}  # fmt: skip
     if size is not None:
         resolved.update({"width_beam": float(size[0]), "width_beam_v": float(size[1]),
                          "sig_beam_v": fwhm_to_sigma(fwhm)})  # fmt: skip
@@ -445,18 +450,16 @@ def stage_prepare(
         log(f"absorption: through {mu_map} ({mu_grid.shape[0]} x {mu_grid.shape[0]} voxels of {voxel:g}, mu up to "
             f"{mu_grid.max():.4g})")  # fmt: skip
     elif absorption:
-        for p in phases:
-            path = _cif_of(cif, p["name"], len(phases))
+        for p in map_phases:
+            mu_cif = io_phases.attenuation(loaded[p["name"]], wl) if p["name"] in loaded else None
             if isinstance(mu, dict) and p["name"] in mu:
                 mus[p["name"]] = float(mu[p["name"]])
             elif isinstance(mu, (int, float)):
                 mus[p["name"]] = float(mu)
-            elif path is not None:
-                from anri.crystal.structure import attenuation
-
-                mus[p["name"]] = attenuation(Dans_Diffraction.Crystal(path), 12.398419843320026 / wl)
-        if len(mus) < len(phases):
-            log(f"absorption: not modelled (no mu or CIF for {[p['name'] for p in phases if p['name'] not in mus]})")
+            elif mu_cif is not None:
+                mus[p["name"]] = mu_cif
+        if len(mus) < len(map_phases):
+            log(f"absorption: not modelled (no mu or CIF for {[p['name'] for p in map_phases if p['name'] not in mus]})")
             mus = {}
         else:
             log("absorption: through the map, mu " + ", ".join(f"{k} {v:.4g}" for k, v in mus.items()) + " per unit "
@@ -464,20 +467,23 @@ def stage_prepare(
     if mus:
         resolved["mu"] = [f"{k}={v}" for k, v in mus.items()]
     resolved["absorption"] = mu_grid is not None or bool(mus)
-    check_out(out, [map_file, pars_file, dataset, None if ds is None else ds["sparsefile"]])
+    check_out(out, [map_file, pars_file, dataset, None if ds is None else ds["sparsefile"],
+                    *(ph["file"] for ph in loaded.values())])  # fmt: skip
     os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
     with h5py.File(out, "w") as h:
         write_provenance(h, "prepare", None, options, resolved, command)
+        io_phases.write(h, loaded)
         write_attrs(h.create_group("pars"), pars)
         h["scan/omega"], h["scan/dty"] = omega, dty
         if mu_grid is not None:
             h["absorption/mu_map"] = mu_grid
-        for p in phases:
-            path = _cif_of(cif, p["name"], len(phases))
+        for p in map_phases:
+            ph = loaded.get(p["name"])
             hkls = reflections(p["lattice"], p["space_group"], wl, dsmax)["hkl"].astype(float)
-            F2 = np.ones(len(hkls)) if path is None else structure_factors(Dans_Diffraction.Crystal(path), hkls, wl)
+            F2 = np.ones(len(hkls)) if ph is None else io_phases.structure_factors(ph, hkls, wl)
             g = h.create_group(f"phases/{p['name']}")
-            write_attrs(g, {"lattice": p["lattice"], "space_group": p["space_group"], "cif": path})
+            write_attrs(g, {"lattice": p["lattice"], "space_group": p["space_group"],
+                            "file": None if ph is None else ph["file"]})  # fmt: skip
             ent = dict(p["entries"])  # the counts scale: a grain map's volume may keep its density a scalar
             ent["density"] = density * np.asarray(ent.get("density", 1.0), float)
             for k, v in ent.items():
@@ -488,7 +494,7 @@ def stage_prepare(
             n_grains = f" in {len(ent['grain_ubi'])} grains" if grain_map else ""
             form = " (a label volume)" if "labels" in ent else ""
             log(f"phase {p['name']}: {_n_voxels(ent)} entries{n_grains}{form}, {len(hkls)} reflections, "
-                + ("|F|^2 = 1" if path is None else f"|F|^2 from {path}"))  # fmt: skip
+                + ("|F|^2 = 1" if ph is None or ph["kind"] == "par" else f"|F|^2 from {ph['file']}"))  # fmt: skip
     log(f"-> {out}")
     write_log(out, lines)
     return out

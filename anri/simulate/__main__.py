@@ -31,15 +31,6 @@ def log(msg: str) -> None:
     print(f"[{time.perf_counter() - T0:7.1f} s] {msg}", flush=True)
 
 
-def _cif(values: list | None) -> str | dict | None:
-    """--cif PATH (one phase) or --cif NAME=PATH (repeated, one per phase)."""
-    if not values:
-        return None
-    if len(values) == 1 and "=" not in values[0]:
-        return values[0]
-    return dict(v.split("=", 1) for v in values)
-
-
 def _mu(values: list | None) -> float | dict | None:
     """--mu VALUE (one phase) or --mu NAME=VALUE ... (one per phase)."""
     if not values:
@@ -56,8 +47,9 @@ def _prepare_options(p: argparse.ArgumentParser) -> None:
                    "geometry replace the scan options")  # fmt: skip
     p.add_argument("--remap", nargs="+", metavar="OLD=NEW",
                    help="rewrite the path prefixes the DataSet records, e.g. where the data are mounted elsewhere")  # fmt: skip
-    p.add_argument("--cif", action="append", help="CIF for the structure factors: PATH for a single phase, or "
-                   "NAME=PATH per phase (repeat it); phases without one get |F|^2 = 1")  # fmt: skip
+    p.add_argument("--phases", help="the phases, NAME=CIF,NAME=CIF (the map's names) or a parameter file's [phases]: "
+                   "each phase's lattice, |F|^2 and attenuation (a .par for a phase without a CIF; default: the "
+                   "map's lattices, |F|^2 = 1)")  # fmt: skip
     p.add_argument("--optics", choices=sorted(OPTICS), default="al-crl", help="ID11's focusing optics, which set the "
                    "beam's convergence: al-crl (Al CRL boxes, sigma 8e-5 rad; default) or si-nanolens (Si planar "
                    "nanolenses, 1.5e-4 rad)")  # fmt: skip
@@ -196,7 +188,7 @@ def main() -> None:
         )
         source = sim.stages.stage_prepare(
             args.map, args.pars, out, dataset=args.input_dataset,
-            remap=dict(v.split("=", 1) for v in args.remap) if args.remap else None, cif=_cif(args.cif), optics=args.optics, divergence=args.divergence,
+            remap=dict(v.split("=", 1) for v in args.remap) if args.remap else None, phases=args.phases, optics=args.optics, divergence=args.divergence,
             bandwidth=args.bandwidth, beam=args.beam, beam_size=None if args.beam_size is None else tuple(args.beam_size), beam_fwhm=args.beam_fwhm,
             beam_z=args.beam_z, layer=args.layer, psf=args.psf,
             psf_wing=None if args.psf_wing is None else tuple(args.psf_wing),

@@ -13,6 +13,8 @@ import anri.maths.rotation
 import anri.simulate as sim
 from anri.simulate import diagnostics as dg
 
+FE_CIF = os.path.join(os.path.dirname(__file__), "..", "..", "data", "cif", "Fe.cif")
+
 PARS = {
     "y_center": 1049.9, "y_size": 75.0, "tilt_y": 0.0, "z_center": 1116.5, "z_size": 75.0, "tilt_z": 0.0,
     "tilt_x": 0.0, "distance": 150e3, "o11": -1, "o12": 0, "o21": 0, "o22": -1,
@@ -224,6 +226,20 @@ class TestGrainMap(unittest.TestCase):
             np.testing.assert_allclose(entries["grain_ubi"], ubi)
             out = sim.stages.stage_render(prep, rows="1:2", log=lambda m: None)
             self.assertGreater(anri.io.provenance.read_provenance(out)["results"]["pixels"], 0)
+            # with the phase's CIF: its lattice is the reference, |F|^2 and mu its; the map's UBIs (the sample) are kept
+            kw = {"omega_step": 2.0, "dty_step": 8.0, "margin": 0.25, "log": lambda m: None}
+            prep = sim.stages.stage_prepare(map_file, parfile, os.path.join(tmp, "c_prepare.h5"), phases={"Fe": FE_CIF},
+                                            **kw)  # fmt: skip
+            with h5py.File(prep, "r") as h:
+                lattice, F2, ubi_kept = h["phases/Fe"].attrs["lattice"], h["phases/Fe/F2"][()], h["phases/Fe/grain_ubi"][()]
+                read = anri.io.phases.read(h)
+            np.testing.assert_array_equal(lattice, read["Fe"]["lattice"])
+            self.assertGreater(np.ptp(F2), 0)
+            np.testing.assert_allclose(ubi_kept, ubi)
+            self.assertIn("mu", anri.io.provenance.read_provenance(prep)["resolved"])
+            with self.assertRaisesRegex(ValueError, "no entry"):  # every phase of the map needs one
+                sim.stages.stage_prepare(map_file, parfile, os.path.join(tmp, "n_prepare.h5"), phases={"Ni": FE_CIF},
+                                         **kw)  # fmt: skip
 
 
 class TestFramesPerCall(unittest.TestCase):

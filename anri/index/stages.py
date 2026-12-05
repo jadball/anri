@@ -96,16 +96,28 @@ def run_command(path: str) -> str:
             refuse_old(p, "fit", "no levels")
         opts.update({k: None for k in prov["sources"]})  # options recorded as None are absent from "options"
         opts.update(prov["options"])
+        files_of = _phase_files(p)
+        if files_of:  # the phases as read: absolute paths, whatever form they were given in
+            opts["phases"] = [f"{n}={f}" for n, f in files_of.items()]
     opts.pop("prune", None)  # filters recorded prune="likelihood", now the only filter (_filter_fit refuses others)
     dataset = [opts.pop(k) for k in ("analysisroot", "sample", "dataset")]
     return shlex.join(command_line(parser(), "run", dataset, opts))
+
+
+def _phase_files(path: str) -> dict:
+    """Return the phases a stage file read, name to file (absolute), from its provenance ({} if it read none)."""
+    import anri.io
+
+    with h5py.File(path, "r") as h:
+        return {n: ph["file"] for n, ph in anri.io.phases.read(h).items()}
 
 
 def run_parameters(path: str) -> str:
     """Return the parameter file that makes a stage file and those before it again (``show --params``).
 
     One table per stage of the chain back to its (latest) histogram stage, each with every option it recorded,
-    defaults included (None as "none"), for ``python -m anri.index run --params``. For files that recorded where their
+    defaults included (None as "none"), and the phases it read as the table ``[phases]``, for
+    ``python -m anri.index run --params``. For files that recorded where their
     options came from; older files give the options they recorded (None left out).
 
     Parameters
@@ -119,10 +131,14 @@ def run_parameters(path: str) -> str:
     stages_of = [read_provenance(p)["stage"] for p in files]
     if "histogram" in stages_of:
         files = files[: stages_of.index("histogram") + 1]
-    tables = {}
+    tables: dict = {}
     for p in reversed(files):
         prov = read_provenance(p)
         tables[prov["stage"]] = {**{k: None for k in prov["sources"]}, **prov["options"]}
+        files_of = _phase_files(p)
+        if files_of:  # the shared [phases] table, as read: absolute paths
+            tables[prov["stage"]].pop("phases", None)
+            tables = {"phases": files_of, **tables}
     head = f"# Parameters that made {os.path.abspath(path)}, for python -m anri.index run --params\n"
     return head + dumps(tables)
 
@@ -262,10 +278,10 @@ def _dataset_groups(keys: list, scans: list | None, sparsefile: str) -> list:
 
 
 def open_dataset(
-    analysisroot: str, sample: str, dataset: str, *, phase: str | None = None, parfile: str | None = None,
-    monitor: str | None = None, dty_source: str = "dataset", gridstep: int = 1, saturation: float | None = None,
-    pol_factor: float = 1.0, intensity: str = INTENSITY[0], bins: tuple = (B_E, B_O), fit_factor: tuple = (R_E, R_O),
-    source: str = "sparse", log: Callable = print,
+    analysisroot: str, sample: str, dataset: str, *, phases: str | dict | None = None, phase: str | None = None,
+    parfile: str | None = None, monitor: str | None = None, dty_source: str = "dataset", gridstep: int = 1,
+    saturation: float | None = None, pol_factor: float = 1.0, intensity: str = INTENSITY[0], bins: tuple = (B_E, B_O),
+    fit_factor: tuple = (R_E, R_O), source: str = "sparse", log: Callable = print,
 ) -> dict:  # fmt: skip
     """Open an ImageD11 dataset as the indexer reads it: its files, phase, geometry, rows, and a pixel stream.
 
@@ -273,8 +289,10 @@ def open_dataset(
     file, and there is no pixel stream ("stream" None; :func:`anri.index.raw.raw_histograms` reads the frames).
 
     Paths follow ImageD11's layout: ``{analysisroot}/{sample}/{sample}_{dataset}/{sample}_{dataset}_dataset.h5`` and
-    ``_sparse.h5``. The geometry and the phase (lattice and space-group number) come from ``pars.json``: the
-    DataSet's parfile, else ``pars/pars.json`` beside ``PROCESSED_DATA``, or ``parfile``. Pixels are corrected for
+    ``_sparse.h5``. The geometry comes from ``pars.json`` (or a ``.par``): the DataSet's parfile, else
+    ``pars/pars.json`` beside ``PROCESSED_DATA``, or ``parfile``. The phases come from ``phases``, a table of CIFs
+    (:mod:`anri.io.phases`), else from ``pars.json``'s phases (lattice and space-group number alone); ``phase`` is the
+    one indexed, the table's first by default. Pixels are corrected for
     detector distortion as ImageD11 corrects its peaks (:func:`anri.io.imaged11.read_spatial`). Options as
     :func:`stage_histogram`.
 
@@ -282,7 +300,8 @@ def open_dataset(
     -------
     dict
         "ds" (the DataSet, :func:`anri.io.imaged11.read_dataset`), "dsfile", "sparsefile", "parfile", "geo" (ImageD11
-        parameters), "phase", "lattice", "space_group", "ops" (Laue-group rotations), "geom" (:func:`_geometry`),
+        parameters), "phases" (every phase, :func:`anri.io.phases.load`), "phase" (the one indexed: its name),
+        "lattice", "space_group", "ops" (its Laue-group rotations), "geom" (:func:`_geometry`),
         "scan" (the histogram's rows and omega bins), "groups" (the sparse file's scans), "chunk" (pixels per chunk),
         "frame_dty" (each frame's dty, or None), "spatial_correction" (where the distortion maps came from),
         "spatial" (the maps, or None), "detector_shape" ((n_slow, n_fast) from the sparse file, or None), and
@@ -305,8 +324,22 @@ def open_dataset(
         while os.path.basename(root) != "PROCESSED_DATA" and root != os.path.dirname(root):
             root = os.path.dirname(root)
         parfile = os.path.join(os.path.dirname(root), "pars", "pars.json")
-    geo, phase, cell = anri.io.imaged11.read_pars_json(parfile, phase)
-    lpars, sg = anri.io.imaged11.lattice_from_cell(cell)
+    geo = anri.io.imaged11.read_geometry(parfile)
+    table = anri.io.phases.parse(phases)
+    if table is None:
+        if not parfile.endswith(".json"):
+            msg = f"no phases: give them (a table of CIFs), or a pars.json that names them, not {parfile}"
+            raise ValueError(msg)
+        table = anri.io.phases.from_pars(parfile)
+        log(f"phases: none given, those of {parfile} (no CIFs: |F|^2 = 1, no attenuation)")
+    loaded = anri.io.phases.load(table, log)
+    if phase is None and len(loaded) > 1:
+        log(f"phase: none chosen, the first of {list(loaded)}")
+    phase = phase or next(iter(loaded))
+    if phase not in loaded:
+        msg = f"phase {phase!r} is not one of the phases {list(loaded)}"
+        raise ValueError(msg)
+    lpars, sg = loaded[phase]["lattice"], loaded[phase]["space_group"]
 
     ybin, yedge, oedge = ds["ybincens"], ds["ybinedges"], ds["obinedges"]
     ystep0 = float(np.median(np.diff(ybin)))
@@ -374,14 +407,14 @@ def open_dataset(
     log(
         f"dataset {dsfile}; " + (f"raw frames {ds['masterfile']}" if source == "raw" else f"sparse pixels {sparsefile}")
     )
-    log(f"pars    {parfile}: phase {phase}, lattice {', '.join(f'{v:g}' for v in lpars)}, space group {sg}, "
-        f"{len(ops)} Laue-group rotations")  # fmt: skip
+    log(f"pars    {parfile}; indexing phase {phase}: {len(ops)} Laue-group rotations")
     log(f"geometry: wavelength {geo['wavelength']:.5f}, distance {geo['distance']:g}; y0 (DataSet) {y0_ds}; dty "
         f"{scan['dty0']:.6g} + {scan['n_rows']} x {scan['ystep']:.6g}"
         f"{'' if gridstep == 1 else f' (rows summed in groups of {gridstep})'}; omega {om0:.4g} .. {oedge[-1]:.4g} in "
         f"{len(oedge) - 1} frames of {ostep:.4g}")  # fmt: skip
     log(f"spatial correction: {spatial_src or 'none (the DataSet names no e2dx/e2dy or detector file)'}")
-    return {"ds": ds, "dsfile": dsfile, "sparsefile": sparsefile, "parfile": parfile, "geo": geo, "phase": phase,
+    return {"ds": ds, "dsfile": dsfile, "sparsefile": sparsefile, "parfile": parfile, "geo": geo, "phases": loaded,
+            "phase": phase,
             "lattice": lpars, "space_group": sg, "ops": ops, "geom": geom, "scan": scan, "groups": groups,
             "chunk": chunk, "frame_dty": fdty, "dty_source": dty_source, "gridstep": gridstep,
             "spatial_correction": spatial_src, "spatial": spatial, "detector_shape": det_shape,
@@ -411,8 +444,8 @@ def _pars_source(parfile: str, log: Callable) -> str | None:
 
 # --------------------------------------------------------------------------------------------------------- 1. histogram
 def stage_histogram(
-    analysisroot: str, sample: str, dataset: str, out: str | None = None, *, phase: str | None = None,
-    parfile: str | None = None, rings: int | list[int] = 6, ring_merge: float = 1e-4, cif: str | None = None,
+    analysisroot: str, sample: str, dataset: str, out: str | None = None, *, phases: str | dict | None = None,
+    phase: str | None = None, parfile: str | None = None, rings: int | list[int] = 6, ring_merge: float = 1e-4,
     tth_tol: float | None = None,
     monitor: str | None = None, dty_source: str = "dataset", frame_dty: bool = True, gridstep: int = 1,
     grid_pad: float = 0.0, saturation: float | None = None, detector_mask: str | None = None, pol_factor: float = 1.0,
@@ -428,16 +461,18 @@ def stage_histogram(
         The dataset
     out
         Output file (default ``<sample>_<dataset>_histogram.h5`` in the working directory)
+    phases
+        The phases, name to CIF (:mod:`anri.io.phases`): the parameter file's ``[phases]`` table, or
+        ``NAME=PATH,NAME=PATH``. A phase without a CIF may be an ImageD11 ``.par`` (``|F|^2 = 1``, no attenuation).
+        Default: pars.json's phases
     phase
-        Phase name in pars.json (default: the only one)
+        The phase indexed (default: the first)
     parfile
-        pars.json (default: the DataSet's, else pars/pars.json beside PROCESSED_DATA)
+        pars.json, for the geometry (default: the DataSet's, else pars/pars.json beside PROCESSED_DATA)
     rings
         Number of rings used (the first ones), or a list of ring indices (0 for the lowest 2theta)
     ring_merge
         Reflections within this in d* (1 / angstrom) are one ring
-    cif
-        CIF of the phase, for structure factors (default: ``|F|^2 = 1``)
     tth_tol
         2theta tolerance of the rings (deg; default: measured per ring)
     monitor
@@ -515,16 +550,13 @@ def stage_histogram(
     if data not in ("sparse", "raw"):
         msg = f"data {data!r}: 'sparse' or 'raw'"
         raise ValueError(msg)
-    d = open_dataset(analysisroot, sample, dataset, phase=phase, parfile=parfile, monitor=monitor,
+    d = open_dataset(analysisroot, sample, dataset, phases=phases, phase=phase, parfile=parfile, monitor=monitor,
                      dty_source=dty_source, gridstep=gridstep, saturation=saturation, pol_factor=pol_factor,
                      intensity=intensity, bins=bins, fit_factor=fit_factor, source=data, log=log)  # fmt: skip
     sc, geom, stream, ds = d["scan"], d["geom"], d["stream"], d["ds"]
-    structure = None
-    if cif:
-        import Dans_Diffraction
-
-        structure = Dans_Diffraction.Crystal(cif)
-    ring_t = ring_table(d["lattice"], d["space_group"], d["geo"]["wavelength"], rings, structure, ring_merge)
+    ph = d["phases"][d["phase"]]
+    ring_t = ring_table(d["lattice"], d["space_group"], d["geo"]["wavelength"], rings, ph["structure"], ring_merge)
+    mu_phase = anri.io.phases.attenuation(ph, d["geo"]["wavelength"])
     n_rings = len(ring_t["tth"])
     n_e, n_o, NK = sc["n_e"], sc["n_o"], sc["n_rows"]
     b_e, b_o, r_e, r_o = sc["b_e"], sc["b_o"], sc["r_e"], sc["r_o"]
@@ -640,15 +672,17 @@ def stage_histogram(
     out = out or f"{sample}_{dataset}_histogram.h5"
     os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
     resolved = {"dataset_file": d["dsfile"], "sparsefile": d["sparsefile"], "parfile": d["parfile"],
-                "phase": d["phase"], "lattice": list(d["lattice"]), "space_group": d["space_group"],
+                "phase": d["phase"], "phase_file": ph["file"], "lattice": list(d["lattice"]),
+                "space_group": d["space_group"], "mu": mu_phase,
                 "wavelength": d["geo"]["wavelength"], "y0_dataset": ds["y0"], "voxel_size": sc["ystep"],
                 "omega_step": sc["omega_step"], "rings_tth_deg": list(ring_t["tth"]), "tth_tol_deg": list(tol),
                 "n_hkls": len(ring_t["hkls"]), "spatial_correction": d["spatial_correction"],
                 "detector_mask": mask_file, "masterfile": ds["masterfile"]}  # fmt: skip
-    check_out(out, [d["dsfile"], d["sparsefile"], d["parfile"], mask_file])
+    check_out(out, [d["dsfile"], d["sparsefile"], d["parfile"], mask_file, *(p["file"] for p in d["phases"].values())])
     pars_from = _pars_source(d["parfile"], log)
     with h5py.File(out, "w") as h:
         write_provenance(h, "histogram", pars_from, options, resolved, command, sources, parameter_file)
+        anri.io.phases.write(h, d["phases"])
         write_attrs(h.create_group("geometry"), d["geo"])
         g = h.create_group("rings")
         for k, v in ring_t.items():
@@ -710,9 +744,9 @@ def _detector(d: dict, detector_mask: str | None) -> tuple[np.ndarray, str | Non
 
 
 def stage_powder(
-    analysisroot: str, sample: str, dataset: str, out: str | None = None, *, phase: str | None = None,
-    parfile: str | None = None, monitor: str | None = None, detector_mask: str | None = None,
-    tth_step: float = 0.005, n_eta: int = 360, min_coverage: float = 0.3, check: bool = False,
+    analysisroot: str, sample: str, dataset: str, out: str | None = None, *, phases: str | dict | None = None,
+    phase: str | None = None, parfile: str | None = None, monitor: str | None = None,
+    detector_mask: str | None = None, tth_step: float = 0.005, n_eta: int = 360, min_coverage: float = 0.3, check: bool = False,
     command: str | None = None, origin: dict | None = None, log: Callable = print,
 ) -> str:  # fmt: skip
     """Export a dataset's sparse pixels, summed over every frame, as a powder pattern (with its (2theta, eta) cake).
@@ -733,7 +767,7 @@ def stage_powder(
     out
         Output file (default ``<sample>_<dataset>_powder.h5`` in the working directory); the pattern is also written
         beside it as ``.xye`` (:func:`write_xye`)
-    phase, parfile, monitor
+    phases, phase, parfile, monitor
         As :func:`stage_histogram`
     detector_mask
         Detector mask, non-zero for masked pixels (default: the DataSet's maskfile; none: every pixel measured)
@@ -758,11 +792,14 @@ def stage_powder(
     str
         The file written
     """
+    import anri.io
+
     from .data import detector_cake, pixel_cake, powder_pattern
 
     log, lines = recorder(log)
     options, sources, parameter_file = record(stage_powder, locals(), origin, skip=())
-    d = open_dataset(analysisroot, sample, dataset, phase=phase, parfile=parfile, monitor=monitor, log=log)
+    d = open_dataset(analysisroot, sample, dataset, phases=phases, phase=phase, parfile=parfile, monitor=monitor,
+                     log=log)  # fmt: skip
     geom = d["geom"]
     good, mask_file, tth_max = _detector(d, detector_mask)
     n_t = int(np.ceil((tth_max + 0.1) / tth_step))
@@ -791,6 +828,7 @@ def stage_powder(
     check_out(out, [d["dsfile"], d["sparsefile"], d["parfile"], mask_file])
     with h5py.File(out, "w") as h:
         write_provenance(h, "powder", None, options, resolved, command, sources, parameter_file)
+        anri.io.phases.write(h, d["phases"])
         write_attrs(h.create_group("geometry"), d["geo"])
         for k, v in pat.items():
             h[k] = v
@@ -835,14 +873,149 @@ def write_xye(powder_file: str, path: str | None = None, min_coverage: float = 0
     return path
 
 
+# ------------------------------------------------------------------------------------- each phase's lattice (powder)
+def stage_lattice(
+    powder_file: str, out: str | None = None, *, select: str | None = None, tth_min: float | None = None,
+    tth_max: float | None = None, min_coverage: float = 0.3, width: float = 0.01, scale_range: float = 0.02,
+    background: int = 2, isolation: float = 4.0, command: str | None = None, origin: dict | None = None,
+    log: Callable = print,
+) -> str:  # fmt: skip
+    """Fit each phase's lattice to a powder stage's pattern, and write it as a new CIF (theory page, lattice).
+
+    Literature CIFs are approximate: run this before indexing, look at the fit, then point ``[phases]`` at the CIFs
+    it wrote. The phases are those the powder stage recorded (their CIFs' text, from its provenance). Each phase's
+    metric within its space group, its line widths, a free area per line and a Chebyshev background are fitted by
+    least squares (:func:`anri.index.lattice.fit`): a scale grid per phase, widths coarse to fine, then all free.
+    The lattice is the phase's mean in this sample (its mean elastic strain included), on the calibration's scale.
+    Lines far from every other line then get their own position: their strains from the lattice show what one
+    lattice cannot absorb.
+
+    Parameters
+    ----------
+    powder_file
+        A :func:`stage_powder` file
+    out
+        Output file (default: the powder file's name with ``_lattice``); the CIFs are written beside it as
+        ``<out stem>_<phase>.cif`` (``.par`` for a phase with no CIF)
+    select
+        Comma-separated phases to fit (default: all the powder stage recorded)
+    tth_min, tth_max
+        2theta range fitted (degrees; default: from just below the first line, to the last bin measured)
+    min_coverage
+        Fit the bins whose ring is measured over at least this share of its solid angle
+    width
+        The lines' starting standard deviation (degrees 2theta); the start uses 8, 4 and 2 times it
+    scale_range
+        Each phase's scale is searched within 1 +- this of its CIF's
+    background
+        Degree of the Chebyshev background
+    isolation
+        Lines farther than this many widths from every other line get a line strain
+    command
+        The command line, for the provenance
+    origin
+        Where the options came from, on the command line (:func:`anri.io.params.resolve`); None for a Python call
+    log
+        Progress messages
+
+    Returns
+    -------
+    str
+        The file written
+    """
+    import tempfile
+
+    import anri.io
+
+    from .lattice import LEVELS, fit, lines, two_theta
+
+    log, lines_logged = recorder(log)
+    options, sources, parameter_file = record(stage_lattice, locals(), origin, skip=("powder_file",))
+    prov = read_provenance(powder_file)
+    if prov["stage"] != "powder":
+        raise ValueError(f"{powder_file} is a {prov['stage']} stage file, not a powder one")
+    wl = float(prov["resolved"]["wavelength"])
+    with h5py.File(powder_file, "r") as h:
+        recorded = anri.io.phases.read(h)
+        tth, y, sig, cov = (h[k][()] for k in ("tth", "intensity", "sigma", "coverage"))
+    names = list(recorded) if select is None else [n.strip() for n in select.split(",") if n.strip()]
+    missing = [n for n in names if n not in recorded]
+    if missing or not names:
+        raise ValueError(f"phases {missing or names} are not among those {powder_file} recorded: {list(recorded)}")
+    keep = (cov >= min_coverage) & (sig > 0)
+    t_hi = float(tth_max) if tth_max is not None else float(tth[keep].max())
+    start = {}
+    for n in names:
+        start[n] = lines(recorded[n]["lattice"], recorded[n]["space_group"], wl, t_hi * (1 + scale_range) + 1.0)
+        start[n]["lattice"] = recorded[n]["lattice"]
+    first = min(float(two_theta(start[n]["p"], start[n]["q"][0], wl)) for n in names)
+    t_lo = float(tth_min) if tth_min is not None else first * (1 - scale_range) - 3 * LEVELS[0] * width
+    keep &= (tth >= t_lo) & (tth <= t_hi)
+    log(f"phases {names} at wavelength {wl:.6f} A; {keep.sum()} bins from {t_lo:.3f} to {t_hi:.3f} deg "
+        f"(coverage >= {min_coverage:g})")  # fmt: skip
+    for n in names:
+        log(f"  {n} ({recorded[n]['kind']} {recorded[n]['file']}): space group {recorded[n]['space_group']}, "
+            f"lattice {np.round(recorded[n]['lattice'], 6).tolist()}")  # fmt: skip
+    res = fit(tth[keep], y[keep], sig[keep], start, wl, width, scale_range, background, isolation, log=log)
+
+    out = out or os.path.splitext(powder_file)[0] + "_lattice.h5"
+    stem = os.path.splitext(out)[0]
+    check_out(out, chain(powder_file))
+    os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
+    written = {}
+    for n, r in res["phases"].items():
+        ph = recorded[n]
+        ppm = (r["lattice"] / ph["lattice"] - 1) * 1e6
+        log(f"{n}: lattice {np.round(r['lattice'], 6).tolist()}, esd {np.round(r['lattice_esd'], 6).tolist()} "
+            f"(0: fixed by the space group); change from the CIF's (ppm) {np.round(ppm).tolist()}")  # fmt: skip
+        st = r["strain"][r["isolated"]]
+        if len(st):
+            log(f"  line strains of {len(st)} isolated lines (1e-5): rms {np.sqrt(np.mean(st**2)) * 1e5:.1f}, "
+                f"largest {np.abs(st).max() * 1e5:.1f}")  # fmt: skip
+        if ph["kind"] == "cif":
+            with tempfile.TemporaryDirectory() as tmp:
+                src = os.path.join(tmp, f"{n}.cif")
+                with open(src, "w") as f:
+                    f.write(ph["text"])
+                written[n] = anri.io.phases.write_cif(
+                    src, f"{stem}_{n}.cif", r["lattice"],
+                    f"written by anri from {ph['file']} (sha256 {ph['sha256']}), lattice fitted by {os.path.abspath(out)}",
+                )  # fmt: skip
+        else:
+            written[n] = f"{stem}_{n}.par"
+            anri.io.imaged11.write_par(written[n], anri.io.imaged11.cell_from_lattice(r["lattice"], ph["space_group"]))
+    resolved = {"wavelength": wl, "tth_min": t_lo, "tth_max": t_hi, "n_bins": int(keep.sum()), "phases": names,
+                "chi2": res["chi2"], "n_free": res["n_free"],
+                "steps": [f"{s[0]}: {s[1]} iterations{'' if s[2] else ', not converged'}" for s in res["steps"]]}  # fmt: skip
+    with h5py.File(out, "w") as h:
+        write_provenance(h, "lattice", powder_file, options, resolved, command, sources, parameter_file)
+        anri.io.phases.write(h, {n: recorded[n] for n in names})
+        for k, v in (("tth", tth[keep]), ("intensity", y[keep]), ("sigma", sig[keep]), ("model", res["mu"]),
+                     ("background", res["background"])):  # fmt: skip
+            h[k] = v
+        for n, r in res["phases"].items():
+            g = h.create_group(f"phases/{n}")
+            for k in ("lattice", "lattice_esd", "lattice_start", "scale", "widths", "widths_esd"):
+                g.attrs[k] = r[k]
+            g.attrs["file"] = os.path.abspath(written[n])
+            for k in ("hkl", "multiplicity", "tth", "sigma", "area", "area_esd", "isolated", "tth_free", "strain",
+                      "strain_esd"):  # fmt: skip
+                g[k] = r[k]
+    table = "\n".join(f'{n} = "{os.path.abspath(written[n])}"' for n in names)
+    write_results(out, {**{f"{n}_lattice": r["lattice"] for n, r in res["phases"].items()},
+                        "files": [os.path.abspath(written[n]) for n in names]})  # fmt: skip
+    log(f"-> {out}; to index with the fitted lattices, the parameter file's table:\n[phases]\n{table}")
+    write_log(out, lines_logged)
+    return out
+
+
 # ------------------------------------------------------------------------------------------ phase map (no orientations)
 PHASE_MIN_COVERAGE = 0.05  # rings recorded over less than this share (mean_coverage) are left out of the phase map
 
 
 def stage_phases(
-    analysisroot: str, sample: str, dataset: str, out: str | None = None, *, phases: list[str] | None = None,
-    cifs: list[str] | dict | None = None, parfile: str | None = None, monitor: str | None = None,
-    dty_source: str = "dataset",
+    analysisroot: str, sample: str, dataset: str, out: str | None = None, *, phases: str | dict | None = None,
+    parfile: str | None = None, monitor: str | None = None, dty_source: str = "dataset",
     detector_mask: str | None = None, tth_tol: float | None = None, tth_max: float | None = None,
     ring_merge: float = 1e-4, pol_factor: float = 1.0, intensity: str = INTENSITY[0], omega_bin: float | None = None,
     y0: float | None = None, grid_pad: float = 0.0, mask: str | None = None, max_iter: int | None = MAX_ITER,
@@ -866,11 +1039,9 @@ def stage_phases(
     out
         Output file (default ``<sample>_<dataset>_phases.h5`` in the working directory)
     phases
-        Phase names in pars.json, the main phase first (its rings set the windows' widths); required. On the command
-        line comma-separated (``--phases Ni,TiN``)
-    cifs
-        Each phase's CIF, for its ``|F|^2``, as PHASE=CIF strings (``--cifs Ni=Ni.cif,TiN=TiN.cif``) or a dict; a phase
-        without one takes ``|F|^2 = 1`` per reflection, which makes its volume meaningless beside the others' (logged)
+        Every phase to map, name to CIF, the main phase first (its rings set the windows' widths): as
+        :func:`stage_histogram`'s. A phase without a CIF (a ``.par``, or pars.json's phases by default) takes
+        ``|F|^2 = 1`` per reflection, which makes its volume meaningless beside the others' (logged)
     parfile, monitor, dty_source, detector_mask, ring_merge, pol_factor, intensity
         As :func:`stage_histogram`
     tth_tol
@@ -904,10 +1075,8 @@ def stage_phases(
         ("fraction"), the windows and templates, the sinogram ("S") and the model ("model") [n_w, n_o, n_k], and per
         window the share of the light through each voxel the model leaves out ("unexplained" [n_w, n, n])
     """
-    import Dans_Diffraction
-
     import anri.io
-    from anri.crystal.structure import reflections, rings, structure_factors
+    from anri.crystal.structure import reflections, rings
     from anri.diffract.scatter import ds_to_tth
     from anri.geom.scan import recon_positions
     from anri.maths.utils import float64
@@ -918,27 +1087,10 @@ def stage_phases(
     from .occupancy import convergence_message
 
     log, lines = recorder(log)
-    phases = [phases] if isinstance(phases, str) else phases  # one phase, from the command line
-    # HDF5 attributes hold lists, not dicts: the CIFs as PHASE=CIF strings, as the command line takes them
-    if isinstance(cifs, str):
-        cifs = [cifs]
-    if isinstance(cifs, dict):
-        cifs = [f"{k}={v}" for k, v in cifs.items()]
     options, sources, parameter_file = record(stage_phases, locals(), origin, skip=())
-    cif_of = {}
-    for item in cifs or []:
-        name, sep, path = item.partition("=")
-        if not sep:
-            msg = f"cifs: {item!r} is not PHASE=CIF"
-            raise ValueError(msg)
-        cif_of[name] = path
-    cifs = cif_of
-    if not phases:
-        msg = "phases: give the phase names in pars.json, the main phase first"
-        raise ValueError(msg)
-    d = open_dataset(analysisroot, sample, dataset, phase=phases[0], parfile=parfile, monitor=monitor,
+    d = open_dataset(analysisroot, sample, dataset, phases=phases, parfile=parfile, monitor=monitor,
                      dty_source=dty_source, pol_factor=pol_factor, intensity=intensity, log=log)  # fmt: skip
-    cifs = cifs or {}
+    names = list(d["phases"])
     sc, geom, stream, ds = d["scan"], d["geom"], d["stream"], d["ds"]
     wl = float(d["geo"]["wavelength"])
     good, mask_file, tth_det = _detector(d, detector_mask)
@@ -946,25 +1098,22 @@ def stage_phases(
 
     # each phase's rings up to tth_top: reflections, |F|^2 (electrons^2 per cell), cell volume
     table: list[dict] = []  # per phase: name, rings (tth, n, F2), cell volume, CIF; later tol, cbar, window
-    for name in phases:
-        _, _, cell = anri.io.imaged11.read_pars_json(d["parfile"], name)
-        lp, sg = anri.io.imaged11.lattice_from_cell(cell)
+    for name, phase in d["phases"].items():
+        lp = phase["lattice"]
         with float64():
             ds_top = 2.0 * np.sin(np.radians(tth_top / 2.0)) / wl
-        refl = reflections(lp, sg, wl, ds_top)
+        refl = reflections(lp, phase["space_group"], wl, ds_top)
         ring, ring_ds = rings(refl["ds"], ring_merge)
-        structure = Dans_Diffraction.Crystal(cifs[name]) if name in cifs else None
-        f2 = structure_factors(structure, refl["hkl"], wl) if structure is not None else np.ones(len(ring))
+        f2 = anri.io.phases.structure_factors(phase, refl["hkl"], wl)
         n_r = np.bincount(ring, minlength=len(ring_ds))
         f2_r = np.bincount(ring, weights=f2, minlength=len(ring_ds)) / np.maximum(n_r, 1)
         with float64():
             tth = np.asarray(ds_to_tth(ring_ds, wl))
         ca, cb, cg = np.cos(np.radians(lp[3:]))
         vol = float(np.prod(lp[:3]) * np.sqrt(1 - ca**2 - cb**2 - cg**2 + 2 * ca * cb * cg))
-        table.append({"name": name, "tth": tth, "n": n_r, "F2": f2_r, "volume": vol, "cif": cifs.get(name)})
-        log(f"phase {name}: lattice {', '.join(f'{v:g}' for v in lp)}, space group {sg}, cell {vol:.4g} A^3; "
-            f"{len(tth)} rings below 2theta {tth_top:.3f} deg; |F|^2 "
-            + (f"from {cifs[name]}" if name in cifs else "= 1 (no CIF: its volume is not comparable to the others')"))  # fmt: skip
+        table.append({"name": name, "tth": tth, "n": n_r, "F2": f2_r, "volume": vol, "file": phase["file"]})
+        log(f"phase {name}: cell {vol:.4g} A^3; {len(tth)} rings below 2theta {tth_top:.3f} deg; |F|^2 "
+            + ("from its CIF" if phase["kind"] == "cif" else "= 1 (no CIF: its volume is not comparable to the others')"))  # fmt: skip
 
     # the windows' half-widths: measured on the first phase's rings, their median for the others
     if tth_tol is None:
@@ -972,7 +1121,7 @@ def stage_phases(
         off, hw = ring_profile(stream(sample_groups(d["groups"])), geom, table[0]["tth"], d["chunk"])
         tol0 = np.abs(off) + hw
         tols = [tol0] + [np.full(len(t["tth"]), float(np.median(tol0))) for t in table[1:]]
-        log(f"ring widths of {phases[0]} ({time.perf_counter() - t1:.0f} s): tolerance " +
+        log(f"ring widths of {names[0]} ({time.perf_counter() - t1:.0f} s): tolerance " +
             ", ".join(f"{v:.3f}" for v in tol0) + f" deg; the other phases' rings take the median, {np.median(tol0):.3f}")  # fmt: skip
     else:
         tols = [np.full(len(t["tth"]), float(tth_tol)) for t in table]
@@ -1040,12 +1189,13 @@ def stage_phases(
     out = out or f"{sample}_{dataset}_phases.h5"
     os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
     resolved = {"dataset_file": d["dsfile"], "sparsefile": d["sparsefile"], "parfile": d["parfile"],
-                "phases": list(phases), "wavelength": wl, "tth_max": tth_top, "omega_bin": b_o, "n_omega": n_o,
+                "phases": names, "wavelength": wl, "tth_max": tth_top, "omega_bin": b_o, "n_omega": n_o,
                 "y0": Y0, "voxels": NR, "voxel_size": sc["ystep"], "iterations": info["iterations"],
                 "converged": bool(info["converged"]), "detector_mask": mask_file}  # fmt: skip
-    check_out(out, [d["dsfile"], d["sparsefile"], d["parfile"], mask_file, mask, *cifs.values()])
+    check_out(out, [d["dsfile"], d["sparsefile"], d["parfile"], mask_file, mask, *(t["file"] for t in table)])
     with h5py.File(out, "w") as h:
         write_provenance(h, "phases", None, options, resolved, command, sources, parameter_file)
+        anri.io.phases.write(h, d["phases"])
         write_attrs(h.create_group("geometry"), d["geo"])
         h["window_lo"], h["window_hi"], h["M"] = lo, hi, M
         for t in table:
@@ -1053,7 +1203,7 @@ def stage_phases(
             for k in ("tth", "tol", "n", "F2", "cbar", "window"):
                 g[k] = np.asarray(t[k])
             g.attrs["volume"] = t["volume"]
-            g.attrs["cif"] = t["cif"] or ""
+            g.attrs["file"] = t["file"]
         h["rho"] = rho.reshape(len(table), NR, NR)
         h["fraction"] = frac.reshape(len(table), NR, NR)
         h["unexplained"] = unexp.reshape(len(lo), NR, NR)
@@ -1306,7 +1456,7 @@ def stage_fit(
         With mask "disc": grow the disc by this (sample units), for a sample a little larger than it
     absorption
         Model absorption along the incoming and diffracted paths (:func:`anri.geom.paths.transmission`) whenever mu
-        is known: from the histogram stage's CIF (:func:`anri.crystal.structure.attenuation`) or given. The sample's
+        is known: from the phase's CIF in the histogram stage (:func:`anri.io.phases.attenuation`) or given. The sample's
         shape is the mask (a disc is the wrong shape for a sample that does not fill it: give its mask). The
         occupancies are then free of absorption
     mu
@@ -1505,22 +1655,16 @@ def _fit_setup(filter_file: str, y0: float | str | None, beam: float, mask: str 
         f"(fraction seen min {seen[sel].min():.2f})")  # fmt: skip
     MU, absorb = None, None
     if absorption:
-        MU = mu
-        cif = d["prov"]["options"].get("cif")
-        if MU is None and cif:
-            import Dans_Diffraction
-
-            import anri.crystal
-
-            MU = anri.crystal.structure.attenuation(Dans_Diffraction.Crystal(cif), 12.398419843320026 / r["wavelength"])
+        MU = mu if mu is not None else r.get("mu")  # the histogram stage's, from the phase's CIF
         if MU is not None:
             scan.update({"mu": MU, "ring_tth": np.asarray(rings["tth"], np.float32)})
             absorb = (sel.reshape(NR, NR).astype(np.float32), YSTEP)
-            log(f"absorption: mu {MU:.4g} per unit length ({'given' if mu is not None else cif}), through the mask "
+            log(f"absorption: mu {MU:.4g} per unit length ({'given' if mu is not None else r['phase_file']}), through "
+                f"the mask "
                 f"({mask})" + ("; a disc is the wrong shape unless the sample fills it: give the sample's mask"
                                if mask == "disc" else ""))  # fmt: skip
         else:
-            log("absorption: not modelled (no CIF in the histogram stage and no mu given)")
+            log("absorption: not modelled (no CIF for the phase in the histogram stage, and no mu given)")
     return {"d": d, "H": d["H"], "saturated": d["saturated"], "U": U_kept, "comp": comp_kept, "Y0": Y0, "NR": NR,
             "NV": NV, "YSTEP": YSTEP, "pos": pos, "sel": sel, "seen": seen, "rec": rec, "scan": scan, "dims": dims, "MU": MU,
             "absorb": absorb, "rings": rings, "geom": d["geom"], "B": d["B"], "etacut": so["etacut"],

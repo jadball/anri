@@ -5,7 +5,8 @@ their names, types and defaults; its numpy docstring describes them. Everything 
 
 - the command line (:func:`add_options`): ``--name`` per option, its help the docstring's;
 - the parameter file: TOML, one table per stage (``[histogram]``, ``[fit]`` ...), the same names and values
-  (:func:`read`); ``"none"`` gives None to an option that takes it;
+  (:func:`read`); ``"none"`` gives None to an option that takes it. A shared table (:data:`SHARED`: ``[phases]``) is
+  the option of that name of every stage that takes it (:func:`stage_table`);
 - the record (:func:`resolve`): every option's value, defaults included, and where each came from: ``"default"``,
   ``"file"``, ``"command line"`` or ``"call"`` (a Python call). The stage stores both in its file's provenance
   (:func:`anri.io.provenance.write_provenance`), and :func:`dumps` writes them back as a parameter file.
@@ -30,6 +31,8 @@ else:  # Python 3.9, 3.10: the tomli package, which tomllib came from
 # parameters of a stage function that are not options: where it writes, and how it reports
 NOT_OPTIONS = ("out", "command", "log", "callback", "origin", "check")
 SOURCES = ("default", "file", "command line", "call")
+# tables of a parameter file that are not a stage's: each is the option of its name of every stage that takes it
+SHARED = ("phases",)
 
 
 def _descriptions(func: Callable) -> dict:
@@ -71,9 +74,18 @@ def options(func: Callable, skip: tuple = ()) -> dict:
 
 
 def _convert(text: str, annotation: str) -> object:
-    """Convert a command-line value by an option's annotation (e.g. ``int | list[int]``, ``float | str | None``)."""
+    """Convert a command-line value by an option's annotation (e.g. ``int | list[int]``, ``float | str | None``).
+
+    A ``dict`` option takes ``NAME=VALUE,NAME=VALUE`` (string values).
+    """
     if "None" in annotation and text.lower() == "none":
         return None
+    if "dict" in annotation and "=" in text:
+        pairs = [x.partition("=") for x in text.split(",") if x.strip()]
+        if any(not sep for _, sep, _ in pairs):
+            msg = f"{text!r} is not NAME=VALUE,NAME=VALUE"
+            raise argparse.ArgumentTypeError(msg)
+        return {k.strip(): v.strip() for k, _, v in pairs}
     if "list" in annotation and "," in text:
         kind = float if "list[float]" in annotation else int if "list[int]" in annotation else str
         return [kind(x) for x in text.split(",") if x.strip()]
@@ -136,6 +148,22 @@ def read(path: str) -> tuple[dict, str]:
     return tomllib.loads(text), text
 
 
+def stage_table(tables: dict, stage: str, func: Callable) -> dict:
+    """Return a stage's table of a parameter file (:func:`read`), with the shared tables it takes.
+
+    Each shared table (:data:`SHARED`) is the option of its name of every stage that takes one.
+    """
+    table = dict(tables.get(stage) or {})
+    takes = options(func)
+    for name in SHARED:
+        if name in tables and name in takes:
+            if name in table:
+                msg = f"{name} is given twice: as the table [{name}] and in [{stage}]"
+                raise KeyError(msg)
+            table[name] = tables[name]
+    return table
+
+
 def resolve(func: Callable, given: dict, table: dict | None = None, skip: tuple = ()) -> tuple[dict, dict]:
     """Return a stage's keyword arguments and where each came from: a default, then the file, then the command line.
 
@@ -147,7 +175,7 @@ def resolve(func: Callable, given: dict, table: dict | None = None, skip: tuple 
         Values given on the command line (parsed by :func:`add_options`); those the stage does not take are ignored
         (a ``run`` command line holds every stage's)
     table
-        The stage's table of a parameter file (:func:`read`); a name the stage does not take is an error
+        The stage's table of a parameter file (:func:`stage_table`); a name the stage does not take is an error
     skip
         Parameters given otherwise (:func:`options`)
 
