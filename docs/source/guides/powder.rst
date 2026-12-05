@@ -46,7 +46,7 @@ Each phase's lattice, in anri
 -----------------------------
 
 ``python -m anri.index lattice <sample>_<dataset>_powder.h5`` fits every phase the powder stage read to the pattern:
-its lattice within its space group, a width per phase, a free area per line and a background (theory page:
+its lattice within its space group, a width per phase, a free non-negative area per line and a background (theory page:
 :doc:`../theory/lattice`). It writes each fitted lattice as a new CIF beside its file and logs the ``[phases]`` table
 to index with; run it before indexing, since a literature CIF can be out by more than a ring's width. Look at the fit
 with ``anri.index.diagnostics.lattice_fit`` and ``anri.index.plots.plot_lattice``, as the

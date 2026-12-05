@@ -40,9 +40,9 @@ def pattern(lo: float = 5.0, hi: float = 14.0, step: float = 0.005, seed: int = 
     return tth, y + rng.normal(0.0, 1.0, len(y)) * sigma, sigma
 
 
-def starts(alpha_lattice: np.ndarray, hi: float) -> dict:
+def starts(alpha_lattice: np.ndarray, hi: float, beta: list = BETA_START) -> dict:
     out = {}
-    for n, lp, sg in (("alpha", alpha_lattice, 194), ("beta", BETA_START, 229)):
+    for n, lp, sg in (("alpha", alpha_lattice, 194), ("beta", beta, 229)):
         out[n] = lattice.lines(lp, sg, WL, hi * 1.02 + 1)
         out[n]["lattice"] = np.asarray(lp, float)
     return out
@@ -72,7 +72,18 @@ class TestFit(unittest.TestCase):
             iso = r["isolated"]
             self.assertGreater(iso.sum(), 2)
             self.assertLess(float(np.max(np.abs(r["strain"][iso]) / r["strain_esd"][iso])), 4.0)
-        self.assertTrue(all(s[2] for s in res["steps"][-3:]))  # the fits reported (the coarser ones are a start)
+            self.assertGreaterEqual(float(r["area"].min()), 0.0)  # the areas are bounded below by zero
+        self.assertTrue(all(s[2] for s in res["steps"][-2:]))  # the fits reported (the levels are a start)
+
+    def test_start(self):
+        """The start (lattice.rst, the blurred grid) finds beta from either side, 1.6 % out, beyond the start of the
+        other test: both lattices come back as there."""
+        tth, y, sigma = pattern()
+        ti = anri.io.phases.load({"alpha": os.path.join(CIF, "Ti.cif")})["alpha"]["lattice"]
+        for b in (3.15, 3.25):
+            res = lattice.fit(tth, y, sigma, starts(ti, 14.0, [b, b, b, 90.0, 90.0, 90.0]), WL, log=quiet)
+            for n, r in res["phases"].items():
+                np.testing.assert_allclose(r["lattice"][:3], TRUE[n][0][:3], atol=float(4 * r["lattice_esd"][:3].max()))
 
     def test_rank(self):
         """A hexagonal phase whose only line in range is 100 does not determine c: refused."""

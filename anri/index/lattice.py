@@ -154,11 +154,16 @@ def _residual(x: jax.Array, d: dict) -> jax.Array:
 
 @partial(jax.jit, static_argnames=("free", "max_iter"))
 def _lm(x: jax.Array, d: dict, free: tuple, max_iter: int, tol: float) -> tuple:
-    """Levenberg-Marquardt over the parameters ``free`` (indices into x), the others held.
+    """Levenberg-Marquardt over the parameters ``free`` (indices into x), the others held; areas kept non-negative.
 
-    Converged when the Gauss-Newton decrease still to come, g^T (J^T J)^-1 g, is at most ``tol`` chi^2 / (N - m).
+    An area at zero whose gradient points below zero is held there for the step (the active set), the step is solved
+    for the others, and the areas are clipped at zero. Converged when the Gauss-Newton decrease still to come over
+    the parameters not held, g^T (J^T J)^-1 g, is at most ``tol`` chi^2 / (N - m).
     """
     idx = jnp.asarray(free)
+    n_ph, n_l = d["W0"].shape[0], d["q"].shape[0]
+    a0 = n_ph * KMAX + 2 * n_ph
+    area = (idx >= a0) & (idx < a0 + n_l)
 
     def res_free(z: jax.Array, x: jax.Array) -> jax.Array:
         return _residual(x.at[idx].set(z), d)
@@ -168,10 +173,17 @@ def _lm(x: jax.Array, d: dict, free: tuple, max_iter: int, tol: float) -> tuple:
         r = _residual(x, d)
         J = jax.jacfwd(res_free)(x[idx], x)
         A, g = J.T @ J, J.T @ r
+        held = area & (x[idx] <= 0.0) & (g > 0.0)  # chi^2 rises with the area: it stays at zero
+        keep = ~held
+        A = jnp.where(keep[:, None] & keep[None, :], A, 0.0)
+        g = jnp.where(keep, g, 0.0)
         dA = jnp.maximum(jnp.diag(A), 1e-12 * jnp.max(jnp.diag(A)))
+        dA = jnp.where(keep, dA, 1.0)
+        A = A + jnp.diag(jnp.where(keep, 0.0, 1.0))
         left = g @ jnp.linalg.solve(A + 1e-12 * jnp.diag(dA), g)  # chi^2 still to fall, in the quadratic model
         dz = -jnp.linalg.solve(A + mu * jnp.diag(dA), g)
-        xn = x.at[idx].add(dz)
+        z = x[idx] + dz
+        xn = x.at[idx].set(jnp.where(area, jnp.maximum(z, 0.0), z))
         rn = _residual(xn, d)
         cn = rn @ rn
         conv = left <= tol * c / (r.shape[0] - len(free))
@@ -179,6 +191,7 @@ def _lm(x: jax.Array, d: dict, free: tuple, max_iter: int, tol: float) -> tuple:
         done = conv | (mu > 1e16)
         return jnp.where(ok, xn, x), jnp.where(ok, mu * 0.3, mu * 10.0), jnp.where(ok, cn, c), it + 1, done
 
+    x = x.at[idx].set(jnp.where(area, jnp.maximum(x[idx], 0.0), x[idx]))
     r0 = _residual(x, d)
     s = (x, jnp.asarray(1e-3, x.dtype), r0 @ r0, 0, jnp.asarray(False))
     x, _, c, it, done = jax.lax.while_loop(lambda s: (~s[4]) & (s[3] < max_iter), body, s)
@@ -195,21 +208,34 @@ def _covariance(x: jax.Array, d: dict, free: tuple) -> tuple:
     return c, jnp.linalg.pinv(J.T @ J) * c / (r.shape[0] - len(free))
 
 
-@jax.jit
-def _scale_scan(x: jax.Array, d: dict, ph: int, scales: jax.Array, lin: jax.Array) -> jax.Array:
-    """chi^2 at each scale of phase ``ph`` (p -> p / s^2), the areas and background solved linearly at each."""
+@partial(jax.jit, static_argnames=("lin", "max_iter"))
+def _scale_scan(x: jax.Array, d: dict, ph: int, scales: jax.Array, lin: tuple, max_iter: int) -> jax.Array:
+    """chi^2 at each scale of phase ``ph`` (p -> p / s^2), the areas (non-negative) and background fitted at each."""
     n_ph = d["W0"].shape[0]
+    idx = jnp.asarray(lin)
 
     def one(s: jax.Array) -> jax.Array:
         P = x[: n_ph * KMAX].reshape(n_ph, KMAX)
-        xs = x.at[: n_ph * KMAX].set(P.at[ph].divide(s**2).ravel()).at[lin].set(0.0)
-        r0 = _residual(xs, d)
-        M = -jax.jacfwd(lambda z: _residual(xs.at[lin].set(z), d))(xs[lin])  # the design matrix (r is linear in z)
-        z, *_ = jnp.linalg.lstsq(M, r0)
-        r = r0 - M @ z
-        return r @ r
+        xs = x.at[: n_ph * KMAX].set(P.at[ph].divide(s**2).ravel()).at[idx].set(0.0)
+        return _lm(xs, d, lin, max_iter, TOL)[1]
 
     return jax.lax.map(one, scales)
+
+
+def _blur(tth: np.ndarray, y: np.ndarray, sigma: np.ndarray, step: float, s: float) -> tuple:
+    """Blur a pattern by a Gaussian of standard deviation ``s`` (degrees), for the start only.
+
+    The convolution runs over the bins present (gaps and ends renormalised); the esds are those of the blurred bins,
+    their correlations ignored.
+    """
+    if s <= 0.0:
+        return y, sigma
+    i = np.rint((tth - tth[0]) / step).astype(int)
+    m, yy, vv = (np.zeros(i[-1] + 1) for _ in range(3))
+    m[i], yy[i], vv[i] = 1.0, y, sigma**2
+    k = np.exp(-0.5 * (np.arange(-int(4 * s / step) - 1, int(4 * s / step) + 2) * step / s) ** 2)
+    norm = np.convolve(m, k, "same")
+    return (np.convolve(yy, k, "same") / norm)[i], (np.sqrt(np.convolve(vv, k**2, "same")) / norm)[i]
 
 
 def _lattice_of(p: jax.Array, X: jax.Array) -> jax.Array:
@@ -309,8 +335,13 @@ def _fit(tth: ArrayLike, y: ArrayLike, sigma: ArrayLike, phases: dict, wavelengt
         log(f"  {name}: chi2 {float(c):.6g} after {int(it)} iterations" + ("" if bool(done) else cap))
         return x
 
-    # the start: each phase's scale on a grid, at the coarsest width, areas and background solved linearly
-    lin = jnp.asarray(iA + iC)
+    def blur(level: float) -> None:
+        """Blur the data so that lines of the given width become level * width wide (lattice.rst, the start)."""
+        d["y"], d["sigma"] = (jnp.asarray(a) for a in _blur(tth, y0, s0, step, width * np.sqrt(level**2 - 1.0)))
+
+    y0, s0 = np.asarray(y, float), np.asarray(sigma, float)
+    # the start: each phase's scale on a grid, at the coarsest width, on data blurred to it, areas and background fitted
+    blur(LEVELS[0])
     x = pack(P0, widths(LEVELS[0]))
     x = run(x, iA + iC, f"areas at the starting lattices, width {LEVELS[0] * width:g} deg", start=True)
     best = {}
@@ -318,7 +349,7 @@ def _fit(tth: ArrayLike, y: ArrayLike, sigma: ArrayLike, phases: dict, wavelengt
     ds = LEVELS[0] * width / (2.0 * t_max)  # the outermost line moves by half the coarse width per step
     scales = np.arange(1.0 - scale_range, 1.0 + scale_range + ds / 2, ds)
     for i, n in enumerate(names):
-        chi = np.asarray(_scale_scan(x, d, i, jnp.asarray(scales), lin))
+        chi = np.asarray(_scale_scan(x, d, i, jnp.asarray(scales), iA + iC, max_iter))
         s = float(scales[int(np.argmin(chi))])
         best[n] = s
         P = np.array(x[: n_ph * KMAX]).reshape(n_ph, KMAX)
@@ -328,11 +359,14 @@ def _fit(tth: ArrayLike, y: ArrayLike, sigma: ArrayLike, phases: dict, wavelengt
         if abs(s - 1.0) > scale_range - ds:
             log(f"  {n}: the best scale is at the grid's edge: widen scale_range")
     for level in LEVELS:
+        blur(level)
         x = x.at[jnp.asarray(iW)].set(jnp.asarray(widths(level).ravel()))
-        x = run(x, iP + iA + iC, f"lattices at width {level * width:g} deg", start=level != LEVELS[-1])
+        x = run(x, iP + iA + iC, f"lattices at width {level * width:g} deg", start=True)
     W = np.tile([width, 0.0], (n_ph, 1))
     x = run(x.at[jnp.asarray(iW)].set(jnp.asarray(W.ravel())), iP + iW + iA + iC, "lattices and widths")
-    free = iP + iW + iA + iC
+    xa0 = np.asarray(x)
+    zero = tuple(i for i in iA if xa0[i] <= 0.0)  # areas at their bound: held, so not in the covariance
+    free = tuple(i for i in iP + iW + iA + iC if i not in zero)
     chi2, cov = _covariance(x, d, free)
     cov = np.asarray(cov)
     var = dict(zip(free, np.diag(cov)))
@@ -343,7 +377,7 @@ def _fit(tth: ArrayLike, y: ArrayLike, sigma: ArrayLike, phases: dict, wavelengt
     # line strains: isolated lines get their own position, the lattices held
     gap = np.abs(centre[:, None] - centre[None, :]) / np.maximum(sig[:, None], sig[None, :])
     np.fill_diagonal(gap, np.inf)
-    a_esd = np.sqrt(np.diag(cov)[[pos[i] for i in iA]])
+    a_esd = np.array([np.sqrt(cov[pos[i], pos[i]]) if i in pos else 0.0 for i in iA])
     iso = (gap.min(1) > isolation) & (centre - 3 * sig > lo_t) & (centre + 3 * sig < hi_t) & (A > 3 * a_esd)
     iD = tuple(iD0 + j for j in np.flatnonzero(iso))
     tth_free = np.full(n_l, np.nan)
@@ -351,9 +385,11 @@ def _fit(tth: ArrayLike, y: ArrayLike, sigma: ArrayLike, phases: dict, wavelengt
     if iD:
         free_s = iW + iA + iC + iD
         xs = run(x, free_s, f"line positions of {len(iD)} isolated lines")
-        _, cov_s = _covariance(xs, d, free_s)
-        off = np.asarray(xs)[list(iD)]
-        esd = np.sqrt(np.diag(np.asarray(cov_s))[[free_s.index(i) for i in iD]])
+        xsa = np.asarray(xs)
+        free_c = tuple(i for i in free_s if not (i in iA and xsa[i] <= 0.0))  # areas at zero held
+        _, cov_s = _covariance(xs, d, free_c)
+        off = xsa[list(iD)]
+        esd = np.sqrt(np.diag(np.asarray(cov_s))[[free_c.index(i) for i in iD]])
         th = np.radians(centre[iso]) / 2
         tf = th + np.radians(off) / 2
         tth_free[iso] = centre[iso] + off

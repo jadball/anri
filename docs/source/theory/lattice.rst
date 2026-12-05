@@ -89,8 +89,8 @@ The powder pattern :math:`y_b`, intensity per steradian per frame in 2θ bins :m
     + \sum_{j=0}^{J} c_j\, T_j(x_b),
 
 with :math:`\phi` the unit Gaussian of standard deviation :math:`\sigma_P^2(\theta) = s_{0P}^2 + w_P\tan^2\theta`,
-:math:`T_j` the Chebyshev polynomials on the fitted range mapped to :math:`x \in [-1, 1]`, a free area :math:`I_\ell` per
-line and :math:`\delta_\ell = 0` (but see below). The bin integral is a difference of error functions. Only bins whose
+:math:`T_j` the Chebyshev polynomials on the fitted range mapped to :math:`x \in [-1, 1]`, a free area
+:math:`I_\ell \ge 0` per line and :math:`\delta_\ell = 0` (but see below). The bin integral is a difference of error functions. Only bins whose
 ring is measured over at least a share ``min_coverage`` of its solid angle are fitted.
 
 **Definition:** the model fitted (``tests/theory/test_lattice.py::test_model_code``: the bin integral of a Gaussian,
@@ -105,11 +105,12 @@ and the model against it).
 
     \chi^2 = \sum_b \left(\frac{y_b - \mu_b}{\sigma_b}\right)^2,
 
-by Levenberg-Marquardt, until the Gauss-Newton decrease still to come, :math:`\vec{g}^T(\matr{J}^T\matr{J})^{-1}\vec{g}`
-with :math:`\vec{g} = \matr{J}^T\vec{r}` (:math:`\vec{r}` the residuals of :eq:`lat-chi2`, :math:`\matr{J}` their
-Jacobian), is at most :math:`10^{-4}\,\chi^2/(N - m)`.
-The esds are those of :math:`(\matr{J}^T\matr{J})^{-1}\chi^2/(N - m)`, :math:`N` bins and
-:math:`m` free parameters, carried to the lattice parameters through
+by Levenberg-Marquardt with the areas kept non-negative (below), until the Gauss-Newton decrease still to come,
+:math:`\vec{g}^T(\matr{J}^T\matr{J})^{-1}\vec{g}` with :math:`\vec{g} = \matr{J}^T\vec{r}` (:math:`\vec{r}` the
+residuals of :eq:`lat-chi2`, :math:`\matr{J}` their Jacobian, both over the parameters not held at zero), is at most
+:math:`10^{-4}\,\chi^2/(N - m)`.
+The esds are those of :math:`(\matr{J}^T\matr{J})^{-1}\chi^2/(N - m)` over the parameters not held at zero,
+:math:`N` bins and :math:`m` free parameters, carried to the lattice parameters through
 :math:`\matr{G} = (\matr{G}^*)^{-1}` (:func:`anri.crystal.lattice.mt_to_lpars`).
 
 **Definition:** weighted least squares, the bins' esds as weights.
@@ -121,13 +122,24 @@ tests (``tests/unit/index/test_lattice.py``) recover known lattices from pattern
 approximate, so the areas are not computed from structure factors: only the positions carry the lattice. Lines of
 two phases that overlap share their light freely, and are placed by each phase's other lines.
 
+**Anri's choice:** non-negative areas, by an active set. An area at zero whose gradient :math:`g_\ell` is positive
+(:math:`\chi^2` would fall only by making it negative) is held at zero for the step: its row and column of
+:math:`\matr{J}^T\matr{J}` and its :math:`g_\ell` are dropped, the step is solved for the rest, and areas the step
+takes below zero are set to zero. At convergence every area is positive with :math:`g_\ell = 0`, or zero with
+:math:`g_\ell \ge 0`: the Karush-Kuhn-Tucker conditions of the bounded problem. A negative area is light taken away,
+which no line gives; free in sign, a line where the data have none (a phase's line in another's gap, a line of a
+phase at a wrong scale) goes negative to cancel its neighbours' tails, and the start's grid (below) then cannot tell a
+right scale from a wrong one. Not a square (:math:`I_\ell = u_\ell^2`): its derivative vanishes at zero, so a line
+whose area has gone to zero never comes back. The esds of the other parameters are conditional on the areas held at
+zero, which get no esd (0 in the output).
+
 **Anri's choice:** the stopping rule. In the quadratic model the minimum is :math:`\vec{g}^T(\matr{J}^T\matr{J})^{-1}\vec{g}`
 below the current :math:`\chi^2`, and a distance :math:`\Delta\chi^2` from the minimum puts the parameters within
 :math:`\sqrt{\Delta\chi^2\,(N - m)/\chi^2}` of their esds (which are scaled by :math:`\chi^2/(N - m)`): the fit stops
 within a percent of an esd. At the start's coarse widths, where the model is wrong on purpose, that is a percent of
-an esd as large as the misfit makes it. A rule on the decrease of an accepted step instead stops wherever a damped step is small. No
-parameter is bounded, so that no derivative vanishes at a bound (where the quadratic model fails): :math:`w_P` may be
-negative (lines narrowing with angle), and a step giving a negative :math:`\sigma^2` is refused.
+an esd as large as the misfit makes it. A rule on the decrease of an accepted step instead stops wherever a damped step
+is small. Only the areas are bounded, and the rule is taken over the parameters not held: :math:`w_P` may be negative
+(lines narrowing with angle), and a step giving a negative :math:`\sigma^2` is refused.
 
 **Anri's choice:** a Gaussian of a width per phase that changes with :math:`\tan\theta` (a spread of strain widens a
 line by :math:`2\varepsilon\tan\theta`). The positions are what the fit is for, and a symmetric profile puts a
@@ -135,11 +147,23 @@ symmetric line's position at its centre whatever its shape; an asymmetric line's
 
 **Starting point.** A line moves by :math:`2\theta\,\Delta d / d` for a relative error :math:`\Delta d/d` of the
 lattice: a CIF 0.5 % out moves a line at 16° by 0.08°, many times its width, and a least-squares fit from there finds
-nothing. So the fit starts coarse. Each phase in turn is scaled by :math:`s` (:math:`\vec{p}_P \to \vec{p}_P / s^2`)
-on a grid over ``scale_range``, with the widths fixed at 8 times ``width`` and the areas and background solved
-linearly at each :math:`s`; the best is kept. Then Levenberg-Marquardt is run with the widths fixed at 8, 4, 2 and 1
-times ``width``, each from the last, and then with the widths free. Only the last fit is reported: the widths fixed
-earlier make the start, not the result, and a start that reaches the iteration cap is logged and used as it is.
+nothing. So the fit starts coarse, on blurred data. At a level :math:`k` (8, 4, 2, 1) the pattern is convolved with
+a Gaussian of standard deviation :math:`\texttt{width}\sqrt{k^2 - 1}` (none at :math:`k = 1`), over the bins
+measured, and the model's widths are fixed at :math:`k` times ``width``: Gaussian variances add, so lines as wide as
+``width`` are, blurred, as wide as the model's. Each phase in turn is scaled by :math:`s`
+(:math:`\vec{p}_P \to \vec{p}_P / s^2`) on a grid over ``scale_range`` at level 8, with the areas (non-negative) and
+background fitted at each :math:`s`; the best is kept. Then Levenberg-Marquardt is run at levels 8, 4, 2 and 1, each
+from the last, and then on the data as measured with the widths free. Only the last fit is reported: the levels make
+the start, not the result, and a level that reaches the iteration cap is logged and used as it is.
+
+**Filter:** the blur, at the start only. It removes the detail finer than the level's width, so that a line is found
+within that width of its place, and it correlates neighbouring bins, which the start's :math:`\chi^2` ignores (its
+values are not :math:`\chi^2`-distributed, and are only compared with each other). The reported fit is on the data
+unblurred, so the blur biases nothing but which minimum the fit falls into. Without it the coarse model is fitted to
+sharp lines, and its misfit, the same wherever a line sits within the coarse width, hides the scale: on the Ti
+:math:`\alpha + \beta` test pattern the grid's :math:`\chi^2` then changed by 10 % over the whole grid and put
+:math:`\alpha` at its edge, and the fit from a :math:`\beta` 1.6 % out failed; blurred, it recovers both phases from
+:math:`\beta` up to 2 % out (``tests/unit/index/test_lattice.py::TestFit::test_start``).
 
 **Anri's choice:** the grid's step moves the outermost line by half the coarse width, so a phase is found if its
 scale is within ``scale_range``. A shape error that no scale removes (a hexagonal phase's :math:`c/a` far from the
