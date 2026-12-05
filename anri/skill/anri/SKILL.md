@@ -76,6 +76,10 @@ space group and structure: never override a lattice, write a new CIF (`anri.io.p
 the CIFs; a `.par` may stand in for a missing one (`|F|^2 = 1`, no absorption), and with no table the phases of
 `pars.json` are used. `run` does all five in one go, once the options are known.
 
+Before indexing, fit each phase's lattice to the scan's powder pattern and index with the CIFs that writes
+(`python -m anri.index powder`, then `python -m anri.index lattice`; [index](references/index.md)): literature lattices
+are only approximate.
+
 If the geometry is only the motors' first guess, calibrate first ([calib](references/calib.md)): fit the powder
 rings on the dataset's own pixels (`python -m anri.calib rings`), index with the `pars.json` they give, fit the
 geometry on the fit stage's file (`python -m anri.calib fit`), and index again with the calibrated `pars.json`.

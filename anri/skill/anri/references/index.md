@@ -140,6 +140,34 @@ part of the turn (reflections at the other directions never recorded for it).
 `python -m anri.index powder <analysisroot> <sample> <dataset>` sums every frame into a powder pattern
 (`_powder.h5` and a `.xye`), e.g. to identify phases or refine a structure elsewhere.
 
+## lattice: each phase's lattice, before indexing
+
+Literature CIFs are approximate (alloying, temperature): a lattice a few parts per thousand out moves the rings by
+more than their width. Before indexing, fit every phase's lattice to the powder pattern and index with the CIFs it
+writes:
+
+```
+python -m anri.index powder <analysisroot> <sample> <dataset>     # -> <sample>_<dataset>_powder.h5
+python -m anri.index lattice <sample>_<dataset>_powder.h5         # -> ..._powder_lattice.h5, ..._powder_lattice_<phase>.cif
+```
+
+The phases are those the powder stage read. Each phase's metric within its space group, its line widths, a free
+area per line and a background are fitted by least squares (theory page: lattice): a scale grid, widths coarse to
+fine, then all free. The log ends with the `[phases]` table of the CIFs it wrote: check the fit, then use it.
+
+| Choice | Look at |
+|---|---|
+| `--select` | the phases to fit (default all the powder stage recorded); a phase is refused if its lines in range do not determine its lattice (a hexagonal phase needs lines with and without l) |
+| `--tth-min`, `--tth-max` | the pattern (`plot_lattice`): leave out a low-angle region of air or beam-stop scatter |
+| `--scale-range` | the log's "best scale is at the grid's edge": widen it |
+| `--width` | the lines' standard deviation (deg 2theta), as a start; the start also uses 8, 4 and 2 times it |
+
+Before believing it: read it with `anri.index.diagnostics.lattice_fit` and draw it with `plot_lattice`. The misfit
+over the esd should be noise; a line with a strain far from zero (several esds) is a reflection-dependent mean
+strain, a departure from the space group's metric, or another phase's line under it. The lattice is the phase's
+mean in this sample (its mean elastic strain included, not the stress-free one), and only as well known as the
+calibration's wavelength and distance: ratios (c/a, one phase to another) are better known than the scale.
+
 ## phases: a map of each phase without orientations (a check, not a stage of the indexer)
 
 `python -m anri.index phases <analysisroot> <sample> <dataset> --phases Ni=Ni.cif,Ni3Nb=Ni3Nb.cif`
@@ -174,7 +202,7 @@ with h5py.File("<file>.h5", "r") as h:
 Every option of a stage is its function's (`anri.index.stages.stage_fit` and so on): the command line is made from the signature,
 so `-h` shows each option's help and default, and `None` is given as `none` (e.g. `--price-rounds none`). Options
 can also come from a TOML parameter file, one table per stage (`[histogram]`, `[search]`, `[filter]`, `[fit]`,
-`[populations]`, `[powder]`), given with `--params run.toml`; the command line wins over the file, and the file
+`[populations]`, `[powder]`, `[lattice]`), given with `--params run.toml`; the command line wins over the file, and the file
 over the defaults. A stage file records every option's value and its source (`default`, `file`, `command line` or
 `call`) and the parameter file's text; `python -m anri.index show <file>` prints them.
 

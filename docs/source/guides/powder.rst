@@ -42,6 +42,17 @@ Two properties of the data matter more than in ordinary powder diffraction:
   every pixel was below it, the intensity is censored, not zero. A ``lit_fraction`` far below its median marks such
   bins; exclude them from a fit.
 
+Each phase's lattice, in anri
+-----------------------------
+
+``python -m anri.index lattice <sample>_<dataset>_powder.h5`` fits every phase the powder stage read to the pattern:
+its lattice within its space group, a width per phase, a free area per line and a background (theory page:
+:doc:`../theory/lattice`). It writes each fitted lattice as a new CIF beside its file and logs the ``[phases]`` table
+to index with; run it before indexing, since a literature CIF can be out by more than a ring's width. Look at the fit
+with ``anri.index.diagnostics.lattice_fit`` and ``anri.index.plots.plot_lattice``, as the
+:doc:`indexing-parameters guide <indexing_parameters>` does. A structure (atoms, displacements) needs a Rietveld
+program, below.
+
 If you have rietx
 -----------------
 
