@@ -370,7 +370,7 @@ def stage_rotation(
     log(f"{len(pk['sc'])} peaks from {pks_file}; phase {phase} {np.round(lpars, 6).tolist()}, space group {sg}")
 
     # the notebook's indexing: the strongest peaks of each ring, ImageD11's indexer
-    ipars = {**g["pars"], **io.cell_from_lattice(list(lpars), sg)}
+    ipars = {**g["pars"], **io.cell_from_lattice(lpars, sg)}
     cf = ImageD11.columnfile.colfile_from_dict({"sc": pk["sc"], "fc": pk["fc"], "omega": pk["omega"],
                                                 "sum_intensity": pk["intensity"], "Number_of_pixels": pk["npix"]})  # fmt: skip
     for k, v in ipars.items():

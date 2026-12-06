@@ -7,6 +7,7 @@ detector's table points to it (:func:`anri.io.spatial.read`).
 
 from __future__ import annotations
 
+import importlib
 import json
 import math
 import os
@@ -94,7 +95,7 @@ def _detector_info(poni: dict, folder: str) -> dict:
         return {"pixel": [float(x) for x in pixel], "shape": tuple(int(x) for x in shape),
                 "orientation": int(config.get("orientation") or 3), "spatial": spatial}  # fmt: skip
     try:  # one of pyFAI's detector classes: its pixel sizes and shape are pyFAI's to say
-        from pyFAI import detectors
+        detectors = importlib.import_module("pyFAI.detectors")  # optional: not a dependency of anri
     except ImportError:
         msg = f"the detector {name!r} gives no pixel sizes or shape here; reading it needs pyFAI"
         raise ImportError(msg) from None

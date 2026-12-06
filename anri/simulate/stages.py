@@ -367,11 +367,10 @@ def stage_prepare(
     beam_fwhm = io_params.given("fwhm", beam_fwhm, resp, log)
     if beam == "box":
         beam_size = tuple(io_params.given("size", None if beam_size is None else tuple(beam_size), resp, log))
-    if det_shape is None:
-        det_shape = resp.get("shape") or frame_shape
-        if det_shape is None:
-            det_shape = io_params.given("shape", None, resp)  # refused, naming it
-    det_shape = (int(det_shape[0]), int(det_shape[1]))
+    if det_shape is None and resp.get("shape") is None:
+        det_shape = frame_shape  # else the file's, or refused, naming it
+    shape = io_params.given("shape", None if det_shape is None else tuple(det_shape), resp)
+    det_shape = (int(shape[0]), int(shape[1]))
     if frame_shape is not None and det_shape != frame_shape:
         msg = f"the detector's shape {det_shape} is not the scan_dataset's frames' {frame_shape}"
         raise ValueError(msg)
@@ -402,7 +401,7 @@ def stage_prepare(
             msg = f"layer {layer}: the map has layers 0 to {len(heights) - 1}"
             raise ValueError(msg)
         z_range = (heights[layer] - voxel / 4, heights[layer] + voxel / 4)
-    elif beam_z is not None:  # the voxels the beam's flat top and its blurred edges reach
+    elif beam_z is not None and beam_size is not None:  # a box beam (checked above): the voxels its edges reach
         reach = beam_size[1] / 2 + 3 * beam_fwhm + voxel / 2
         z_range = (beam_z - reach, beam_z + reach)
     map_phases, voxel = read_map(map_file, z_range)
