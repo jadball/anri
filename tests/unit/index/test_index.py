@@ -882,7 +882,8 @@ class TestProvenance(unittest.TestCase):
         from anri.io.provenance import write_provenance
 
         values = {"analysisroot": "/data/a b", "sample": "s", "dataset": "d", "tth_tol": 0.02, "frame_dty": False,
-                  "grid": 1.5, "y0": -1.25, "rings": [8, 9, 15], "bins": (1.0, 0.5), "price_rounds": None}  # fmt: skip
+                  "grid": 1.5, "y0": -1.25, "rings": [8, 9, 15], "bins": (1.0, 0.5), "price_rounds": None,
+                  **ROLES}  # fmt: skip
         stage_values = {"filter": {"rtol": 1e-5, "censor": 2.0}, "fit": {"rtol": 1e-7, "censor": None}}
         with tempfile.TemporaryDirectory() as tmp:
             source, recorded = None, {}
@@ -906,7 +907,8 @@ class TestProvenance(unittest.TestCase):
             with open(path, "w", encoding="utf-8") as f:
                 f.write(text)
             tables, _ = params.read(path)
-        self.assertEqual(set(tables), {"phases", *STAGES})
+        self.assertEqual(set(tables), {"phases", "gonio", *STAGES})
+        self.assertEqual(tables["gonio"], ROLES)  # the instrument and roles, as [gonio]
         for stage, opts in recorded.items():  # the filter and the fit keep their own rtol and censor
             func, skip = CLI[stage]
             kwargs, sources = params.resolve(func, {}, params.stage_table(tables, stage, func), skip)

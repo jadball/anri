@@ -41,6 +41,8 @@ SOURCES = ("default", "file", "command line", "call")
 SHARED = ("phases",)
 # tables of a parameter file that describe the experiment, not a stage's options (docs/source/theory/parameters.rst)
 EXPERIMENT = ("gonio", "beam", "detector", "optics")
+# keys of [gonio] that are the options of those names of every stage that takes them: the instrument and the roles
+GONIO_OPTIONS = ("instrument", "omega", "dty")
 
 
 def _descriptions(func: Callable) -> dict:
@@ -208,7 +210,12 @@ def _load(path: str, chain: tuple, acc: dict) -> None:
 
 
 def _absolute(tables: dict, folder: str) -> None:
-    """Make the paths a file names absolute, from its folder: ``[phases]`` and every ``spatial`` table's ``file``."""
+    """Make the paths a file names absolute, from its folder.
+
+    They are ``[phases]``, every ``spatial`` table's ``file``, and ``gonio.instrument`` unless it names a built-in
+    instrument (:data:`anri.geom.instrument.INSTRUMENTS`).
+    """
+    from anri.geom.instrument import INSTRUMENTS
 
     def fix(p: object) -> object:
         return p if not isinstance(p, str) or os.path.isabs(p) else os.path.normpath(os.path.join(folder, p))
@@ -217,6 +224,9 @@ def _absolute(tables: dict, folder: str) -> None:
     if isinstance(phases, dict):
         for k, v in phases.items():
             phases[k] = fix(v)
+    gonio = tables.get("gonio")
+    if isinstance(gonio, dict) and gonio.get("instrument") not in (None, *INSTRUMENTS):
+        gonio["instrument"] = fix(gonio["instrument"])
 
     def walk(t: dict) -> None:
         for k, v in t.items():
@@ -327,18 +337,22 @@ def detector(tables: dict, name: str | None = None) -> tuple[str, dict]:
 
 
 def stage_table(tables: dict, stage: str, func: Callable) -> dict:
-    """Return a stage's table of a parameter file (:func:`read`), with the shared tables it takes.
+    """Return a stage's table of a parameter file (:func:`read`), with the shared values it takes.
 
-    Each shared table (:data:`SHARED`) is the option of its name of every stage that takes one.
+    Each shared table (:data:`SHARED`) is the option of its name of every stage that takes one, and so is each key of
+    ``[gonio]`` in :data:`GONIO_OPTIONS` (the instrument and the stages playing the roles).
     """
     table = dict(tables.get(stage) or {})
     takes = options(func)
-    for name in SHARED:
-        if name in tables and name in takes:
+    shared = {name: (tables[name], f"the table [{name}]") for name in SHARED if name in tables}
+    gonio = tables.get("gonio") or {}
+    shared.update({name: (gonio[name], f"gonio.{name}") for name in GONIO_OPTIONS if name in gonio})
+    for name, (value, where) in shared.items():
+        if name in takes:
             if name in table:
-                msg = f"{name} is given twice: as the table [{name}] and in [{stage}]"
+                msg = f"{name} is given twice: as {where} and in [{stage}]"
                 raise KeyError(msg)
-            table[name] = tables[name]
+            table[name] = value
     return table
 
 

@@ -159,7 +159,28 @@ the ``name`` its instrument file gives it (e.g. ``tilt_x``). Its coordinate is i
 
 A technique names the **roles** it needs: a scanning 3DXRD scan needs ``omega``, the rotation it turns, and ``dty``,
 the translation it steps between rows, below ``omega``; a box-beam scan needs ``omega`` only. A scan says which stage
-plays each role, as ImageD11's ``omegamotor`` and ``dtymotor`` do. y0, the dty at which the ``omega`` axis is in the
+plays each role, as ImageD11's ``omegamotor`` and ``dtymotor`` do. The parameter file says it, with the instrument, in ``[gonio]``:
+
+.. code-block:: toml
+
+    # nscope.toml: a station, written once
+    [gonio]
+    instrument = "NSCOPE"   # a built-in instrument, or the path of an instrument file
+    omega = "rot"           # the stage the scan turns
+    dty = "dty"             # the stage it steps across the beam
+
+The instrument file and ``[gonio]`` hold different things. The instrument file describes the machine: its stages,
+their axes and pivots, and its motors' units, for every experiment on it, with nothing fitted. ``[gonio]`` describes
+one scan on it: which instrument it is, which stage plays each role, and the offsets (``[gonio.offsets]``), which are
+calibrated and change from block to block.
+
+- ``instrument`` is a key of :data:`anri.geom.instrument.INSTRUMENTS` (``NSCOPE``, ``TDXRD``, ``ID03``), or else
+  the path of an instrument file, relative to the parameter file that names it.
+- ``instrument``, ``omega`` and ``dty`` are the options of those names of every stage that takes them
+  (:func:`anri.io.params.stage_table`): the command line wins over them, and giving one in ``[gonio]`` and in a
+  stage's table is refused. A stage refuses to run without them: they are never inferred.
+
+y0, the dty at which the ``omega`` axis is in the
 beam, is **minus** the offset of the ``dty`` stage: the stage's coordinate is :math:`\text{dty} - y_0`, so its offset
 is :math:`o = -y_0`, and y0 = 12.3 µm is written ``dty = { value = -12.3, unit = "um" }``. There is no separate y0 key:
 one way to give it. It changes whenever the beam or the rotation axis moves (a lens moved in and out, a stage moved),

@@ -75,6 +75,21 @@ class TestParams(unittest.TestCase):
         with self.assertRaises(KeyError):
             params.stage_table({"phases": {"A": "a"}, "x": {"phases": {"B": "b"}}}, "x", stage_x)
 
+    def test_gonio_options(self):
+        """[gonio]'s instrument and roles are the options of those names of every stage that takes them."""
+
+        def stage_g(source: str, *, instrument: str | None = None, omega: str | None = None, n: int = 1) -> str:
+            return source
+
+        tables = {"gonio": {"instrument": "NSCOPE", "omega": "rot", "dty": "dty", "offsets": {}}, "g": {"n": 2}}
+        self.assertEqual(params.stage_table(tables, "g", stage_g), {"n": 2, "instrument": "NSCOPE", "omega": "rot"})
+        self.assertEqual(params.stage_table(tables, "x", stage_x), {})
+        kwargs, sources = params.resolve(stage_g, {"omega": "diffrz"}, params.stage_table(tables, "g", stage_g),
+                                         skip=("source",))  # fmt: skip
+        self.assertEqual((kwargs["omega"], sources["omega"], sources["instrument"]), ("diffrz", "command line", "file"))
+        with self.assertRaises(KeyError):
+            params.stage_table({"gonio": {"omega": "rot"}, "g": {"omega": "rot"}}, "g", stage_g)
+
     def test_record(self):
         values = {"source": "f", "out": None, "n": 3, "step": None, "name": "c", "bins": [0.5, 0.25], "rings": 6,
                   "flag": True, "phases": None, "command": None, "origin": None, "log": print}  # fmt: skip
@@ -133,6 +148,16 @@ class TestLoad(unittest.TestCase):
             self.assertEqual(params.detector(tables), ("eiger", tables["detector"]["eiger"]))
             with self.assertRaises(KeyError):
                 params.detector(tables, "pilatus")
+
+    def test_instrument_path(self):
+        """gonio.instrument is a built-in instrument, or a path relative to the file that names it."""
+        with tempfile.TemporaryDirectory() as d:
+            _files(d, {"tiers/station.toml": '[gonio]\ninstrument = "mine.toml"\n',
+                       "tiers/nscope.toml": '[gonio]\ninstrument = "NSCOPE"\n',
+                       "a.toml": 'base = ["tiers/station.toml"]\n', "b.toml": 'base = ["tiers/nscope.toml"]\n'})  # fmt: skip
+            got = params.load(os.path.join(d, "a.toml"))["tables"]["gonio"]["instrument"]
+            self.assertEqual(got, os.path.join(d, "tiers", "mine.toml"))
+            self.assertEqual(params.load(os.path.join(d, "b.toml"))["tables"]["gonio"]["instrument"], "NSCOPE")
 
     def test_refusals(self):
         with tempfile.TemporaryDirectory() as d:

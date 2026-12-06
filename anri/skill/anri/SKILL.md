@@ -74,8 +74,10 @@ the geometry from its `pars.json` (`--parfile`). The goniometer is never read fr
 station measured the scan and give its instrument and the names of the stages the scan turns and moves across the
 beam, `--instrument NSCOPE --omega rot --dty dty` (TDXRD: `--omega diffrz --dty diffty`; ID03: `--omega omega
 --dty diffty`; or an instrument file). ImageD11's wedge and chi become that instrument's offsets, and every stage
-file records the instrument, so later stages and the calibration read it back. The phases are one table, name to CIF, that every stage of every
-command shares: `[phases]` in the parameter file (`Ni = "Ni.cif"`, a path relative to that file), or
+file records the instrument, so later stages and the calibration read it back. In a parameter file (`--params`) they are `[gonio]`'s
+`instrument` (a built-in name, or an instrument file's path relative to the parameter file), `omega` and `dty`, best
+written once in the station's base file. The phases are one table, name to CIF, that every stage of every command
+shares: `[phases]` in the parameter file (`Ni = "Ni.cif"`, a path relative to that file), or
 `--phases Ni=Ni.cif,TiN=TiN.cif`; the first is
 the main phase, and the one indexed unless `--phase` names another. Each CIF is the phase's only source of lattice,
 space group and structure: never override a lattice, write a new CIF (`anri.io.phases.write_cif`). Ask the human for

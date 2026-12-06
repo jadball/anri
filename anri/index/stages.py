@@ -118,7 +118,8 @@ def run_parameters(path: str) -> str:
     """Return the parameter file that makes a stage file and those before it again (``show --params``).
 
     One table per stage of the chain back to its (latest) histogram stage, each with every option it recorded,
-    defaults included (None as "none"), and the phases it read as the table ``[phases]``, for
+    defaults included (None as "none"), the phases it read as the table ``[phases]``, and its instrument and roles
+    as ``[gonio]`` (where the stages that recorded them agree), for
     ``python -m anri.index run --params``. For files that recorded where their
     options came from; older files give the options they recorded (None left out).
 
@@ -127,7 +128,7 @@ def run_parameters(path: str) -> str:
     path
         Any stage file of the indexer
     """
-    from anri.io.params import dumps
+    from anri.io.params import GONIO_OPTIONS, dumps
 
     files = chain(path)
     stages_of = [read_provenance(p)["stage"] for p in files]
@@ -141,6 +142,15 @@ def run_parameters(path: str) -> str:
         if files_of:  # the shared [phases] table, as read: absolute paths
             tables[prov["stage"]].pop("phases", None)
             tables = {"phases": files_of, **tables}
+    gonio = {}  # the instrument and roles, as [gonio], where every stage that recorded one agrees
+    for name in GONIO_OPTIONS:
+        values = {repr(t[name]) for t in tables.values() if t.get(name) is not None}
+        if len(values) == 1:
+            gonio[name] = next(t.pop(name) for t in tables.values() if t.get(name) is not None)
+            for t in tables.values():
+                t.pop(name, None)
+    if gonio:
+        tables = {"gonio": gonio, **tables}
     head = f"# Parameters that made {os.path.abspath(path)}, for python -m anri.index run --params\n"
     return head + dumps(tables)
 
