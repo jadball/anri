@@ -236,7 +236,7 @@ def stage_prepare(
     out
         Output file
     instrument
-        The station's instrument: a key of ``anri.geom.instrument.INSTRUMENTS`` (e.g. NSCOPE) or the path of an
+        The station's instrument: a key of ``anri.geom.instrument.INSTRUMENTS`` (e.g. ESRF_ID11_NSCOPE) or the path of an
         instrument file. Required, never inferred: the parameters' wedge and chi become its stages' offsets
         (:func:`anri.io.imaged11.gonio_from_pars`)
     omega, dty

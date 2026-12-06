@@ -14,7 +14,7 @@ import anri.simulate as sim
 from anri.simulate import diagnostics as dg
 from tests.gonio import ROLES
 
-CLI_ROLES = ("--instrument", "NSCOPE", "--omega", "rot", "--dty", "dty")
+CLI_ROLES = ("--instrument", "ESRF_ID11_NSCOPE", "--omega", "rot", "--dty", "dty")
 
 FE_CIF = os.path.join(os.path.dirname(__file__), "..", "..", "data", "cif", "Fe.cif")
 

@@ -1,6 +1,6 @@
 """Instruments: a goniometer stack with its motors, read from a TOML file (:ref:`theory_frames`, :eq:`frm-gonio`).
 
-An instrument file (e.g. ``anri/geom/instruments/id11_tdxrd.toml``) has the keys ``name`` and ``description`` (free
+An instrument file (e.g. ``anri/geom/instruments/esrf_id11_tdxrd.toml``) has the keys ``name`` and ``description`` (free
 text) and ``[[stage]]``, once per stage from the floor up, with ``kind`` (``"rotation"`` or ``"translation"``), ``axis`` (a unit
 vector; a left-handed motor has a negated axis) and either ``motor`` (its name in the data files) or, for a stage
 without one, ``name`` (e.g. ``"tilt_x"``: a stage without a motor reads zero, a tilt fixed by calibration such as
@@ -33,7 +33,7 @@ else:  # Python 3.9, 3.10: the tomli package, which tomllib came from
     import tomli as tomllib
 
 _DIR = os.path.join(os.path.dirname(__file__), "instruments")
-INSTRUMENTS = {"NSCOPE": "id11_nscope.toml", "TDXRD": "id11_tdxrd.toml", "ID03": "id03.toml"}
+INSTRUMENTS = {"ESRF_ID11_NSCOPE": "esrf_id11_nscope.toml", "ESRF_ID11_TDXRD": "esrf_id11_tdxrd.toml", "ESRF_ID03": "esrf_id03.toml"}
 
 # A unit's size in anri's internal units: degrees for angles, micrometres for lengths
 _ANGLE = {"deg": 1.0, "degree": 1.0, "degrees": 1.0, "rad": float(np.degrees(1.0)), "mrad": float(np.degrees(1e-3))}
@@ -56,7 +56,7 @@ def load(name: str) -> dict:
     Parameters
     ----------
     name
-        A key of ``INSTRUMENTS`` (``"NSCOPE"``, ``"TDXRD"``, ``"ID03"``) or the path of an instrument file
+        A key of ``INSTRUMENTS`` (``"ESRF_ID11_NSCOPE"``, ``"ESRF_ID11_TDXRD"``, ``"ESRF_ID03"``) or the path of an instrument file
 
     Returns
     -------

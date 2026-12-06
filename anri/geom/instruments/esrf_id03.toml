@@ -17,7 +17,7 @@
 # -1.617 deg (an Al1050 sample, scans 1.1 and 2.1), the poses turn about a fixed point (z 38.95 mm: it is set per
 # experiment) to 0.007 um rms with shexarx acting first, then shexary, and to 0.3 um with the opposite order.
 
-name = "ID03"
+name = "ESRF ID03"
 description = "ESRF ID03. mu and omega from DCT's esrf_id03 definition, difftz and diffty below mu, and the hexapod by its real axes."
 
 [[stage]]

@@ -1,4 +1,4 @@
-# An anri instrument (anri.geom.instrument): the goniometer stack of ESRF ID11's 3DXRD station.
+# An anri instrument (anri.geom.instrument): the goniometer stack of ESRF ID11's nanoscope station.
 #
 # Stages from the floor up, one [[stage]] each, with its motor's name in the data files, or a name of its own for a
 # stage without a motor (which reads zero: a tilt fixed by calibration). Parameter files give offsets by these names.
@@ -8,23 +8,17 @@
 #
 # Which stages a scan moves (the roles omega and dty) is the scan's to say, not the instrument's.
 
-name = "ID11 TDXRD"
-description = "ESRF ID11, 3DXRD station. All motors right-handed; the pivots of samry and samrx are nominal."
+name = "ESRF ID11 NSCOPE"
+description = "ESRF ID11, nanoscope station. The rotation axis's tilts have no motor."
 
 [[stage]]
-motor = "difftz"
-kind = "translation"
-axis = [0, 0, 1]
-unit = "mm"
-
-[[stage]]
-motor = "diffty"
+motor = "dty"
 kind = "translation"
 axis = [0, 1, 0]
-unit = "mm"
+unit = "um"
 
-[[stage]]
-motor = "diffry"
+[[stage]]  # the rotation axis's tilt about y, fitted
+name = "tilt_y"
 kind = "rotation"
 axis = [0, 1, 0]
 
@@ -34,34 +28,45 @@ kind = "rotation"
 axis = [1, 0, 0]
 
 [[stage]]
-motor = "diffrz"
+motor = "rot"
 kind = "rotation"
 axis = [0, 0, 1]
 
 [[stage]]
-motor = "samry"
-kind = "rotation"
-axis = [0, 1, 0]
-
-[[stage]]
-motor = "samrx"
-kind = "rotation"
+motor = "px"
+kind = "translation"
 axis = [1, 0, 0]
+unit = "um"
+optional = true
 
 [[stage]]
-motor = "samtx"
+motor = "py"
+kind = "translation"
+axis = [0, 1, 0]
+unit = "um"
+optional = true
+
+[[stage]]
+motor = "pz"
+kind = "translation"
+axis = [0, 0, 1]
+unit = "um"
+optional = true
+
+[[stage]]
+motor = "ntx"
 kind = "translation"
 axis = [1, 0, 0]
 unit = "mm"
 
 [[stage]]
-motor = "samty"
+motor = "nty"
 kind = "translation"
 axis = [0, 1, 0]
 unit = "mm"
 
 [[stage]]
-motor = "samtz"
+motor = "ntz"
 kind = "translation"
 axis = [0, 0, 1]
 unit = "mm"

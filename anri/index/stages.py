@@ -511,7 +511,7 @@ def stage_histogram(
     parfile
         pars.json, for the geometry (default: the DataSet's, else pars/pars.json beside PROCESSED_DATA)
     instrument
-        The station's instrument: a key of ``anri.geom.instrument.INSTRUMENTS`` (e.g. NSCOPE) or the path of an
+        The station's instrument: a key of ``anri.geom.instrument.INSTRUMENTS`` (e.g. ESRF_ID11_NSCOPE) or the path of an
         instrument file. Required: never read from the files; ImageD11's wedge and chi become its stages' offsets
     omega, dty
         The names of its stages the scan turns and moves across the beam (stepped between rows, or moved slowly

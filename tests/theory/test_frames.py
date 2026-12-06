@@ -420,7 +420,7 @@ def _instrument_motion(inst: dict, coords: list) -> tuple:
 
 
 # the stages an S3DXRD scan turns and steps on each instrument (the roles omega and dty)
-SCANS = {"NSCOPE": ("rot", "dty"), "TDXRD": ("diffrz", "diffty"), "ID03": ("omega", "diffty")}
+SCANS = {"ESRF_ID11_NSCOPE": ("rot", "dty"), "ESRF_ID11_TDXRD": ("diffrz", "diffty"), "ESRF_ID03": ("omega", "diffty")}
 
 
 def _stack_coords(inst: dict, scan: tuple, om, w, ch, y) -> list:
@@ -517,7 +517,7 @@ def test_axis_tilt_code():
     against the angle atan2(n_x, n_z) about +y signed by the stage's axis (exact for a_t = +-y, a_o = z), and dty's
     offset against delta a_d . (z x x) = delta a_d . y."""
     r = rng(13)
-    tilts = {"NSCOPE": "tilt_y", "TDXRD": "diffry", "ID03": "mu"}
+    tilts = {"ESRF_ID11_NSCOPE": "tilt_y", "ESRF_ID11_TDXRD": "diffry", "ESRF_ID03": "mu"}
     for name in instrument.INSTRUMENTS:
         inst = instrument.load(name)
         om, dty = SCANS[name]

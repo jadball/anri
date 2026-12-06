@@ -79,7 +79,7 @@ class TestInstrument(unittest.TestCase):
                 instrument.check({**base, "stages": stages})
 
     def test_readings(self):
-        inst = instrument.load("NSCOPE")
+        inst = instrument.load("ESRF_ID11_NSCOPE")
         pos = {"dty": 5.0, "rot": 30.0, "ntx": 1.5, "nty": -0.25, "ntz": 2.0}
         q = instrument.readings(inst, pos)
         self.assertEqual(q["ntx"], 1500.0)  # mm to um, exactly
@@ -96,7 +96,7 @@ class TestInstrument(unittest.TestCase):
 
     def test_stack_motion(self):
         """Readings below the scanned stage enter L, those above it A (gonio.scan_frame); a motor's unit converts."""
-        inst = instrument.load("TDXRD")
+        inst = instrument.load("ESRF_ID11_TDXRD")
         pos = {s["motor"]: 0.0 for s in inst["stages"] if s["motor"]}
         q = instrument.readings(inst, {**pos, "samtz": 0.002, "difftz": -0.001}, skip=("diffrz", "diffty"))  # mm
         f = instrument.frame(inst, q, "diffrz", "diffty")
@@ -111,7 +111,7 @@ class TestInstrument(unittest.TestCase):
 
     def test_coords(self):
         """Coordinates by stage name; an unknown name is refused; a traced one goes through frame (a fit varies it)."""
-        inst = instrument.load("NSCOPE")
+        inst = instrument.load("ESRF_ID11_NSCOPE")
         with self.assertRaises(KeyError):
             instrument.frame(inst, {"wedge": 1.0}, "rot", "dty")
         with self.assertRaises(KeyError):
@@ -124,7 +124,7 @@ class TestInstrument(unittest.TestCase):
 
     def test_gonio_frame(self):
         """gonio_frame: the offsets, and the dty offset -y0 (y0 given, or the offsets' own)."""
-        inst = instrument.load("NSCOPE")
+        inst = instrument.load("ESRF_ID11_NSCOPE")
         desc = {"instrument": inst, "omega": "rot", "dty": "dty", "offsets": {"tilt_y": 0.5, "dty": 2.0}}
         f = instrument.gonio_frame(desc, 3.0)
         g = instrument.frame(inst, {"tilt_y": 0.5, "dty": -3.0}, "rot", "dty")
@@ -137,7 +137,7 @@ class TestInstrument(unittest.TestCase):
 
     def test_omega_offset(self):
         """The scanned stage's offset is in A: the frame takes its reading (frm-reduce)."""
-        inst = instrument.load("NSCOPE")
+        inst = instrument.load("ESRF_ID11_NSCOPE")
         v = jnp.array([1.0, 2.0, 3.0])
         a = gonio.scan_to_lab(v, instrument.frame(inst, {"rot": 30.0}, "rot", "dty"), 10.0, 0.0)
         b = gonio.scan_to_lab(v, instrument.frame(inst, {}, "rot", "dty"), 40.0, 0.0)
@@ -145,14 +145,14 @@ class TestInstrument(unittest.TestCase):
 
     def test_axis_offsets(self):
         """axis_offsets refuses an axis the tilt cannot reach, a tilt above omega and a dty above a rotation."""
-        inst = instrument.load("NSCOPE")
+        inst = instrument.load("ESRF_ID11_NSCOPE")
         got = instrument.axis_offsets(inst, [0.0, 0.0, 1.0], "rot", "tilt_y", "dty", 5.0)
         self.assertEqual(got, {"tilt_y": 0.0, "dty": 5.0})
         with self.assertRaises(ValueError):
             instrument.axis_offsets(inst, [0.0, 0.1, 1.0], "rot", "tilt_y")  # out of the plane of x and z
         with self.assertRaises(ValueError):
             instrument.axis_offsets(inst, [0.0, 0.0, 1.0], "tilt_y", "rot")  # rot is above tilt_y
-        tdxrd = instrument.load("TDXRD")
+        tdxrd = instrument.load("ESRF_ID11_TDXRD")
         with self.assertRaises(ValueError):
             instrument.axis_offsets(tdxrd, [0.0, 0.0, 1.0], "diffrz", "diffry", "samtx")  # above the rotations
 

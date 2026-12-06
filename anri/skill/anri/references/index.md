@@ -147,7 +147,7 @@ more than their width. Before indexing, fit every phase's lattice to the powder 
 writes:
 
 ```
-python -m anri.index powder <analysisroot> <sample> <dataset> --instrument NSCOPE --omega rot --dty dty
+python -m anri.index powder <analysisroot> <sample> <dataset> --instrument ESRF_ID11_NSCOPE --omega rot --dty dty
                                                                   # -> <sample>_<dataset>_powder.h5
 python -m anri.index lattice <sample>_<dataset>_powder.h5         # -> ..._powder_lattice.h5, ..._powder_lattice_<phase>.cif
 ```
@@ -171,7 +171,7 @@ calibration's wavelength and distance: ratios (c/a, one phase to another) are be
 
 ## phases: a map of each phase without orientations (a check, not a stage of the indexer)
 
-`python -m anri.index phases <analysisroot> <sample> <dataset> --instrument NSCOPE --omega rot --dty dty --phases
+`python -m anri.index phases <analysisroot> <sample> <dataset> --instrument ESRF_ID11_NSCOPE --omega rot --dty dty --phases
 Ni=Ni.cif,Ni3Nb=Ni3Nb.cif`
 maps each phase's volume per voxel from its rings summed over eta and the turn, with no orientation (theory page:
 phases). Use it when the fit leaves light unexplained, to tell grains the indexer missed from another phase.

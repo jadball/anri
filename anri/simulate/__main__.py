@@ -76,7 +76,7 @@ def _prepare_options(p: argparse.ArgumentParser) -> None:
                    "absorption length and thickness (um): spots smeared outward by where photons stop (e.g. 111 750: "
                    "CdTe at 43.6 keV)")  # fmt: skip
     p.add_argument("--pol-factor", type=float, default=1.0, help="degree of horizontal polarisation (default 1)")
-    p.add_argument("--instrument", required=True, help="the station's instrument: NSCOPE, TDXRD, ID03, or the path "
+    p.add_argument("--instrument", required=True, help="the station's instrument: ESRF_ID11_NSCOPE, ESRF_ID11_TDXRD, ESRF_ID03, or the path "
                    "of an instrument file (never inferred)")  # fmt: skip
     p.add_argument("--omega", required=True, help="the name of its stage the scan turns (e.g. rot, diffrz)")
     p.add_argument("--dty", required=True, help="the name of its stage that moves the sample across the beam (e.g. dty, "

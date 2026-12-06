@@ -9,7 +9,7 @@ guide "How to calibrate the geometry" runs the whole chain with a plot for each 
 python -m anri.calib rings <..._dataset.h5 | image> [--parfile pars.json]   # -> <sample>_<dataset>_rings.h5
 python -m anri.calib pars <..._rings.h5> <folder>                          # -> <folder>/pars.json, to index with
 python -m anri.index histogram <analysisroot> <sample> <dataset> --parfile <folder>/pars.json \
-    --instrument NSCOPE --omega rot --dty dty
+    --instrument ESRF_ID11_NSCOPE --omega rot --dty dty
 python -m anri.index search <..._histogram.h5>
 python -m anri.index filter <..._search.h5>
 python -m anri.index fit <..._filter.h5> --refine-to 0 --levels 0          # the grid's orientations

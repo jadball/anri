@@ -182,7 +182,7 @@ def test_gonio_offsets(tmp_path):
     same at every omega); DCT's axis offset goes on dty."""
     from anri.geom import instrument
 
-    inst = instrument.load("NSCOPE")
+    inst = instrument.load("ESRF_ID11_NSCOPE")
     pars = {"distance": 150.0, "y_size": 0.075, "z_size": 0.075, "y_center": 1.0, "z_center": 1.0, "tilt_x": 0.0,
             "tilt_y": 0.0, "tilt_z": 0.0, "o11": 1, "o12": 0, "o21": 0, "o22": -1, "wavelength": 0.2,
             "wedge": 3.0, "chi": 2.0}  # fmt: skip

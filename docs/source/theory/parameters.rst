@@ -165,7 +165,7 @@ plays each role, as ImageD11's ``omegamotor`` and ``dtymotor`` do. The parameter
 
     # nscope.toml: a station, written once
     [gonio]
-    instrument = "NSCOPE"   # a built-in instrument, or the path of an instrument file
+    instrument = "ESRF_ID11_NSCOPE"   # a built-in instrument, or the path of an instrument file
     omega = "rot"           # the stage the scan turns
     dty = "dty"             # the stage it steps across the beam
 
@@ -174,7 +174,7 @@ their axes and pivots, and its motors' units, for every experiment on it, with n
 one scan on it: which instrument it is, which stage plays each role, and the offsets (``[gonio.offsets]``), which are
 calibrated and change from block to block.
 
-- ``instrument`` is a key of :data:`anri.geom.instrument.INSTRUMENTS` (``NSCOPE``, ``TDXRD``, ``ID03``), or else
+- ``instrument`` is a key of :data:`anri.geom.instrument.INSTRUMENTS` (``ESRF_ID11_NSCOPE``, ``ESRF_ID11_TDXRD``, ``ESRF_ID03``), or else
   the path of an instrument file, relative to the parameter file that names it.
 - ``instrument``, ``omega`` and ``dty`` are the options of those names of every stage that takes them
   (:func:`anri.io.params.stage_table`): the command line wins over them, and giving one in ``[gonio]`` and in a

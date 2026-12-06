@@ -18,7 +18,7 @@ from anri.geom import instrument
 @cache
 def nscope() -> dict:
     """Return the NSCOPE instrument (loaded once: do not change it)."""
-    return instrument.load("NSCOPE")
+    return instrument.load("ESRF_ID11_NSCOPE")
 
 
 def nscope_gonio(wedge: float = 0.0, chi: float = 0.0) -> dict:
@@ -40,4 +40,4 @@ def nscope_pars(pars: dict) -> tuple[dict, dict]:
     return out, gonio
 
 
-ROLES = {"instrument": "NSCOPE", "omega": "rot", "dty": "dty"}  # a stage's options for a scan on NSCOPE
+ROLES = {"instrument": "ESRF_ID11_NSCOPE", "omega": "rot", "dty": "dty"}  # a stage's options for a scan on NSCOPE
