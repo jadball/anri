@@ -288,8 +288,11 @@ stage's defaults:
     [detector.eiger]
     shape = [2162, 2068]
     sensor = { value = [111.0, 750.0], unit = "um", source = "nominal" }         # absorption length, thickness
-    psf = { core = { value = 0.29, unit = "px" }, wing = { value = 1.28, unit = "px" },
-            fraction = { value = 0.32, unit = "1" } }
+
+    [detector.eiger.psf]                                                        # the point spread
+    core = { value = 0.29, unit = "px" }
+    wing = { value = 1.28, unit = "px" }
+    fraction = { value = 0.32, unit = "1" }
 
 **Definition:** the beam's spreads and the detector's response.
 
