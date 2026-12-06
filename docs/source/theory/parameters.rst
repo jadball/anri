@@ -762,5 +762,5 @@ What is left out
   :math:`\hat{z}_l` (above).
 - **A lens's convergence** is written as a value in ``[beam]``; ``[optics.<name>]`` tables that work it out from a
   lens's description are left for later.
-- **A box beam's size and edges** (DCT) are options of the simulator, not parameters yet.
+- **The polarisation** is not in ``[beam]`` yet: the simulator's ``pol_factor`` is an option (default 1.0).
 
