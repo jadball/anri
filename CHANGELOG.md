@@ -50,6 +50,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The beam's polarisation is needed only where it is used: the indexer's histogram stage with `--intensity none` and the powder stage (which corrects for none) run without `[beam] polarisation`; the other intensity models still refuse to run without it.
+- `anri.calib.stages.commands` remakes an anri parameter file (`.toml`) with `python -m anri.calib params <calib> <file>`, not `pars` (ImageD11's files, still written for those).
+- `python -m anri.simulate prepare` called from Python with no `phases` takes the parameter file's `[phases]`, as the command line does; the options record only the phases given.
+- The type checker's findings on `main`: a calibration with no tolerance is refused, the simulator's detector shape and box beam narrowed, pyFAI imported by name (optional, not a dependency).
+- The theory checks of the detector's point spread and the indexer's system, forward and backward maps and predictions take the goniometer's `frame` (they still gave `wedge` and `chi`).
 - `anri.io.imaged11.entries_from_tensormap` writes a TensorMap's grain labels as `grain_labels`, not `labels`, which the renderer reads as a grain map's label volume: rendering a phantom's entries directly failed (`KeyError: 'grain_ubi'`; the calibration, indexing and renderer notebooks).
 
 - The filter stage with its default `min_comp` (chance completeness) kept no orientation when none scored above chance, which happens where light falls nearly everywhere (many small, untextured grains; raw frames of z45 gave completeness 1.00 for every orientation of the grid). It now fits every orientation and lets the likelihood ratio choose, and logs why and how many. Theory page: search, from completeness to the fit.

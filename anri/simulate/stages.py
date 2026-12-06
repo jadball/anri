@@ -249,7 +249,8 @@ def stage_prepare(
         ``[phases]``), one for each of the map's phases, by the map's names: each phase's lattice (the reference the
         written parameters record), space group, ``|F|^2`` and attenuation come from its CIF, and the map's own
         lattice is only logged beside it (its UBIs, the sample, are unchanged). A ``.par`` may stand in for a
-        missing CIF. Default: the map's own lattices and space groups, ``|F|^2 = 1`` and no attenuation (warned)
+        missing CIF. Default: ``pars_file``'s ``[phases]``, else the map's own lattices and space groups, ``|F|^2 = 1``
+        and no attenuation (warned)
     convergence
         (horizontal, vertical) standard deviation of the beam's direction, rad, set by the focusing optics
         (default: the parameter file's ``[beam] convergence``; one of the two is needed)
@@ -389,6 +390,7 @@ def stage_prepare(
     table = io_phases.parse(phases)
     if table is not None:
         options["phases"] = {k: os.path.abspath(v) for k, v in table.items()}
+    table = table if table is not None else io_phases.parse(geometry["phases"])  # as given, else the file's
     if beam_z is not None and (beam != "box" or layer is not None):
         msg = "beam_z is for a box beam lower than the map, and no layer"
         raise ValueError(msg)

@@ -276,6 +276,17 @@ class TestGrainMap(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "no entry"):  # every phase of the map needs one
                 sim.stages.stage_prepare(map_file, parfile, os.path.join(tmp, "n_prepare.h5"), **ROLES, phases={"Ni": FE_CIF},
                                          **kw)  # fmt: skip
+            # none given: the parameter file's [phases]; the options record only what was given
+            with open(parfile, encoding="utf-8") as f:
+                text = f.read()
+            self.assertNotIn("[phases]", text)
+            with_phases = os.path.join(tmp, "with_phases.toml")
+            with open(with_phases, "w", encoding="utf-8") as f:
+                f.write(f"{text}\n[phases]\nFe = {os.path.abspath(FE_CIF)!r}\n")
+            prep = sim.stages.stage_prepare(map_file, with_phases, os.path.join(tmp, "f_prepare.h5"), **ROLES, **kw)
+            with h5py.File(prep, "r") as h:
+                np.testing.assert_array_equal(h["phases/Fe/F2"][()], F2)
+            self.assertNotIn("phases", anri.io.provenance.read_provenance(prep)["options"])
 
 
 class TestFramesPerCall(unittest.TestCase):
