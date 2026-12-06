@@ -767,10 +767,20 @@ pixel is masked, as ImageD11's segmenter reads it:
 .. code-block:: toml
 
     [detector.eiger]
-    mask = "mask.edf"
+    mask = { file = "mask.edf", sha256 = "9c1e..." }     # or mask = "mask.edf"
 
 The path is relative to the TOML file that names it, and the file is never copied into the TOML. A stage's own
 ``detector_mask`` option wins over it.
+
+**Files by content.** A distortion file or a mask is recorded by its content as well as its path: its SHA-256
+(``sha256``, a list for ``edf``'s two files, in the order of ``file``). A file that gives one is checked when it is
+read, and a different file at that path is refused; one that gives none has it computed then. A stage needs every
+file its geometry names; a parameter file read away from its data (to look at it) keeps the hashes it gives. Either
+way the merged
+parameter file that every stage stores (``geometry_file`` in its ``provenance``) holds the hash of each file it used,
+as phases' and instruments' files are recorded. ``python -m anri.io import`` writes them.
+
+**Code:** :func:`anri.io.params.check_files`.
 
 What is left out
 ----------------

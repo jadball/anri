@@ -140,7 +140,8 @@ class TestLoad(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             _files(d, {"tiers/eiger.toml": '[detector.eiger.spatial]\nkind = "nexus"\nfile = "newSpatial.h5"\n'
                                            'centre_offset = 0.0\n[phases]\nSi = "Si.cif"\n',
-                       "exp/block.toml": 'base = ["../tiers/eiger.toml"]\n[fit]\nn = 4\n'})  # fmt: skip
+                       "exp/block.toml": 'base = ["../tiers/eiger.toml"]\n[fit]\nn = 4\n',
+                       "tiers/newSpatial.h5": "corners"})  # fmt: skip  (read for its hash only, here)
             got = params.load(os.path.join(d, "exp", "block.toml"))
             self.assertEqual(got["tables"]["detector"]["eiger"]["spatial"]["file"], os.path.join(d, "tiers", "newSpatial.h5"))
             self.assertEqual(got["tables"]["phases"]["Si"], os.path.join(d, "tiers", "Si.cif"))
@@ -204,12 +205,63 @@ GEOMETRY = ('[gonio]\ninstrument = "ESRF_ID11_TDXRD"\nomega = "diffrz"\ndty = "d
             '[phases]\nFe = "Fe.cif"\n')  # fmt: skip
 
 
+class TestFileHashes(unittest.TestCase):
+    """Distortion files and masks by content (parameters page, "Files by content")."""
+
+    def _files(self, d):
+        for name, data in (("dx.edf", b"dx"), ("dy.edf", b"dy"), ("mask.edf", b"mask")):
+            with open(os.path.join(d, name), "wb") as f:
+                f.write(data)
+        return params._sha256(os.path.join(d, "dx.edf")), params._sha256(os.path.join(d, "mask.edf"))
+
+    def test_filled_checked_refused(self):
+        with tempfile.TemporaryDirectory() as d:
+            hx, hm = self._files(d)
+            p = os.path.join(d, "det.toml")
+            with open(p, "w") as f:
+                f.write('[detector.eiger]\nmask = "mask.edf"\n'
+                        '[detector.eiger.spatial]\nkind = "edf"\nfile = ["dx.edf", "dy.edf"]\n')  # fmt: skip
+            det = params.load(p)["tables"]["detector"]["eiger"]
+            self.assertEqual(det["mask"], {"file": os.path.join(d, "mask.edf"), "sha256": hm})  # a path becomes a table
+            self.assertEqual(det["spatial"]["sha256"][0], hx)
+            self.assertEqual(params.mask_path(det), os.path.join(d, "mask.edf"))
+            text = params.read(p)[1]
+            self.assertIn(hm, text)  # the merged file a stage stores holds the hashes
+            with open(p, "w") as f:  # a right hash passes, a wrong one is refused
+                f.write(f'[detector.eiger]\nmask = {{ file = "mask.edf", sha256 = "{hm}" }}\n')
+            params.load(p)
+            with open(p, "w") as f:
+                f.write('[detector.eiger]\nmask = { file = "mask.edf", sha256 = "0000" }\n')
+            with self.assertRaises(ValueError):
+                params.load(p)
+            with open(p, "w") as f:  # one hash for two files
+                f.write(f'[detector.eiger.spatial]\nkind = "edf"\nfile = ["dx.edf", "dy.edf"]\nsha256 = "{hx}"\n')
+            with self.assertRaises(ValueError):
+                params.load(p)
+
+    def test_mask_goes_whole(self):
+        """A later file's mask replaces the earlier one whole: its hash is not kept for another file."""
+        with tempfile.TemporaryDirectory() as d:
+            _, hm = self._files(d)
+            with open(os.path.join(d, "other.edf"), "wb") as f:
+                f.write(b"other")
+            with open(os.path.join(d, "base.toml"), "w") as f:
+                f.write(f'[detector.eiger]\nmask = {{ file = "mask.edf", sha256 = "{hm}" }}\n')
+            p = os.path.join(d, "top.toml")
+            with open(p, "w") as f:
+                f.write('base = ["base.toml"]\n[detector.eiger]\nmask = "other.edf"\n')
+            det = params.load(p)["tables"]["detector"]["eiger"]
+            self.assertEqual(det["mask"]["file"], os.path.join(d, "other.edf"))
+            self.assertEqual(det["mask"]["sha256"], params._sha256(os.path.join(d, "other.edf")))
+
+
 class TestGeometry(unittest.TestCase):
     def test_load_geometry(self):
         """A parameter file's geometry: ImageD11's keys in its units, the offsets by stage kind, y0 = -dty's offset."""
         with tempfile.TemporaryDirectory() as d:
             _files(d, {"g/block.toml": GEOMETRY, "g/nogonio.toml": GEOMETRY.split("[beam]")[0].replace(
-                "instrument", "# instrument") + "[beam]" + GEOMETRY.split("[beam]")[1]})  # fmt: skip
+                "instrument", "# instrument") + "[beam]" + GEOMETRY.split("[beam]")[1],
+                       "g/mask.edf": "a mask"})  # fmt: skip  (a stage's geometry needs its files)
             g = params.load_geometry(os.path.join(d, "g", "block.toml"), "ESRF_ID11_TDXRD", "diffrz", "diffty")
             p = g["pars"]
             self.assertEqual((p["distance"], p["y_center"], p["z_center"], p["o11"], p["wedge"], p["chi"]),

@@ -449,7 +449,7 @@ def import_files(parfile: str, length_unit: str, detector: str, instrument: str,
     tables["detector"][detector] = det
     if ds["y0"] is not None:  # in micrometres (read_dataset): the dty stage's offset is -y0
         offsets[dty] = params.quantity(-float(ds["y0"]), "um", "imported")
-    return tables
+    return params.check_files(tables)  # the distortion files and mask by content
 
 
 def export_file(path: str, folder: str, length_unit: str, detector: str | None = None,

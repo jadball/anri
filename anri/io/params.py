@@ -195,7 +195,85 @@ def load(path: str) -> dict:
     """
     acc: dict = {"tables": {}, "origins": {}, "overrides": [], "files": []}
     _load(os.path.abspath(path), (), acc)
+    check_files(acc["tables"])
     return acc
+
+
+def _sha256(path: str) -> str:
+    import hashlib
+
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+def check_files(tables: dict, missing: str = "keep") -> dict:
+    """Check, or fill in, the SHA-256 of each detector's distortion files and mask, in place.
+
+    (:ref:`theory_parameters`, "Files by content".) A mask given as a path becomes ``{"file": path, "sha256": ...}``. A hash the tables give is checked against the
+    file, a missing one computed. Paths must be absolute (as :func:`load` makes them) or relative to the working
+    directory.
+
+    Parameters
+    ----------
+    tables
+        A parameter file's tables
+    missing
+        For a file that does not exist: "keep" its given hash, if any (to read a parameter file away from its data),
+        or "error" (a stage about to read the file)
+
+    Returns
+    -------
+    dict
+        ``tables``
+
+    Raises
+    ------
+    ValueError
+        If a file's content differs from the hash given for it
+    """
+
+    def checked(path: str, given: object) -> object:
+        if not os.path.exists(path):
+            if missing == "error":
+                msg = f"{path}, named by the parameter file, does not exist"
+                raise FileNotFoundError(msg)
+            return given
+        got = _sha256(path)
+        if given is not None and given != got:
+            msg = f"{path} has sha256 {got}, not the {given} its parameter file gives: a different file"
+            raise ValueError(msg)
+        return got
+
+    for det in (tables.get("detector") or {}).values():
+        if not isinstance(det, dict):
+            continue
+        sp = det.get("spatial")
+        if isinstance(sp, dict) and "file" in sp:
+            files = sp["file"] if isinstance(sp["file"], list) else [sp["file"]]
+            given = sp.get("sha256")
+            given = [None] * len(files) if given is None else (given if isinstance(given, list) else [given])
+            if len(given) != len(files):
+                msg = f"spatial: {len(files)} files and {len(given)} sha256"
+                raise ValueError(msg)
+            got = [checked(f, g) for f, g in zip(files, given)]
+            if all(g is not None for g in got):
+                sp["sha256"] = got if isinstance(sp["file"], list) else got[0]
+        m = det.get("mask")
+        if m:
+            table = m if isinstance(m, dict) else {"file": m}
+            h = checked(table["file"], table.get("sha256"))
+            if h is not None:  # nothing to add (an absent file without a hash): left as written
+                det["mask"] = {**table, "sha256": h}
+    return tables
+
+
+def mask_path(det: dict) -> str | None:
+    """Return the path of a detector table's mask (a path, or ``{"file": ..., "sha256": ...}``), or None."""
+    m = det.get("mask")
+    return (m.get("file") if isinstance(m, dict) else m) or None
 
 
 def _load(path: str, chain: tuple, acc: dict) -> None:
@@ -237,7 +315,11 @@ def _paths(tables: dict, fix: Callable) -> None:
         gonio["instrument"] = one(gonio["instrument"])
     for det in (tables.get("detector") or {}).values():
         if isinstance(det, dict) and "mask" in det:
-            det["mask"] = one(det["mask"])
+            m = det["mask"]
+            if isinstance(m, dict) and "file" in m:
+                m["file"] = one(m["file"])
+            else:
+                det["mask"] = one(m)
 
     def walk(t: dict) -> None:
         for k, v in t.items():
@@ -320,7 +402,7 @@ def _check_quantity(name: str, q: dict, path: str) -> None:
 
 
 # tables that are one value: a group's record, and a distortion file's pointer (replaced whole, never merged)
-_ATOMIC = ("group", "spatial")
+_ATOMIC = ("group", "spatial", "mask")
 _GROUP_KEYS = ("group", "correlation")
 
 
@@ -800,6 +882,7 @@ def load_geometry(path: str, instrument: str | None = None, omega: str | None = 
         return {"pars": pars, "geo": geo, "gonio": gonio, "y0": None, "spatial": None, "mask": None, "shape": None,
                 "detector": None, "phases": None, "text": None, "response": {}}  # fmt: skip
     tables, text = read(path, log)
+    check_files(tables, missing="error")  # a stage reads them: they must exist, and be the files the hashes name
     name, pars = lab_pars(tables, detector_name)
     det = tables["detector"][name]
     gonio, y0 = None, None
@@ -811,7 +894,7 @@ def load_geometry(path: str, instrument: str | None = None, omega: str | None = 
         gonio = scan_gonio(tables, inst, str(omega), dty)
         if dty in gonio["offsets"]:
             y0 = -gonio["offsets"][dty]
-    return {"pars": pars, "geo": pars, "gonio": gonio, "y0": y0, "spatial": det.get("spatial"), "mask": det.get("mask"),
+    return {"pars": pars, "geo": pars, "gonio": gonio, "y0": y0, "spatial": det.get("spatial"), "mask": mask_path(det),
             "shape": det.get("shape"), "detector": name, "phases": tables.get("phases"), "text": text,
             "response": response(tables, name)}  # fmt: skip
 
