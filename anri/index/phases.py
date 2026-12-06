@@ -298,7 +298,7 @@ def fit(
     """
     S, M, scale = (jnp.asarray(a, jnp.float32) for a in (S, M, scale))
     pos, om, ddty = jnp.asarray(pos, jnp.float32), jnp.asarray(om, jnp.float32), jnp.asarray(ddty, jnp.float32)
-    geo = tuple(jnp.asarray(g, jnp.float32) for g in geo)
+    geo = jax.tree_util.tree_map(lambda g: jnp.asarray(g, jnp.float32), tuple(geo))
     n_k = S.shape[2]
     args = (M, scale, pos, om, ddty, geo, n_k)
     norm = jnp.maximum(adjoint(jnp.ones_like(S), *args), 1e-30)
@@ -331,7 +331,7 @@ def unexplained(S: ArrayLike, mu: ArrayLike, pos: ArrayLike, om: ArrayLike, ddty
     """
     S, mu = jnp.asarray(S, jnp.float32), jnp.asarray(mu, jnp.float32)
     pos, om, ddty = jnp.asarray(pos, jnp.float32), jnp.asarray(om, jnp.float32), jnp.asarray(ddty, jnp.float32)
-    geo = tuple(jnp.asarray(g, jnp.float32) for g in geo)
+    geo = jax.tree_util.tree_map(lambda g: jnp.asarray(g, jnp.float32), tuple(geo))
     n_k = S.shape[2]
     num = backproject(jnp.maximum(S - mu, 0.0), pos, om, ddty, geo, n_k)
     den = backproject(S, pos, om, ddty, geo, n_k)

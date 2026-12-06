@@ -10,7 +10,7 @@ import numpy as np
 
 import anri.index as ix
 import anri.io
-from tests.gonio import ROLES, nscope_pars
+from tests.gonio import ROLES, nscope_frame, nscope_pars
 
 A_FE = 2.8665
 PARS = {
@@ -118,7 +118,7 @@ class TestFitWithBackground(unittest.TestCase):
         pred = ix.search.predictions(rotations(16, 2), B, rings, geometry(), 0.2)
         rng = np.random.default_rng(5)
         pos = jnp.asarray(np.column_stack([rng.uniform(-4, 4, (32, 2)), np.zeros(32)]), jnp.float32)
-        scan = {"y0": 0.0, "dty0": -6.0, "ystep": 1.0, "n_rows": 13, "om0": 0.0}
+        scan = {"y0": 0.0, "dty0": -6.0, "frame": nscope_frame(), "ystep": 1.0, "n_rows": 13, "om0": 0.0}
         dims = (1.0, 1.0, 360, 180)
         n_cells = 2 * 360 * 180 * 13
         ring_j = jnp.asarray(rings["ring_j"])

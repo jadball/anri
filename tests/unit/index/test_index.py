@@ -4,6 +4,7 @@ import tempfile
 import unittest
 
 import h5py
+import jax
 import jax.numpy as jnp
 import numpy as np
 
@@ -13,7 +14,7 @@ import anri.index as ix
 import anri.io
 import anri.maths.rotation
 import anri.simulate
-from tests.gonio import ROLES, nscope_frame, nscope_pars
+from tests.gonio import ROLES, nscope_frame, nscope_gonio, nscope_pars
 
 PARS = {
     "y_center": 1049.9, "y_size": 75.0, "tilt_y": 0.0, "z_center": 1116.5, "z_size": 75.0, "tilt_z": 0.0,
@@ -114,7 +115,7 @@ class TestOccupancy(unittest.TestCase):
     def test_fewer_orientations_than_candidates(self):
         """Fewer orientations than the candidates asked for: as many candidates as orientations (issue #32)."""
         pred = (jnp.full((16, 1), 90.0), jnp.full((16, 1), 0.5), jnp.ones((16, 1), bool), jnp.ones((16, 1)))
-        scan = {"n_rows": 1, "y0": 0.0, "dty0": 0.0, "ystep": 1.0, "om0": 0.0}
+        scan = {"n_rows": 1, "y0": 0.0, "dty0": 0.0, "frame": nscope_frame(), "ystep": 1.0, "om0": 0.0}
         args = (np.ones(4, np.float32), pred, np.array([0]), np.zeros((1, 3), np.float32), scan, (90.0, 1.0, 4, 1))
         f, cand = ix.occupancy.fit_occupancy(*args, n_iter=0, block_bytes=4096, log=lambda _: None)
         self.assertEqual(f.shape, (1, 16))
@@ -133,7 +134,7 @@ class TestOccupancy(unittest.TestCase):
         om, use, w = np.zeros_like(eta), np.ones(eta.shape, bool), np.ones_like(eta)
         scan = {
             "y0": 0.0,
-            "dty0": -30.0,
+            "dty0": -30.0, "frame": nscope_frame(),
             "ystep": step,
             "n_rows": 31,
             "om0": -90.0,
@@ -153,7 +154,7 @@ class TestOccupancy(unittest.TestCase):
         """Padded voxels get no entries: a far-away one (1e6, 1e6) would cross the axis's ray at omega 135, 315."""
         pred = (jnp.array([[10.0, 10.0]]), jnp.array([[135.0, 315.0]]), jnp.ones((1, 2), bool), jnp.ones((1, 2)))
         ring_j = jnp.zeros(2, jnp.int32)
-        scan = {"y0": 0.0, "dty0": -3.0, "ystep": 1.0, "n_rows": 7, "om0": 0.0}
+        scan = {"y0": 0.0, "dty0": -3.0, "frame": nscope_frame(), "ystep": 1.0, "n_rows": 7, "om0": 0.0}
         dims, n_cells = (90.0, 1.0, 4, 360), 4 * 360 * 7
         pos = ix.occupancy.pad_voxels(jnp.zeros((1, 3)), 2)
         _, wt = ix.occupancy.system(*(p[None] for p in pred), ring_j, pos, scan, *dims)
@@ -196,7 +197,7 @@ class TestOccupancy(unittest.TestCase):
         for n_beam in (0, 7):  # the 2-row model and a beam profile
             # a beam wide enough that rows sample its profile evenly (a narrow one, sampled at whole rows, has its
             # centroid a little off its centre)
-            scan = {"y0": 0.0, "dty0": -10.0, "ystep": ystep, "n_rows": 21, "om0": -180.0, "sig_beam": 0.8,
+            scan = {"y0": 0.0, "dty0": -10.0, "frame": nscope_frame(), "ystep": ystep, "n_rows": 21, "om0": -180.0, "sig_beam": 0.8,
                     "width_beam": 0.0, "voxel": 1.0}  # fmt: skip
             one, pos = jnp.ones((1, 1, 1)), jnp.asarray([[0.0, 0.3, 0.0]], jnp.float32)
             rows = []
@@ -214,7 +215,7 @@ class TestOccupancy(unittest.TestCase):
         """system reads the beam's weights from beam_table's table within idx-chord-table's bound of the exact ones
         (plus float32 rounding of the exact form); the table is rebuilt for a coarse level and left out when too big.
         """
-        scan = {"y0": 0.0, "dty0": -10.0, "ystep": 1.0, "n_rows": 21, "om0": -180.0, "sig_beam": 0.45,
+        scan = {"y0": 0.0, "dty0": -10.0, "frame": nscope_frame(), "ystep": 1.0, "n_rows": 21, "om0": -180.0, "sig_beam": 0.45,
                 "width_beam": 0.0, "voxel": 1.0}  # fmt: skip
         n = ix.occupancy.beam_rows(scan)
         tab = ix.occupancy.beam_table(scan, n)
@@ -246,7 +247,7 @@ class TestOccupancy(unittest.TestCase):
         self.assertTrue(np.any(ex[1:-1] == 0) and np.any(ex[1:-1] == 2))  # gaps and overlaps between rows
         _, ex1 = ix.data.dty_offsets(dty, om, edges, 1, 0.0, 1.0, 360, 0.0, ystep, return_exposure=True)
         np.testing.assert_allclose(ex1, 1.0)  # binned by the row means: one rotation per row
-        scan = {"y0": 0.0, "dty0": -10.0, "ystep": ystep, "n_rows": 21, "om0": -180.0}
+        scan = {"y0": 0.0, "dty0": -10.0, "frame": nscope_frame(), "ystep": ystep, "n_rows": 21, "om0": -180.0}
         one, pos = jnp.ones((1, 1, 1)), jnp.asarray([[0.0, 0.3, 0.0]], jnp.float32)
         for ex2, total in ((np.ones((21, 360)), 1.0), (np.zeros((21, 360)), 0.0), (np.full((21, 360), 2.0), 2.0)):
             sc = {**scan, "exposure": jnp.asarray(ex2, jnp.float32)}
@@ -267,7 +268,7 @@ class TestOccupancy(unittest.TestCase):
         rng = np.random.default_rng(7)
         nv = 8
         pos = np.column_stack([rng.uniform(-2, 2, (nv, 2)), np.zeros(nv)]).astype(np.float32)
-        scan = {"y0": 0.0, "dty0": -3.0, "ystep": 1.0, "n_rows": 7, "om0": 0.0}
+        scan = {"y0": 0.0, "dty0": -3.0, "frame": nscope_frame(), "ystep": 1.0, "n_rows": 7, "om0": 0.0}
         dims = (4.0, 4.0, 90, 45)
         n_cells = 2 * 90 * 45 * 7
         ring_j = jnp.asarray(rings["ring_j"])
@@ -338,7 +339,7 @@ class TestOccupancy(unittest.TestCase):
         pred = ix.search.predictions(rotations(16, 2), B, rings, geometry(), 0.2)
         rng = np.random.default_rng(5)
         pos = jnp.asarray(np.column_stack([rng.uniform(-4, 4, (32, 2)), np.zeros(32)]), jnp.float32)
-        scan = {"y0": 0.0, "dty0": -6.0, "ystep": 1.0, "n_rows": 13, "om0": 0.0}
+        scan = {"y0": 0.0, "dty0": -6.0, "frame": nscope_frame(), "ystep": 1.0, "n_rows": 13, "om0": 0.0}
         dims = (1.0, 1.0, 360, 180)
         n_cells = 2 * 360 * 180 * 13
         ring_j = jnp.asarray(rings["ring_j"])
@@ -399,7 +400,7 @@ class TestOccupancy(unittest.TestCase):
         rng = np.random.default_rng(5)
         nv = 16
         pos = np.column_stack([rng.uniform(-3, 3, (nv, 2)), np.zeros(nv)]).astype(np.float32)
-        scan = {"y0": 0.0, "dty0": -4.0, "ystep": 1.0, "n_rows": 9, "om0": 0.0}
+        scan = {"y0": 0.0, "dty0": -4.0, "frame": nscope_frame(), "ystep": 1.0, "n_rows": 9, "om0": 0.0}
         cand = jnp.asarray(np.argsort(rng.uniform(size=(nv, 16)), 1)[:, :4], jnp.int32)
         f = jnp.asarray(rng.uniform(size=(nv, 4)), jnp.float32)
         mu = ix.occupancy.forward(f, cand, pred, jnp.asarray(rings["ring_j"]), pos, scan, (b_e, 4.0, n_e, n_o),
@@ -629,7 +630,7 @@ class TestEndToEnd(unittest.TestCase):
         _, pad = anri.geom.scan.sino_shift_and_pad(0.0, nk, float(ds["ybincens"][0]), 1.0)
         nr = nk + pad
         vox = np.asarray(anri.geom.scan.recon_positions(nr, 1.0), np.float32)
-        scan = {"y0": 0.0, "dty0": float(ds["ybincens"][0]), "ystep": 1.0, "n_rows": nk, "om0": om0}
+        scan = {"y0": 0.0, "dty0": float(ds["ybincens"][0]), "frame": nscope_frame(), "ystep": 1.0, "n_rows": nk, "om0": om0}
         f, cand = ix.occupancy.fit_occupancy(
             H, pred, rings["ring_j"], vox, scan, (1.0, 1.0, 360, 180), k=16, n_iter=2, log=lambda m: None
         )
@@ -964,7 +965,7 @@ class TestDrift(unittest.TestCase):
             "n_o": 4 * n_o,
             "n_rows": n_k,
             "om0": -180.0,
-            "dty0": dty[0],
+            "dty0": dty[0], "frame": nscope_frame(),
             "ystep": dty[1] - dty[0],
             "b_e": 0.5,
             "b_o": 0.25,
@@ -1025,10 +1026,10 @@ class TestDatasetGroups(unittest.TestCase):
 class TestDiscMask(unittest.TestCase):
     def test_back_projection_grid(self):
         """The back-projection is on the histogram's grid (with --grid-pad), as the disc and the fit, or the one given."""
-        scan = {"dty0": -5.0, "ystep": 1.0, "n_rows": 11, "om0": -90.0, "b_e": 0.5, "b_o": 0.25, "r_e": 2, "r_o": 4}
+        scan = {"dty0": -5.0, "frame": nscope_frame(), "ystep": 1.0, "n_rows": 11, "om0": -90.0, "b_e": 0.5, "b_o": 0.25, "r_e": 2, "r_o": 4}
         scan.update(n_e=2 * 2, n_o=8 * 4)  # 2 x 8 fit bins
         nr = ix.mask.voxel_grid(scan, 0.0)
-        d = {"H_sino": np.ones((8, 11)), "sino_omega_step": 1.0, "n_rings": 1, "scan": scan,
+        d = {"H_sino": np.ones((8, 11)), "sino_omega_step": 1.0, "n_rings": 1, "scan": scan, "gonio": nscope_gonio(),
              "grid": {"n": nr + 6, "step": 1.0}}  # fmt: skip
         self.assertEqual(ix.diagnostics.back_projection(d, 0.0).shape, (nr + 6, nr + 6))
         self.assertEqual(ix.diagnostics.back_projection(d, 0.0, nr).shape, (nr, nr))
@@ -1040,7 +1041,7 @@ class TestDiscMask(unittest.TestCase):
         from anri.geom.gonio import find_dty_for_beam_xy
         
         frame = nscope_frame(0.0, 0.0, 0.0)
-        scan = {"y0": 0.0, "dty0": -20.0, "ystep": 1.0, "n_rows": 41, "om0": -90.0}
+        scan = {"y0": 0.0, "dty0": -20.0, "frame": nscope_frame(), "ystep": 1.0, "n_rows": 41, "om0": -90.0}
         nr, n_o, b_o = ix.mask.voxel_grid(scan, 0.0), 180, 1.0
         pos = np.asarray(anri.geom.scan.recon_positions(nr, 1.0))
         square = ((np.abs(pos[:, 0]) <= 16) & (np.abs(pos[:, 1]) <= 16)).reshape(nr, nr)  # corners at 22.6 > 20.5
@@ -1398,9 +1399,9 @@ class TestPhases(unittest.TestCase):
         M = np.array([[3.0, 1.0, 0.0], [1.0, 0.0, 2.0]], np.float32)
         om = (np.arange(n_o) + 0.5) * 6.0
         dd = np.zeros((n_o, n_k), np.float32)
-        geo = (np.array([1.0, 0.0, 0.0]), 0.0, 0.0, 0.0, -5.0, 1.0)
+        geo = (np.array([1.0, 0.0, 0.0]), nscope_frame(), -5.0, 1.0)
         scale = np.full((n_o, n_k), 6.0 / 360.0, np.float32)
-        geo_j = tuple(jnp.asarray(a, jnp.float32) for a in geo)
+        geo_j = jax.tree_util.tree_map(lambda a: jnp.asarray(a, jnp.float32), geo)
         S = np.asarray(ix.phases.model(jnp.asarray(rho), jnp.asarray(M), jnp.asarray(scale), jnp.asarray(pos),
                                        jnp.asarray(om, jnp.float32), jnp.asarray(dd), geo_j, n_k))  # fmt: skip
         got, mu, _ = ix.phases.fit(S, M, scale, pos, om, dd, geo, n_iter=400, rtol=1e-9, log=lambda m: None)
