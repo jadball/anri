@@ -163,6 +163,9 @@ def stage_fit(
     from . import fit
 
     log, lines = recorder(log)
+    if set(free) & set(fit.TRANSLATION):
+        msg = "a scan's voxels are placed by dty: its map's translation (t_x, t_y) is not left free (cal-translation)"
+        raise ValueError(msg)
     options = {"peaks": peaks, "free": list(free), "tols": list(tols), "n_iter": n_iter,
                "clip": clip, "extra_rounds": extra_rounds, "row_step": row_step, "min_occ": min_occ, "min_peaks": min_peaks}  # fmt: skip
     d = load_inputs(fit_file, peaks, min_occ)

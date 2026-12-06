@@ -16,8 +16,9 @@ TRUE = {"y_center": 1030.0, "y_size": 75.0, "tilt_y": -0.0015, "z_center": 1110.
 FREE = ("distance", "y_center", "z_center", "tilt_x", "tilt_y", "tilt_z", "wavelength")
 
 
-def _crystal() -> tuple:
-    """A silicon-like crystal at a random orientation, its reflections and its peaks seen from the rotation axis."""
+def _crystal(t: tuple = (0.0, 0.0)) -> tuple:
+    """A silicon-like crystal at a random orientation, its reflections and its peaks seen from the rotation axis
+    (or from (t_x, t_y, 0), sample frame: a calibrant held off the axis)."""
     B = np.asarray(lpars_to_B(np.array([5.43, 5.43, 5.43, 90.0, 90.0, 90.0])))
     U = random_rotations(1, np.random.default_rng(3))[0]
     ubi = np.linalg.inv(U @ B)
@@ -25,7 +26,8 @@ def _crystal() -> tuple:
     fcc = np.all(h % 2 == h[:, :1] % 2, 1) & np.any(h != 0, 1)
     h = h[fcc & (np.linalg.norm(h @ np.linalg.inv(ubi).T, axis=1) < 1.2)].astype(float)
     pars = fit.base_pars(TRUE, y0=0.0)
-    c, ok = fit._predict(jnp.asarray(np.repeat(ubi[None], len(h), 0)), jnp.zeros((len(h), 3)), jnp.asarray(h),
+    origin = jnp.asarray(np.tile([t[0], t[1], 0.0], (len(h), 1)))
+    c, ok = fit._predict(jnp.asarray(np.repeat(ubi[None], len(h), 0)), origin, jnp.asarray(h),
                          jnp.zeros(len(h)), {k: jnp.float64(v) for k, v in pars.items()})  # fmt: skip
     c = np.asarray(c).reshape(-1, 3)[np.repeat(np.asarray(ok), 2)]
     c = c[(c[:, 0] > 0) & (c[:, 0] < 2000) & (c[:, 1] > 0) & (c[:, 1] < 2000)]
@@ -57,6 +59,27 @@ class TestCalibrate(unittest.TestCase):
 
         st = fit.strain_left(peaks, res["matched"], res["ubi"], B, res["pars"], res["sig"], log=lambda _: None)
         self.assertLess(np.abs(st["strain"][0]).max(), 1e-4)
+
+    def test_recovers_translation(self):
+        """A crystal 8 um off the axis: with t_x, t_y free (cal-translation) the fit finds them and the geometry within
+        its error bars, from a start on the axis."""
+        t = (6.0, -4.0)
+        _, _, ubi, peaks, true = _crystal(t)
+        start = dict(true, distance=true["distance"] * 1.001, y_center=true["y_center"] + 0.3, tilt_y=-0.0012)
+        free = FREE + fit.TRANSLATION
+        res = fit.calibrate(peaks, ubi[None], np.zeros((1, 1), np.int32), np.ones((1, 1)), 100.0, start, free,
+                            tols=(0.1, 0.05, 0.025), log=lambda _: None)  # fmt: skip
+        err = np.sqrt(np.diag(res["cov"]))
+        truth = dict(true, t_x=t[0], t_y=t[1])
+        for k, e in zip(free, err):
+            self.assertLess(abs(res["pars"][k] - truth[k]), 5 * e, k)
+        self.assertLess(max(err[-2:]), 1.0)  # determined to well under the offset
+
+    def test_translation_not_written(self):
+        """The calibrant's translation is not instrument geometry: imaged11_pars leaves it out."""
+        out = fit.imaged11_pars(dict(fit.base_pars(TRUE, 0.0), t_x=6.0, t_y=-4.0))
+        self.assertNotIn("t_x", out)
+        self.assertNotIn("t_y", out)
 
     def test_lattice_and_wavelength_not_both(self):
         _, _, ubi, peaks, true = _crystal()

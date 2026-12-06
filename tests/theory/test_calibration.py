@@ -282,3 +282,59 @@ def test_ring_residual_code():
             # that many ulps of 30 deg
             assert abs(off["offset"][r, j] - (float(mean) - t[r])) <= 16 * EPS * 30 * m.sum(), (r, j)
 
+
+
+def test_origin_gauge():
+    """cal-origin-gauge: dif-raytrace's (s_c, f_c) are unchanged when the origin o and the detector's pixel (0, 0) d0
+    both move by delta (omega, from dif-ewald, does not involve o). Then frm-det: L, z_center and y_center move d0
+    along x and the tilted detector's two pixel axes, three independent directions, so any delta is a change of them."""
+    from tests.theory.common import vec
+
+    o, k, d0, S, F, delta = vec("o"), vec("k"), vec("d"), vec("S"), vec("F"), vec("delta")
+    s_c, f_c, t = sp.symbols("s_c f_c t", real=True)
+    sol = sp.solve(list(o + t * k - d0 - s_c * S - f_c * F), [s_c, f_c, t], dict=True)[0]
+    moved = {**{o[i]: o[i] + delta[i] for i in range(3)}, **{d0[i]: d0[i] + delta[i] for i in range(3)}}
+    assert is_zero(sol[s_c].subs(moved, simultaneous=True) - sol[s_c])
+    assert is_zero(sol[f_c].subs(moved, simultaneous=True) - sol[f_c])
+    L, yc, zc, py, pz, tx, ty, tz, s, f = sp.symbols("L y_c z_c p_y p_z t_x t_y t_z s f", real=True)
+    o11, o12, o21, o22 = sp.symbols("o11 o12 o21 o22", real=True)
+    zy = sp.Matrix([[o11, o12], [o21, o22]]) * sp.Matrix([pz * (s - zc), py * (f - yc)])
+    v = sp.Matrix([L, 0, 0]) + _rx(tx) * _ry(ty) * _rz(tz) * sp.Matrix([0, zy[1], zy[0]])
+    J = sp.Matrix.hstack(*(sp.diff(v, p) for p in (L, zc, yc)))  # d0's directions (v at pixel 0, 0 and any pixel)
+    det = sp.simplify(J.det())
+    assert is_zero(det + pz * py * (o11 * o22 - o12 * o21) * sp.cos(ty) * sp.cos(tz))  # non-zero: rank 3
+
+
+def test_origin_gauge_code():
+    """anri's centroid with the origin raised by delta along the rotation axis (the same in the sample and the lab
+    for wedge = chi = 0) and the detector's pixel (0, 0) raised by delta equals the centroid without either."""
+    from anri.fwd.peak import get_centroid
+    from anri.geom.detector import detector_basis_vectors_lab, detector_transforms
+    from anri.geom.gonio import default_frame
+    from anri.maths.rotation import rod_to_mat
+    from anri.maths.utils import float64
+
+    with float64():
+        s_step, f_step, d0 = detector_basis_vectors_lab(*detector_transforms(
+            1066.0, 75.0, -1.5e-3, 1121.0, 75.0, 3.9e-3, -1.4e-3, 148785.0, -1, 0, 0, -1))  # fmt: skip
+        ubi = np.linalg.inv(np.asarray(rod_to_mat(jnp.asarray([0.3, -0.2, 0.1]))) / 5.43094)
+        frame = default_frame(0.0, 0.0, 0.0)
+        k_in = jnp.asarray([1.0, 0.0, 0.0])
+        o = jnp.asarray([6.6, 3.6, 0.0])
+        delta = jnp.asarray([0.0, 0.0, 12.7])
+        checked = 0
+        for hkl in ((1, 1, 1), (2, 2, 0), (3, 1, 1), (4, 0, 0), (3, 3, 1), (4, 2, 2)):
+            for etasign in (1.0, -1.0):
+
+                def c(origin, corner, h=hkl, e=etasign):
+                    return get_centroid(jnp.asarray(ubi), origin, jnp.asarray(h, float), e, 0.2292765, k_in, 0.0,
+                                        0.0, frame, 0.0, s_step, f_step, corner)  # fmt: skip
+
+                c0, ok = (np.asarray(a) for a in c(o, d0))
+                if not ok:
+                    continue
+                checked += 1
+                # sc, fc: the ray trace's terms are up to |d0| / pixel (~2000 px); omega does not involve the origin
+                scale = float(np.linalg.norm(np.asarray(d0)) / 75.0)
+                agree(c0, lambda a, b: c(a, b)[0], o + delta, d0 + delta, **tol(scale, 32))
+    assert checked >= 6
