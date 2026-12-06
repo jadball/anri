@@ -54,6 +54,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `anri.calib.stages.commands` remakes an anri parameter file (`.toml`) with `python -m anri.calib params <calib> <file>`, not `pars` (ImageD11's files, still written for those).
 - `python -m anri.simulate prepare` called from Python with no `phases` takes the parameter file's `[phases]`, as the command line does; the options record only the phases given.
 - The type checker's findings on `main`: a calibration with no tolerance is refused, the simulator's detector shape and box beam narrowed, pyFAI imported by name (optional, not a dependency).
+- The rendering, indexing-parameters and calibration guides gave the stages ImageD11's files, which they now refuse: each converts its phantom's parameters as `python -m anri.io import` does, and the calibration guide writes its rings and calibration with `params` (the rings stage's `spatial` option, gone, is no longer passed).
 - The theory checks of the detector's point spread and the indexer's system, forward and backward maps and predictions take the goniometer's `frame` (they still gave `wedge` and `chi`).
 - `anri.io.imaged11.entries_from_tensormap` writes a TensorMap's grain labels as `grain_labels`, not `labels`, which the renderer reads as a grain map's label volume: rendering a phantom's entries directly failed (`KeyError: 'grain_ubi'`; the calibration, indexing and renderer notebooks).
 
