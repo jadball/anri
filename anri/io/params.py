@@ -211,36 +211,92 @@ def _load(path: str, chain: tuple, acc: dict) -> None:
     acc["files"].append((path, text))
 
 
-def _absolute(tables: dict, folder: str) -> None:
-    """Make the paths a file names absolute, from its folder.
+def _paths(tables: dict, fix: Callable) -> None:
+    """Apply ``fix`` to every path a parameter file names, in place.
 
     They are ``[phases]``, every ``spatial`` table's ``file``, each detector's ``mask``, and ``gonio.instrument``
     unless it names a built-in instrument (:data:`anri.geom.instrument.INSTRUMENTS`).
     """
     from anri.geom.instrument import INSTRUMENTS
 
-    def fix(p: object) -> object:
-        return p if not isinstance(p, str) or os.path.isabs(p) else os.path.normpath(os.path.join(folder, p))
+    def one(p: object) -> object:
+        return fix(p) if isinstance(p, str) else p
 
     phases = tables.get("phases")
     if isinstance(phases, dict):
         for k, v in phases.items():
-            phases[k] = fix(v)
+            phases[k] = one(v)
     gonio = tables.get("gonio")
     if isinstance(gonio, dict) and gonio.get("instrument") not in (None, *INSTRUMENTS):
-        gonio["instrument"] = fix(gonio["instrument"])
+        gonio["instrument"] = one(gonio["instrument"])
     for det in (tables.get("detector") or {}).values():
-        if isinstance(det, dict) and isinstance(det.get("mask"), str):
-            det["mask"] = fix(det["mask"])
+        if isinstance(det, dict) and "mask" in det:
+            det["mask"] = one(det["mask"])
 
     def walk(t: dict) -> None:
         for k, v in t.items():
             if isinstance(v, dict):
                 if k == "spatial" and "file" in v:
-                    v["file"] = [fix(x) for x in v["file"]] if isinstance(v["file"], list) else fix(v["file"])
+                    v["file"] = [one(x) for x in v["file"]] if isinstance(v["file"], list) else one(v["file"])
                 walk(v)
 
     walk(tables)
+
+
+def _absolute(tables: dict, folder: str) -> None:
+    """Make the paths a file names absolute, from its folder (:func:`_paths`)."""
+    _paths(tables, lambda p: p if os.path.isabs(p) else os.path.normpath(os.path.join(folder, p)))
+
+
+def relative(tables: dict, folder: str) -> dict:
+    """Return the tables with the paths they name (:func:`_paths`) relative to a folder: a file to be written there.
+
+    A path on another drive (Windows) stays absolute.
+    """
+    import copy
+
+    def rel(p: str) -> str:
+        try:
+            return os.path.relpath(p, folder) if os.path.isabs(p) else p
+        except ValueError:
+            return p
+
+    out = copy.deepcopy(tables)
+    _paths(out, rel)
+    return out
+
+
+def _toml_value(v: object) -> str:
+    """One value as TOML, a table inline."""
+    import tomli_w
+
+    if isinstance(v, dict):
+        return "{ " + ", ".join(f"{_toml_key(k)} = {_toml_value(x)}" for k, x in v.items()) + " }"
+    if isinstance(v, (list, tuple)):
+        return "[" + ", ".join(_toml_value(x) for x in v) + "]"
+    return tomli_w.dumps({"x": v})[4:].strip()
+
+
+def _toml_key(k: str) -> str:
+    return k if re.fullmatch(r"[A-Za-z0-9_-]+", k) else '"' + k.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def dumps_tables(tables: dict, header: str = "") -> str:
+    """Write a parameter file's tables as TOML, each quantity, group record and distortion pointer on one line."""
+    lines = [header] if header else []
+
+    def table(t: dict, path: str) -> None:
+        leaves = {k: v for k, v in t.items() if _is_leaf(k, v)}
+        if leaves or not path:
+            if path:
+                lines.extend(["", f"[{path}]"])
+            lines.extend(f"{_toml_key(k)} = {_toml_value(v)}" for k, v in leaves.items())
+        for k, v in t.items():
+            if not _is_leaf(k, v):
+                table(v, f"{path}.{_toml_key(k)}" if path else _toml_key(k))
+
+    table(tables, "")
+    return "\n".join(lines).lstrip("\n") + "\n"
 
 
 def _is_quantity(v: object) -> bool:

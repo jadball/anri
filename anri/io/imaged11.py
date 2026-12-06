@@ -376,6 +376,127 @@ def export_pars(tables: dict, detector: str, length_unit: str, wavelength_unit: 
     return pars
 
 
+def import_files(parfile: str, length_unit: str, detector: str, instrument: str, omega: str, dty: str,
+                 dataset: str | None = None, centre_offset: float | None = None,
+                 wavelength_unit: str = "angstrom") -> dict:  # fmt: skip
+    """Convert ImageD11's files to an anri parameter file's tables (``python -m anri.io import``).
+
+    The geometry by :func:`import_pars` (its wedge and chi as the instrument's offsets, :func:`anri.io.params.gonio_offsets`),
+    the phases a ``pars.json`` names as ``[phases]`` (their ``.par`` files), and, given a DataSet, its detector's
+    shape, distortion files and mask, and its y0 as the ``dty`` stage's offset.
+
+    Parameters
+    ----------
+    parfile
+        ``pars.json`` or a ``.par``
+    length_unit
+        The unit of the file's lengths: never worked out from their sizes
+    detector
+        The name of the detector table to make
+    instrument, omega, dty
+        The instrument (a key of :data:`anri.geom.instrument.INSTRUMENTS` or a path) and the stages the scan turns
+        and steps
+    dataset
+        An ImageD11 DataSet (``_dataset.h5``), or None
+    centre_offset
+        For a DataSet whose distortion is a corner file (``detectorh5``): where an undistorted pixel's corners centre,
+        less the pixel, in pixels (0 for ID11's files, 0.5 for pyFAI's; :eq:`par-spatial`); never worked out
+    wavelength_unit
+        The unit of the file's wavelength
+
+    Returns
+    -------
+    dict
+        Tables ``gonio`` (instrument, roles, offsets), ``beam``, ``detector`` and, from a ``pars.json``, ``phases``;
+        paths absolute
+    """
+    from anri.geom import instrument as instrument_mod
+    from anri.io import params
+    from anri.io import phases as io_phases
+
+    inst = instrument_mod.load(instrument)
+    axis = inst["stages"][instrument_mod.index(inst, omega)]["axis"]
+    t = import_pars(read_geometry(parfile), length_unit, detector, axis=axis, wavelength_unit=wavelength_unit)
+    offsets = params.gonio_offsets(t["gonio"], inst, omega)
+    name = instrument if instrument in instrument_mod.INSTRUMENTS else os.path.abspath(instrument)
+    tables: dict = {"gonio": {"instrument": name, "omega": omega, "dty": dty, "offsets": offsets}, "beam": t["beam"],
+                    "detector": t["detector"]}  # fmt: skip
+    if parfile.endswith(".json"):
+        table = io_phases.from_pars(parfile)
+        if table:
+            tables["phases"] = table
+    if dataset is None:
+        return tables
+    ds = read_dataset(dataset)
+    det = tables["detector"][detector]
+    if ds["sparsefile"] and os.path.exists(ds["sparsefile"]):
+        with h5py.File(ds["sparsefile"], "r") as h:
+            a = h[next(iter(h.keys()))].attrs
+            if "shape0" in a and "shape1" in a:
+                det = {"shape": [int(a["shape0"]), int(a["shape1"])], **det}
+    if ds["detectorh5"]:
+        if centre_offset is None:
+            msg = (f"{dataset} names a corner file {ds['detectorh5']}: give centre_offset, where its undistorted "
+                   "pixels' corners centre (0 for ID11's files, 0.5 for pyFAI's): never worked out from the file")  # fmt: skip
+            raise ValueError(msg)
+        det["spatial"] = {"kind": "nexus", "file": ds["detectorh5"], "centre_offset": float(centre_offset)}
+    elif ds["e2dxfile"] and ds["e2dyfile"]:
+        det["spatial"] = {"kind": "edf", "file": [ds["e2dxfile"], ds["e2dyfile"]]}
+    elif ds["splinefile"]:
+        det["spatial"] = {"kind": "spline", "file": ds["splinefile"]}
+    if ds["maskfile"]:
+        det["mask"] = ds["maskfile"]
+    tables["detector"][detector] = det
+    if ds["y0"] is not None:  # in micrometres (read_dataset): the dty stage's offset is -y0
+        offsets[dty] = params.quantity(-float(ds["y0"]), "um", "imported")
+    return tables
+
+
+def export_file(path: str, folder: str, length_unit: str, detector: str | None = None,
+                wavelength_unit: str = "angstrom") -> str:  # fmt: skip
+    """Write ImageD11's files from an anri parameter file (``python -m anri.io export``): ``pars.json`` and its ``.par``.
+
+    The detector and beam by :func:`export_pars`, with the wedge of the ``omega`` stage's axis at the file's offsets
+    (:func:`axis_wedge`; chi 0), and one ``.par`` per phase of ``[phases]`` at its lattice. ImageD11 has no place for
+    y0 (the DataSet's), nor for a turn of the sample about the axis (an offset on ``omega``): they are left out.
+
+    Parameters
+    ----------
+    path
+        The parameter file
+    folder
+        Where to write (:func:`write_pars`)
+    length_unit, wavelength_unit
+        The units to write the lengths and the wavelength in
+    detector
+        The detector to write (None: the only one)
+
+    Returns
+    -------
+    str
+        The ``pars.json`` written
+    """
+    from anri.geom import instrument as instrument_mod
+    from anri.io import params
+    from anri.io import phases as io_phases
+
+    tables = params.load(path)["tables"]
+    name, _ = params.detector(tables, detector)
+    g = tables.get("gonio") or {}
+    if g.get("offsets") and "instrument" not in g:
+        msg = f"{path} gives offsets but no instrument: [gonio] instrument, omega and dty"
+        raise KeyError(msg)
+    if "instrument" in g:
+        gonio = params.scan_gonio(tables, instrument_mod.load(g["instrument"]), g["omega"], g.get("dty"))
+        with float64():
+            direction = np.asarray(instrument_mod.gonio_frame(gonio)["R_L"], np.float64)[:, 2]
+        tables = {**tables, "gonio": {"axis": {"direction": params.quantity(direction, "1")}}}
+    pars = export_pars(tables, name, length_unit, wavelength_unit)
+    loaded = io_phases.load(tables["phases"]) if tables.get("phases") else {}
+    cells = {k: cell_from_lattice(v["lattice"], v["space_group"]) for k, v in loaded.items()}
+    return write_pars(folder, pars, cells)
+
+
 def lattice_from_cell(cell: dict) -> tuple[np.ndarray, int]:
     """Return the lattice parameters [a, b, c, alpha, beta, gamma] and the space-group number of an ImageD11 phase.
 
