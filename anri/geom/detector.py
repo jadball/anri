@@ -1,7 +1,13 @@
 """Functions to convert between detector and laboratory frames."""
 
+from __future__ import annotations
+
+import itertools
+
 import jax
 import jax.numpy as jnp
+import numpy as np
+from numpy.typing import ArrayLike
 
 from anri.maths.rotation import rot_x, rot_y, rot_z
 
@@ -373,3 +379,74 @@ def raytrace_to_det(
     sc = jnp.where(msk, 0, sc)
 
     return sc, fc
+
+
+def _orientations() -> list:
+    """Return the eight o-matrices (o11, o12, o21, o22): a sign on each axis, with or without a transpose."""
+    out = []
+    for a, b in itertools.product((1, -1), repeat=2):
+        out += [(a, 0, 0, b), (0, a, b, 0)]
+    return out
+
+
+def detector_from_basis(
+    s_step: ArrayLike, f_step: ArrayLike, det_origin: ArrayLike, shape: tuple | None = None, max_error: float = 0.01
+) -> dict:
+    """Return the detector parameters of :eq:`frm-det` of a detector placed by vectors (:eq:`par-det-basis`).
+
+    The inverse of :func:`detector_basis_vectors_lab`. Of the eight o-matrices, the one whose tilts turn least (the
+    largest trace of the detector's rotation) is taken. The pixel steps must be orthogonal: a shear has no place in
+    :eq:`frm-det`. A small one is removed by turning the two steps apart symmetrically (the nearest orthogonal pair);
+    one that would move a pixel of the detector by more than ``max_error`` pixels is refused.
+
+    Parameters
+    ----------
+    s_step, f_step
+        [3] One pixel's step along the slow and the fast direction, in the lab frame (micrometres)
+    det_origin
+        [3] Pixel (0, 0)'s centre in the lab frame (micrometres)
+    shape
+        (n_slow, n_fast) of the detector, to bound a removed shear's error over it; None: the steps must be orthogonal
+        to rounding (1e-12 in the cosine)
+    max_error
+        The largest error in pixels that removing a shear may make at the detector's far corner
+
+    Returns
+    -------
+    dict
+        "distance", "y_center", "z_center", "y_size", "z_size" (micrometres and pixels), "tilt_x", "tilt_y", "tilt_z"
+        (radians) and "o11", "o12", "o21", "o22", as ImageD11's parameters
+    """
+    s_step, f_step, det_origin = (np.asarray(v, np.float64).reshape(3) for v in (s_step, f_step, det_origin))
+    pz, py = np.linalg.norm(s_step), np.linalg.norm(f_step)
+    s_hat, f_hat = s_step / pz, f_step / py
+    cos = float(s_hat @ f_hat)
+    extent = 1e-12 if shape is None else max_error / max(shape)
+    if abs(cos) > extent:
+        msg = (f"the detector's pixel steps are not orthogonal (cosine {cos:.3g}): over its "
+               f"{'size' if shape is None else max(shape)} pixels the shear is beyond what frm-det can hold")  # fmt: skip
+        raise ValueError(msg)
+    # the nearest orthogonal pair: turn each step by half the excess angle, in their plane
+    half = 0.5 * (np.arcsin(cos))
+    n = np.cross(s_hat, f_hat)
+    n /= np.linalg.norm(n)
+    s_hat, f_hat = (np.cos(half) * s_hat - np.sin(half) * np.cross(n, s_hat),
+                    np.cos(half) * f_hat + np.sin(half) * np.cross(n, f_hat))  # fmt: skip
+    candidates = []
+    for o in _orientations():
+        u_s, u_f = np.array([0.0, o[2], o[0]]), np.array([0.0, o[3], o[1]])
+        h = float(np.cross(u_s, u_f)[0])  # x . (u_s x u_f) = -det O
+        R = np.column_stack((h * np.cross(s_hat, f_hat), s_hat, f_hat)) @ np.vstack(((1.0, 0.0, 0.0), u_s, u_f))
+        candidates.append((o, R))
+    o, R = max(candidates, key=lambda c: float(np.trace(c[1])))  # the first of equals
+    tilt_y = float(np.arcsin(np.clip(R[0, 2], -1.0, 1.0)))
+    tilt_z = float(np.arctan2(-R[0, 1], R[0, 0]))
+    tilt_x = float(np.arctan2(-R[1, 2], R[2, 2]))
+    s_step, f_step = pz * s_hat, py * f_hat
+    z_c, y_c, dist = np.linalg.solve(np.column_stack((s_step, f_step, (-1.0, 0.0, 0.0))), -det_origin)
+    if dist <= 0:
+        msg = f"the beam meets the detector's plane at x = {dist:.6g}: not downstream of the sample"
+        raise ValueError(msg)
+    return {"distance": float(dist), "y_center": float(y_c), "z_center": float(z_c), "y_size": float(py),
+            "z_size": float(pz), "tilt_x": tilt_x, "tilt_y": tilt_y, "tilt_z": tilt_z, "o11": o[0], "o12": o[1],
+            "o21": o[2], "o22": o[3]}  # fmt: skip

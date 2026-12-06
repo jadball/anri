@@ -163,6 +163,28 @@ is :math:`o = -y_0`, and y0 = 12.3 µm is written ``dty = { value = -12.3, unit 
 one way to give it. It changes whenever the beam or the rotation axis moves (a lens moved in and out, a stage moved),
 so it is written per block.
 
+Several detectors
+-----------------
+
+Detectors are named tables, ``[detector.<name>]``, each with its own shape, pixels, o-matrix, mask, distortion,
+sensor and point spread, and its own pose (distance, beam centre, tilts: the group a calibration fits). The beam,
+its energy included, is one table, ``[beam]``, shared by every detector: one calibration's energy holds for all of
+them.
+
+- **A calibration writes what it freed.** One that fits the energy with one detector writes the energy and that
+  detector's pose as one group (``held`` names what it kept fixed). Recalibrating another detector, or the same one
+  after it moved, holds the energy and writes only that detector's pose.
+- **A scan says which detector recorded it**, or which ones if several recorded at once, and a stage takes the named
+  detector's table. With one detector the name may be left out.
+- **Fitting one energy to several detectors at once** is a joint fit, not a matter of files: the energy is shared
+  and each pose is its own, so the normal matrix has a block per detector coupled only through :math:`\lambda`, and
+  is solved by eliminating the poses (a Schur complement). It is not built: the energy is fitted with one detector and
+  held for the others. Two detectors at different distances do not separate :math:`\lambda` from the distances by
+  themselves: each ring's :math:`\tan 2\theta` gives :math:`\lambda / d` against its detector's distance (``Powder
+  rings`` in :doc:`calibration`), so the joint fit gains only where the poses are otherwise known.
+- **Importers** name the detector they make: DCT's parameters may hold several (one table each), a PONI file or an
+  ImageD11 file one (the name is given). ImageD11 knows one detector, so an export writes one file per detector.
+
 What no measurement separates
 -----------------------------
 
@@ -209,11 +231,14 @@ distance and angle between them is kept. Of its six degrees of freedom, the lab 
     \hat{k} = \hat{x}_l, \qquad
     \text{the beam through the origin}, \qquad
     \text{the origin on the } \omega \text{ axis}, \qquad
-    \hat{a}_\omega \cdot \hat{y}_l = 0,
+    \hat{a}_\omega - (\hat{a}_\omega \cdot \hat{x}_l)\,\hat{x}_l = r\,\hat{n}_0, \quad r > 0,
 
 two rotations and two translations across the beam by the first two, the translation along it by the third, and the
-rotation about it by the fourth: the ω axis lies in the plane of the beam and :math:`\hat{z}_l`, so that
-:math:`\hat{z}_l` is the axis's direction across the beam.
+rotation about it by the fourth: the ω axis's part across the beam lies along :math:`\hat{n}_0`, the instrument's own
+ω axis with every stage at zero (its instrument file's), which is across the beam. On ID11 and ID03
+:math:`\hat{n}_0 = \hat{z}_l`, so the axis lies in the plane of the beam and :math:`\hat{z}_l`, and
+:math:`\hat{a}_\omega \cdot \hat{y}_l = 0`; a left-handed motor has :math:`\hat{n}_0 = -\hat{z}_l`; a goniometer whose
+axis is horizontal (ESRF's old ID06) has :math:`\hat{n}_0 = \hat{y}_l`, and :math:`\hat{z}_l` stays up.
 
 **Definition:** the lab frame, fixed by the beam and the ω axis.
 
@@ -260,6 +285,16 @@ proper rotation that keeps :math:`\hat{z}`, a turn about it).
 **Anri's choice:** the goniometer's tilt about :math:`\hat{x}_l` is zero, by :eq:`par-lab`, and is never fitted. On
 the ID11 and ID03 stacks it is the stage without a motor between the tilt about :math:`\hat{y}_l` and ω.
 
+**A horizontal axis.** :eq:`par-roll` holds for any :math:`\alpha`, so the rotation about the beam can bring the
+axis's part across the beam onto any direction across it: :eq:`par-lab` chooses :math:`\hat{n}_0`. For an axis along
+:math:`\hat{y}_l` the stack's tilts are about :math:`\hat{z}_l` (towards the beam) and :math:`\hat{x}_l`, and the tilt
+about :math:`\hat{x}_l` is again the one fixed at zero; neither the detector's tilt_x nor a tilt of the stack takes a
+90° value, and :math:`\hat{z}_l` stays up, so the polarisation plane (below) is right. ImageD11 has no
+:math:`\hat{n}_0`: its axis is :math:`\hat{z}` at zero, and a horizontal axis is written either as chi = 90° or by
+turning the detector's tilt_x by 90° (the detector's o-matrix) and calling the lab's horizontal axis z. Both are the
+same geometry turned about the beam (:eq:`par-roll`), and both import to the same anri parameters
+(:eq:`par-imaged11-chi`, with the instrument's :math:`\hat{n}_0`).
+
 What :math:`\matr{Q}` leaves behind is not a gauge: it is real geometry that the data barely see.
 
 - **The roll of dty.** With the tilt about :math:`\hat{x}_l` at zero, dty runs along :math:`\matr{Q}\hat{y}_l`, not
@@ -282,7 +317,7 @@ What :math:`\matr{Q}` leaves behind is not a gauge: it is real geometry that the
 
   at most :math:`1.2 \times 10^{-4}` for :math:`\alpha = 1` mrad at :math:`2\theta = 20°`: far below counting noise.
 
-So the polarisation plane is taken as the plane normal to :math:`\hat{z}_l`, the ω axis's direction across the beam,
+So the polarisation plane is taken as the plane normal to :math:`\hat{z}_l`, which :eq:`par-lab` fixes by the ω axis,
 and the roll of dty as zero. Both are assumptions, and these are their sizes.
 
 ImageD11's parameters
@@ -312,8 +347,8 @@ The quantities, with :math:`s_\ell` the size of the length unit given, in microm
     \lambda = \text{wavelength}, \qquad
     w = -\text{wedge}, \qquad c = \text{chi},
 
-with the beam centre in pixels, the tilts in radians, :math:`\lambda` in Å (the unit of ImageD11's cells, as of every
-CIF), and :math:`w`, :math:`c` in degrees, the tilts of the ω axis about :math:`\hat{y}_l` and :math:`\hat{x}_l` of
+with the beam centre in pixels, the tilts in radians, :math:`\lambda` in the unit of the cells it will be used with
+(Å unless the import is told otherwise: ImageD11's cells, as every CIF, are in Å), and :math:`w`, :math:`c` in degrees, the tilts of the ω axis about :math:`\hat{y}_l` and :math:`\hat{x}_l` of
 :eq:`frm-stack`: ImageD11's wedge turns the other way (:doc:`frames`).
 
 **Definition:** ImageD11's parameters in anri's. ``tests/reference/test_imaged11.py`` checks the stack against
@@ -332,15 +367,181 @@ with the sample turned by the :math:`\phi` of :eq:`par-roll-stack`: a grain map 
 it too. It is exact but for the roll of dty and the polarisation plane (above), which ImageD11 does not model either.
 
 **Proof:** ``tests/theory/test_parameters.py::test_roll_stack`` (the identity), and
-``tests/theory/test_parameters.py::test_imaged11_round_trip``.
+``tests/theory/test_parameters.py::test_imaged11_round_trip``, ``tests/theory/test_parameters.py::test_imaged11_code``.
 
+**Code:** :func:`anri.io.imaged11.import_pars`, :func:`anri.io.imaged11.export_pars`.
+
+- **The detector** is named by the import (``[detector.<name>]``), and **the rotation axis** is the instrument's
+  :math:`\hat{n}_0` (:eq:`par-lab`): ImageD11's axis is :math:`\hat{z}` at zero, so with :math:`\hat{n}_0 \ne
+  \hat{z}_l` the whole geometry is first turned about the beam by the angle from :math:`\hat{z}_l` to
+  :math:`\hat{n}_0` (:eq:`par-roll`; the detector's tilt_x takes it), which brings a horizontal axis written by
+  turning the detector onto anri's. An axis pointing the opposite way across the beam from :math:`\hat{n}_0` is
+  refused: it is a different instrument, or a left-handed motor not said so.
 - **Left out on import:** ``t_x``, ``t_y``, ``t_z`` (a grain's position, where a calibrant sat: :eq:`cal-translation`,
-  not the instrument's), the fit's settings (``*_vary``, ``fit_tolerance``, ``no_bins``, ``min_bin_prob``,
+  not the instrument's; anri's calibration holds them at zero for a ring fit, as ImageD11's ``silicon_calib``
+  notebook does, and fits them per grain), the fit's settings (``*_vary``, ``fit_tolerance``, ``no_bins``, ``min_bin_prob``,
   ``weight_hist_intensities``) and the cell (phases are CIFs). ``omegasign`` other than 1 is refused.
 - **Export** writes the inverse: lengths divided by :math:`s_\ell`, wedge :math:`= -w`, chi :math:`= 0`, ``t_x``,
   ``t_y``, ``t_z`` :math:`= 0` and ``omegasign`` :math:`= 1`. Exporting an import gives the file back when its chi is
   zero; otherwise its chi is in the detector's tilt_x and the wedge, the same geometry. Importing an export gives the
   anri parameters back exactly.
+
+Other programs' geometry
+------------------------
+
+DCT and pyFAI place a detector by vectors: a point and the directions of its pixel axes in their own lab. Each
+import turns their lab into anri's (:eq:`par-lab`), then reads anri's detector parameters off the vectors.
+
+A detector placed by vectors
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+By :eq:`frm-det`, a pixel's steps along slow and fast, and pixel (0, 0), are
+
+.. math::
+    :label: par-det-basis
+
+    \vec{S}_s = p_z \matr{R}\,(0, o_{21}, o_{11})^T, \qquad \vec{S}_f = p_y \matr{R}\,(0, o_{22}, o_{12})^T, \qquad
+    \vec{d}_0 = L\hat{x}_l - z_c\vec{S}_s - y_c\vec{S}_f, \qquad
+    \matr{R}\hat{x}_l = -\det\matr{O}\;\hat{S}_s \times \hat{S}_f,
+
+with :math:`\matr{R} = \matr{R}_x(t_x)\matr{R}_y(t_y)\matr{R}_z(t_z)`. So :math:`p_z`, :math:`p_y` are the steps'
+lengths; for each of the eight o-matrices, :math:`\matr{R}` is the rotation taking :math:`\hat{x}_l`,
+:math:`(0, o_{21}, o_{11})`, :math:`(0, o_{22}, o_{12})` to :math:`-\det\matr{O}\,\hat{S}_s \times \hat{S}_f`,
+:math:`\hat{S}_s`, :math:`\hat{S}_f`; the tilts are :math:`t_y = \arcsin R_{13}`, :math:`t_z = \operatorname{atan2}
+(-R_{12}, R_{11})`, :math:`t_x = \operatorname{atan2}(-R_{23}, R_{33})` (for :math:`|t_y| < 90°`); and
+:math:`(z_c, y_c, L)` solves the linear system :math:`z_c\vec{S}_s + y_c\vec{S}_f - L\hat{x}_l = -\vec{d}_0`.
+Of the eight o-matrices, which all fit, the one whose :math:`\matr{R}` turns least (largest trace) is taken: the
+others are the same detector with its pixel axes renamed and tilted by 90° or 180°. Steps that are not orthogonal
+(a shear, which :eq:`frm-det` cannot hold) are refused unless the shear moves no pixel by more than a given fraction
+of a pixel; then each step is turned by half the excess angle, in their plane.
+
+**Proof:** ``tests/theory/test_parameters.py::test_det_basis``, ``tests/theory/test_parameters.py::test_det_basis_code``.
+
+**Code:** :func:`anri.geom.detector.detector_from_basis`.
+
+Another program's lab
+^^^^^^^^^^^^^^^^^^^^^
+
+A program whose beam runs along :math:`\hat{b}` through the point :math:`\vec{p}`, with its rotation axis along
+:math:`\hat{a}` through :math:`\vec{r}` (all in its frame), is turned into anri's lab by
+
+.. math::
+    :label: par-lab-import
+
+    \vec{v}_l = \matr{M}(\vec{v} - \vec{c}), \qquad
+    \matr{M} = \begin{pmatrix} \hat{x}_l^T \\ (\hat{n}_0 \times \hat{x}_l)^T \\ \hat{n}_0^T \end{pmatrix}^T
+    \begin{pmatrix} \hat{b}^T \\ (\hat{e} \times \hat{b})^T \\ \hat{e}^T \end{pmatrix}, \qquad
+    \hat{e} = \frac{\hat{a} - (\hat{a} \cdot \hat{b})\hat{b}}{|\hat{a} - (\hat{a} \cdot \hat{b})\hat{b}|},
+
+with :math:`\vec{c}` the point of the beam nearest the axis. :math:`\matr{M}` is a proper rotation taking
+:math:`\hat{b}` to :math:`\hat{x}_l` and :math:`\hat{e}` to :math:`\hat{n}_0`: the conditions of :eq:`par-lab`. If
+the beam misses the axis, the axis passes at :math:`\delta\,(\hat{n}_0 \times \hat{x}_l)` from the origin, with
+:math:`\delta = (\hat{n}_0 \times \hat{x}_l) \cdot \matr{M}(\vec{r} - \vec{c})`: the import reports it (it is minus
+the y0 of a dty along that direction, :ref:`theory_parameters`'s stages). An axis along the beam is refused.
+
+**Proof:** ``tests/theory/test_parameters.py::test_lab_import``, ``tests/theory/test_parameters.py::test_lab_import_code``.
+
+**Code:** :func:`anri.geom.gonio.lab_rotation`.
+
+DCT
+^^^
+
+DCT's parameters (``parameters.mat``, or its HDF5 copy) hold ``labgeo``: the beam ``beamdir`` through DCT's origin,
+the axis ``rotdir`` through ``rotpos``, and the length unit ``labunit`` (mm); and ``detgeo``, one entry per detector:
+the pixel sizes ``pixelsizeu``, ``pixelsizev``, the unit vectors ``detdiru``, ``detdirv`` along the image's columns
+(u) and rows (v), and the reference pixel ``(detrefu, detrefv)`` (1-based) at ``detrefpos``. A pixel
+:math:`(u, v)` is at :math:`\vec{d}_{\text{ref}} + (u - u_{\text{ref}})p_u\hat{d}_u + (v - v_{\text{ref}})p_v\hat{d}_v`
+(DCT's ``gtGeoDet2Lab``), and u runs along the fast axis, so anri's pixel :math:`(s, f)` is
+:math:`(u, v) = (f + 1, s + 1)`:
+
+.. math::
+    :label: par-dct
+
+    \vec{S}_s = s_\ell\,p_v\hat{d}_v, \qquad \vec{S}_f = s_\ell\,p_u\hat{d}_u, \qquad
+    \vec{d}_0 = s_\ell\left(\vec{d}_{\text{ref}} + (1 - u_{\text{ref}})p_u\hat{d}_u
+    + (1 - v_{\text{ref}})p_v\hat{d}_v\right), \qquad \lambda = \frac{hc}{E},
+
+in DCT's frame, then turned into anri's lab by :eq:`par-lab-import` and read by :eq:`par-det-basis`; :math:`E` is
+``acq.energy`` (keV) and :math:`s_\ell` the size of ``labunit`` in µm. DCT's beam passes through its origin. DCT's own
+export to ImageD11 (``geometry_from_dct``) makes the same choice of pixels (y_center = :math:`u_{\text{ref}} - 1`).
+
+**Definition:** DCT's detector geometry, from its source (``gtGeoDet2Lab``, ``gtGeoDetDefaultParameters``).
+**Proof:** ``tests/theory/test_parameters.py::test_dct_code``.
+
+**Code:** :func:`anri.io.dct.read_parameters`.
+
+pyFAI
+^^^^^
+
+A PONI file gives, in metres, the distance :math:`L`, the point of normal incidence :math:`(\text{poni}_1,
+\text{poni}_2)`, the pixel sizes :math:`p_1` (slow) and :math:`p_2` (fast), three rotations in radians and an
+orientation (1 to 4; 3 if not given). pyFAI's pixel :math:`(d_1, d_2)` (raw slow, fast) is at
+
+.. math::
+    :label: par-pyfai
+
+    \vec{t} = \matr{R}_3\matr{R}_2\matr{R}_1
+    \begin{pmatrix} (d_1' + \tfrac12)p_1 - \text{poni}_1 \\ (d_2' + \tfrac12)p_2 - \text{poni}_2 \\ L \end{pmatrix},
+    \qquad \vec{v}_l = (t_3, -t_2, t_1),
+    \\
+    \matr{R}_1 = \begin{pmatrix} 1 & 0 & 0 \\ 0 & \cos r_1 & \sin r_1 \\ 0 & -\sin r_1 & \cos r_1 \end{pmatrix},
+    \quad
+    \matr{R}_2 = \begin{pmatrix} \cos r_2 & 0 & -\sin r_2 \\ 0 & 1 & 0 \\ \sin r_2 & 0 & \cos r_2 \end{pmatrix},
+    \quad
+    \matr{R}_3 = \begin{pmatrix} \cos r_3 & -\sin r_3 & 0 \\ \sin r_3 & \cos r_3 & 0 \\ 0 & 0 & 1 \end{pmatrix},
+
+with :math:`d_i' = N_i - 1 - d_i` along an axis that the orientation flips (1: both, 2: slow, 4: fast, 3: neither)
+and :math:`d_i' = d_i` otherwise. pyFAI's :math:`t_3` is along the beam and :math:`t_1` up; :math:`\vec{v}_l` maps
+them to anri's lab (beam through the sample, so the lab is pyFAI's turned, :eq:`par-lab` with
+:math:`\hat{n}_0 = \hat{z}_l`: pyFAI has no rotation axis, and powder rings do not see it). The detector is then
+read by :eq:`par-det-basis`, and :math:`\lambda` from metres to Å.
+
+**Definition:** pyFAI's geometry, from its source (``pyFAI.geometry.core``, ``pyFAI.detectors``).
+**Proof:** ``tests/theory/test_parameters.py::test_pyfai_code``.
+``tests/reference/test_pyfai.py`` checks the import against pyFAI's own pixel positions and its own export to
+ImageD11.
+
+**Code:** :func:`anri.io.pyfai.read_poni`.
+
+**Distortion.** A PONI file may name a detector file (pyFAI's NexusDetector, HDF5) holding each pixel's four corners
+:math:`\vec{c}_k` in metres, in pyFAI's coordinates (:math:`z`, then :math:`t_1`, :math:`t_2`). An undistorted pixel
+:math:`d'` has its corners at :math:`d'p` and :math:`(d'+1)p`, so their mean is at :math:`(d' + \frac12)p`: the
+centre of :eq:`par-pyfai`. Anri's distortion maps are zero for an undistorted detector, with the beam centre in the
+same pixels, so the import takes
+
+.. math::
+    :label: par-pyfai-spatial
+
+    \Delta s = \phi_1\!\left(\frac{\bar{c}_1}{p_1} - \tfrac12\right) - s, \qquad
+    \Delta f = \phi_2\!\left(\frac{\bar{c}_2}{p_2} - \tfrac12\right) - f, \qquad
+    (z_c, y_c) = \left(\phi_1\!\left(\frac{\text{poni}_1}{p_1} - \tfrac12\right),
+    \phi_2\!\left(\frac{\text{poni}_2}{p_2} - \tfrac12\right)\right)
+
+for an untilted detector (the tilted one by :eq:`par-det-basis`), with :math:`\bar{c}` the mean of a pixel's corners
+and :math:`\phi_i` the orientation's flip (:math:`\phi(d) = N - 1 - d` or :math:`d`). Maps are read for orientation 3
+only (below).
+
+**Distortion, then the flip.** In anri the order is fixed: a distortion map belongs to the raw pixels, as the sensor
+reads them out (:eq:`det-spatial`), and the o-matrix of :eq:`frm-det` acts on the corrected position. A map written in
+flipped pixels must be flipped back twice over: its index (which raw pixel it belongs to) and the sign of its
+displacement along a flipped axis; :math:`\phi_i` in :eq:`par-pyfai-spatial` does the second. pyFAI does not keep
+one order. For a detector of orientation 2 with explicit corners (pyFAI 2026.9.0), the corners it stores already hold
+flipped positions, and its ``calc_cartesian_positions`` looks them up by the flipped index as well: the flip is
+applied twice, so the raw pixel :math:`d` comes out at :math:`d + \frac12` (unflipped), and a distortion given for raw
+pixel 1 of 4 lands on raw pixel 2, its mirror, both in memory and after the file is saved and read back. So the
+import reads maps for orientation 3 (no flip) only and refuses the others, rather than pick which of pyFAI's two
+readings was meant.
+
+**Definition:** the distortion map's zero. **Proof:** ``tests/theory/test_parameters.py::test_half_pixel``.
+
+**The half pixel.** ImageD11 reads the same file differently (``get_e2dx_from_h5``, and
+:func:`anri.io.imaged11.read_spatial` as it): :math:`\bar{c}/p - d`, which is :math:`+\frac12` for an undistorted
+pixel, and it ignores the orientation. So a beam centre fitted in ImageD11 with such a map is half a pixel larger,
+along both axes, than the same detector's in pyFAI, DCT or this import; pyFAI's own export to ImageD11 writes
+:math:`\text{poni}/p - \frac12`, which is right only without that map. A distortion map and a beam centre are
+therefore one group: a centre is used only with the map, and the map's zero, it was fitted with. Mixing them shifts
+every pixel by :math:`(\frac12, \frac12)`, as a beam centre wrong by half a pixel: at 75 µm pixels and
+:math:`L = 150` mm, :math:`2.5 \times 10^{-4}` rad in a ray's direction, more than the strains measured.
 
 What is left out
 ----------------
@@ -350,3 +551,6 @@ What is left out
 - **The roll of dty** against the rotation axis is taken as zero, and the polarisation plane as normal to
   :math:`\hat{z}_l` (above).
 - **A lens's convergence** is written as a value; working it out from the lens's description is left for later.
+- **ImageD11's half pixel** (above): :func:`anri.io.imaged11.read_spatial` keeps ImageD11's zero, so that centres
+  fitted with it stay right; an ImageD11 centre fitted with an HDF5 map, used with an imported map, must lose half a
+  pixel on each axis. Whether ID11's EDF maps (``e2dx``, ``e2dy``) carry the half pixel depends on how each was made.

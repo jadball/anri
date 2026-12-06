@@ -489,3 +489,39 @@ def dty_and_origin_lab(
     """
     dty_required = find_dty_for_beam_xy(v_sample, k_in_lab, omega, frame)
     return dty_required, origin_lab(v_sample, k_in_lab, omega, frame, dty_required)
+
+
+def lab_rotation(beam: ArrayLike, axis: ArrayLike, nominal: tuple | np.ndarray = (0.0, 0.0, 1.0)) -> np.ndarray:
+    """Return the rotation from another program's lab frame to anri's (:eq:`par-lab`).
+
+    Anri's lab has the beam along x and the rotation axis's part across the beam along the instrument's own axis
+    (``nominal``, across the beam: z for a vertical axis, y for one horizontal across the beam). Rows of the result
+    are anri's x, y and z in the other frame.
+
+    Parameters
+    ----------
+    beam, axis
+        [3] The beam's and the rotation axis's directions in the other frame (normalised here)
+    nominal
+        [3] The instrument's rotation axis in anri's lab at zero offsets: across the beam (its x component 0)
+
+    Returns
+    -------
+    np.ndarray
+        [3, 3] M: a vector v of the other frame is M v in anri's lab
+    """
+    b = np.asarray(beam, np.float64).reshape(3)
+    a = np.asarray(axis, np.float64).reshape(3)
+    m = np.asarray(nominal, np.float64).reshape(3)
+    b, a = b / np.linalg.norm(b), a / np.linalg.norm(a)
+    if abs(m[0]) > 1e-12 or abs(np.linalg.norm(m) - 1.0) > 1e-12:
+        msg = f"the instrument's axis {m.tolist()} must be a unit vector across the beam (x component 0)"
+        raise ValueError(msg)
+    across = a - (a @ b) * b
+    if np.linalg.norm(across) < 1e-6:
+        msg = "the rotation axis is along the beam: the lab's rotation about the beam is undefined"
+        raise ValueError(msg)
+    e3 = across / np.linalg.norm(across)
+    source = np.vstack((b, np.cross(e3, b), e3))  # rows: the beam, the third axis, the axis across the beam
+    target = np.vstack(((1.0, 0.0, 0.0), np.cross(m, (1.0, 0.0, 0.0)), m))
+    return target.T @ source

@@ -1,9 +1,15 @@
 """Proofs of docs/source/theory/parameters.rst: the SI's hc, a group's covariance under a change of units, and the
-rotation about the beam (the detector, the goniometer's stack, the polarisation factor)."""
+rotation about the beam (the detector, the goniometer's stack, the polarisation factor), ImageD11's parameters, and
+other programs' geometry (a detector placed by vectors, another lab, pyFAI's half pixel)."""
 
+import json
+
+import numpy as np
 import sympy as sp
 
-from tests.theory.common import is_zero, rounds_to, rx, ry, rz, vec
+from anri.geom import detector, gonio
+from anri.maths.utils import float64
+from tests.theory.common import agree, cayley, evaluate, is_zero, rng, rounds_to, rx, ry, rz, tol, vec
 
 
 def test_hc():
@@ -146,3 +152,239 @@ def test_imaged11_round_trip():
     assert is_zero(again["distance"] - d) and is_zero(again["y_size"] - ys) and is_zero(again["tilt_x"] - t)
     for w0 in (sp.Rational(-13, 10), sp.Rational(1, 3)):
         assert is_zero(again["wedge"].subs(wedge, w0) - w0)
+
+
+_ORIENTATIONS = [(1, 0, 0, 1), (-1, 0, 0, 1), (1, 0, 0, -1), (-1, 0, 0, -1),
+                 (0, 1, 1, 0), (0, -1, 1, 0), (0, 1, -1, 0), (0, -1, -1, 0)]  # fmt: skip
+
+
+def test_det_basis():
+    """par-det-basis, from frm-det: the steps are frm-det's derivatives in s and f and d_0 its value at (0, 0); for
+    every o-matrix u_s x u_f = -det(O) x, so R x = -det(O) R (u_s x u_f) = -det(O) s_hat x f_hat (a rotation keeps
+    cross products); R_x R_y R_z has R_13 = sin t_y, (-R_12, R_11) = cos t_y (sin t_z, cos t_z) and (-R_23, R_33) =
+    cos t_y (sin t_x, cos t_x); and the linear system's solution is (z_c, y_c, L)."""
+    sym = sp.symbols("s f z_c y_c p_z p_y L t_x t_y t_z o11 o12 o21 o22", real=True)
+    s, f, zc, yc, pz, py, L, tx, ty, tz, o11, o12, o21, o22 = sym
+    v = _det(*sym)
+    R = rx(tx) * ry(ty) * rz(tz)
+    S_s, S_f, d0 = v.diff(s), v.diff(f), v.subs({s: 0, f: 0})
+    assert is_zero(S_s - pz * R * sp.Matrix([0, o21, o11]))
+    assert is_zero(S_f - py * R * sp.Matrix([0, o22, o12]))
+    x = sp.Matrix([1, 0, 0])
+    assert is_zero(d0 - (L * x - zc * S_s - yc * S_f))
+    for o in _ORIENTATIONS:
+        u_s, u_f = sp.Matrix([0, o[2], o[0]]), sp.Matrix([0, o[3], o[1]])
+        det_o = o[0] * o[3] - o[1] * o[2]
+        assert is_zero(u_s.cross(u_f) + det_o * x)
+    assert is_zero(R[0, 2] - sp.sin(ty))
+    assert is_zero(sp.Matrix([-R[0, 1], R[0, 0]]) - sp.cos(ty) * sp.Matrix([sp.sin(tz), sp.cos(tz)]))
+    assert is_zero(sp.Matrix([-R[1, 2], R[2, 2]]) - sp.cos(ty) * sp.Matrix([sp.sin(tx), sp.cos(tx)]))
+    a, b, c = sp.symbols("a b c", real=True)
+    sol = sp.solve(list(a * S_s + b * S_f - c * x + d0), [a, b, c], dict=True)[0]
+    assert is_zero(sp.Matrix([sol[a] - zc, sol[b] - yc, sol[c] - L]))
+
+
+def test_det_basis_code():
+    """detector_from_basis against par-det-basis: frm-det's steps and pixel (0, 0) at known parameters, evaluated
+    exactly, give the parameters back, for every o-matrix (small tilts: the identity's R turns least). Tolerances:
+    lengths through a 3 x 3 solve whose terms are L-sized and whose matrix is well conditioned (unit directions, scaled
+    by p: twice L); the centre is a length over p (twice L / p); the sizes are norms of p-sized steps; tilts are atan2
+    and arcsin of entries <= 1, after a cross product and a normalisation (4)."""
+    sym = sp.symbols("s f z_c y_c p_z p_y L t_x t_y t_z o11 o12 o21 o22", real=True)
+    s, f = sym[:2]
+    r = rng(3)
+    for o in _ORIENTATIONS:
+        vals = dict(zip(sym[2:], [1021.3, 987.6, 75.0, 74.0, 150000.0, *(r.normal(size=3) * 0.02), *o]))
+        v = _det(*sym)
+        steps = [evaluate(v.diff(x).subs(vals), {}).reshape(-1) for x in (s, f)]
+        d0 = evaluate(v.subs({s: 0, f: 0}).subs(vals), {}).reshape(-1)
+        groups = {("z_center", "y_center"): 2 * 150000.0 / 74.0, ("z_size", "y_size"): 2 * 75.0,
+                  ("distance",): 2 * 150000.0, ("tilt_x", "tilt_y", "tilt_z"): 4.0}  # fmt: skip
+        names = dict(zip(("z_center", "y_center", "z_size", "y_size", "distance", "tilt_x", "tilt_y", "tilt_z"),
+                         sym[2:10]))  # fmt: skip
+        for keys, scale in groups.items():
+            want = np.array([float(vals[names[k]]) for k in keys])
+
+            def got(*a: object, keys: tuple = keys) -> np.ndarray:
+                d = detector.detector_from_basis(*a)
+                return np.array([d[k] for k in keys])
+
+            agree(want, got, *steps, d0, **tol(scale))
+        out = detector.detector_from_basis(*steps, d0)
+        assert (out["o11"], out["o12"], out["o21"], out["o22"]) == o
+
+
+def test_lab_import():
+    """par-lab-import: with b = C x and e = C z for any rotation C (Cayley, rational in k), a = alpha b + beta e
+    (beta > 0) and n0 = R_x(gamma) z across the beam, M is orthogonal with det 1 and takes b to x, e to n0 and a to
+    alpha x + beta n0 (par-lab). A vector q normal to b and a is along e x b, and M q is along n0 x x: the offset
+    delta of an axis that misses the beam."""
+    k = vec("k")
+    g, al = sp.symbols("gamma alpha", real=True)
+    be = sp.Symbol("beta", positive=True)
+    C = cayley(k)
+    x, z = sp.Matrix([1, 0, 0]), sp.Matrix([0, 0, 1])
+    b, e = C * x, C * z
+    n0 = rx(g) * z
+    M = sp.Matrix.hstack(x, n0.cross(x), n0) * sp.Matrix.hstack(b, e.cross(b), e).T
+    assert is_zero(M.T * M - sp.eye(3))
+    assert is_zero(M.det() - 1)
+    assert is_zero(M * b - x) and is_zero(M * e - n0)
+    a = al * b + be * e
+    assert is_zero(M * a - (al * x + be * n0))
+    assert is_zero(e.cross(b).dot(b)) and is_zero(e.cross(b).dot(a))  # e x b is normal to both
+    assert is_zero(M * e.cross(b) - n0.cross(x))
+
+
+def test_lab_import_code():
+    """lab_rotation against M = R_x(gamma) C^T (par-lab-import's M for b = C x, e = C z: C^T takes them to x and z,
+    R_x(gamma) takes z to n0 and keeps x). Entries <= 1 through two 3 x 3 products and normalisations."""
+    r = rng(5)
+    for _ in range(3):
+        kv = r.normal(size=3) * 0.4
+        gv = float(r.choice([0.0, 0.5, -1.2, np.pi / 2, np.pi]))
+        k = sp.Matrix([sp.Float(x, 30) for x in kv])
+        C = cayley(k)
+        b, e = C * sp.Matrix([1, 0, 0]), C * sp.Matrix([0, 0, 1])
+        a = sp.Rational(3, 10) * b + sp.Rational(7, 5) * e
+        n0 = rx(sp.Float(gv, 30)) * sp.Matrix([0, 0, 1])
+        want = evaluate(rx(sp.Float(gv, 30)) * C.T, {})
+        args = [evaluate(m, {}).reshape(-1) for m in (b, a, n0)]
+        args[2][0] = 0.0  # across the beam exactly
+        agree(want, gonio.lab_rotation, *args, **tol(1.0, 32))
+
+
+def test_half_pixel():
+    """par-pyfai-spatial: an undistorted pixel d' has its corners at d' p and (d' + 1) p, so their mean over p, less
+    1/2, is d' and the map is zero after the flip (phi(phi(d)) = d); ImageD11's reading (mean over p, less d) is 1/2.
+    And the size: half a 75 um pixel at 150 mm is 2.5e-4 rad."""
+    d, p, N = sp.symbols("d p N", real=True)
+    for flip in (False, True):
+        phi = (lambda u: N - 1 - u) if flip else (lambda u: u)
+        dp = phi(d)  # pyFAI's index of raw pixel d
+        mean = (dp * p + (dp + 1) * p) / 2
+        assert is_zero(phi(mean / p - sp.Rational(1, 2)) - d)
+        assert is_zero(phi(phi(d)) - d)
+    mean = (d * p + (d + 1) * p) / 2
+    assert is_zero(mean / p - d - sp.Rational(1, 2))
+    assert rounds_to(sp.Rational(1, 2) * 75 / 150000, "2.5e-4")
+
+
+def _lab_points(table: dict, pixels: list) -> np.ndarray:
+    """A detector table's pixels in the lab, by frm-det (anri's det_to_lab, checked in test_frames)."""
+    from anri.io import params
+
+    p = params.detector_pars(table)
+    with float64():
+        tr = detector.detector_transforms(*[p[k] for k in ("y_center", "y_size", "tilt_y", "z_center", "z_size",
+                                                          "tilt_z", "tilt_x", "distance", "o11", "o12", "o21", "o22")])  # fmt: skip
+        return np.array([np.asarray(detector.det_to_lab(s, f, *tr)) for s, f in pixels])
+
+
+def _pyfai_page(s, f, n, p, poni, L, rot, flip) -> sp.Matrix:
+    """par-pyfai: pixel (s, f) of the raw image in anri's lab, micrometres (lengths given in metres)."""
+    d = [n[i] - 1 - x if flip[i] else x for i, x in enumerate((s, f))]
+    c1, s1, c2, s2, c3, s3 = (g(r) for r in rot for g in (sp.cos, sp.sin))
+    R1 = sp.Matrix([[1, 0, 0], [0, c1, s1], [0, -s1, c1]])
+    R2 = sp.Matrix([[c2, 0, -s2], [0, 1, 0], [s2, 0, c2]])
+    R3 = sp.Matrix([[c3, -s3, 0], [s3, c3, 0], [0, 0, 1]])
+    t = R3 * R2 * R1 * sp.Matrix([(d[0] + sp.Rational(1, 2)) * p[0] - poni[0], (d[1] + sp.Rational(1, 2)) * p[1] - poni[1], L])
+    return 10**6 * sp.Matrix([t[2], -t[1], t[0]])
+
+
+def test_pyfai_code(tmp_path):
+    """read_poni against par-pyfai: a generic detector's PONI file (version 2.1) for each orientation; the imported
+    detector's pixels (frm-det) where par-pyfai puts them. Lengths of ~L = 0.15 m in micrometres, through
+    detector_from_basis's solve and frm-det's three products: 64 ulps of L."""
+    from anri.io import pyfai
+
+    n, p = (200, 300), (sp.Rational(75, 10**6), sp.Rational(70, 10**6))
+    poni, L = (sp.Rational(71, 10**4), sp.Rational(102, 10**4)), sp.Rational(15, 100)
+    rot = (sp.Rational(2, 100), sp.Rational(-3, 100), sp.Rational(5, 100))
+    pixels = [(3, 7), (150, 120), (190, 280)]
+    for orientation, flip in ((1, (True, True)), (2, (True, False)), (3, (False, False)), (4, (False, True))):
+        config = {"pixel1": 75e-6, "pixel2": 70e-6, "max_shape": list(n), "orientation": orientation}
+        path = tmp_path / f"o{orientation}.poni"
+        path.write_text("poni_version: 2.1\nDetector: Detector\nDetector_config: " + json.dumps(config) +
+                        "\nDistance: 0.15\nPoni1: 0.0071\nPoni2: 0.0102\nRot1: 0.02\nRot2: -0.03\nRot3: 0.05\n"
+                        "Wavelength: 1.5e-11\n")  # fmt: skip
+        tables, spatial = pyfai.read_poni(str(path), "d")
+        assert spatial is None
+        want = np.array([evaluate(_pyfai_page(s, f, n, p, poni, L, rot, flip), {}).reshape(-1) for s, f in pixels])
+        np.testing.assert_allclose(_lab_points(tables["detector"]["d"], pixels), want, **tol(150000.0, 64))
+        assert tables["beam"]["wavelength"]["value"] == 1.5e-11 * 1e10
+
+
+def test_dct_code(tmp_path):
+    """read_parameters against par-dct and par-lab-import: a DCT HDF5 copy with two detectors, a tilted axis and a
+    rotpos off the beam; each imported detector's pixel (s, f) is DCT's pixel (u, v) = (f + 1, s + 1) of gtGeoDet2Lab,
+    in mm, times 1000, less the beam's point nearest the axis, turned by M. Lengths of ~1e5 um through the import's
+    solve and frm-det: 64 ulps of 2e5."""
+    import h5py
+
+    from anri.io import dct
+
+    beam, rotdir = np.array([1.0, 0.0, 0.0]), np.array([0.01, 0.0, -1.0]) / np.hypot(0.01, 1.0)
+    rotpos = np.array([0.3, 0.02, 1.0])  # mm: 20 um off the beam along y
+    dets = [{"pixelsizeu": 0.0014, "pixelsizev": 0.0014, "detsizeu": 2048.0, "detsizev": 2048.0, "detrefu": 1024.5,
+             "detrefv": 1024.5, "detrefpos": np.array([100.0, 0.5, -0.3]), "detdiru": np.array([0.0, -1.0, 0.0]),
+             "detdirv": np.array([0.0, 0.0, -1.0])},
+            {"pixelsizeu": 0.075, "pixelsizev": 0.075, "detsizeu": 1000.0, "detsizev": 800.0, "detrefu": 500.5,
+             "detrefv": 400.5, "detrefpos": np.array([300.0, 10.0, 100.0]),
+             "detdiru": np.array([0.0, np.cos(0.01), np.sin(0.01)]), "detdirv": np.array([0.0, -np.sin(0.01), np.cos(0.01)])}]  # fmt: skip
+    path = str(tmp_path / "parameters.h5")
+    with h5py.File(path, "w") as h:
+        h["acq/energy"] = 40.0
+        h["labgeo/beamdir"], h["labgeo/rotdir"], h["labgeo/rotpos"] = beam, rotdir, rotpos
+        h["labgeo/labunit"] = "mm"
+        for i, g in enumerate(dets):
+            for k, v in g.items():
+                h[f"detgeo/{i + 1:04d}/{k}"] = v
+    tables = dct.read_parameters(path, (0.0, 0.0, -1.0))
+    M = gonio.lab_rotation(beam, rotdir, (0.0, 0.0, -1.0))
+    r = 1000.0 * rotpos
+    t = (r @ beam - (rotdir @ beam) * (r @ rotdir)) / (1.0 - (rotdir @ beam) ** 2)
+    c = t * beam
+    assert abs(tables["gonio"]["axis"]["offset"]["value"] - (M @ (r - c))[1] * -1.0) < 1e-9  # n0 x x = -y
+    pixels = [(0, 0), (17, 900), (799, 3)]
+    for name, g in zip(("dct_0001", "dct_0002"), dets):
+        want = []
+        for s, f in pixels:
+            u, v = f + 1, s + 1
+            lab = g["detrefpos"] + (u - g["detrefu"]) * g["pixelsizeu"] * g["detdiru"]
+            lab = lab + (v - g["detrefv"]) * g["pixelsizev"] * g["detdirv"]
+            want.append(M @ (1000.0 * lab - c))
+        np.testing.assert_allclose(_lab_points(tables["detector"][name], pixels), want, **tol(4e5, 64))
+    assert rounds_to(sp.Float(tables["beam"]["wavelength"]["value"], 30) * 40, "12.39841984332003")
+
+
+def test_imaged11_code():
+    """import_pars and export_pars against par-imaged11 and par-imaged11-chi (the _import helper, proved above): the
+    lengths scaled by the unit, the tilt_x and the axis; then the export of the import gives the file back with chi
+    0, and with chi the same geometry (the detector's pixels and the axis's direction)."""
+    from anri.io import imaged11
+
+    pars = {"distance": 150.0, "y_size": 0.075, "z_size": 0.075, "y_center": 1024.3, "z_center": 1011.7,
+            "tilt_x": 0.001, "tilt_y": -0.002, "tilt_z": 0.003, "o11": 1, "o12": 0, "o21": 0, "o22": -1,
+            "wedge": 0.3, "chi": 0.0, "wavelength": 0.2}  # fmt: skip
+    for chi in (0.0, 0.7):
+        p = pars | {"chi": chi}
+        tables = imaged11.import_pars(p, "mm", "eiger")
+        want = _import({k: sp.Float(p[k], 30) for k in ("distance", "y_size", "tilt_x")} |
+                       {"wedge": sp.rad(sp.Float(p["wedge"], 30)), "chi": sp.rad(sp.Float(chi, 30))}, 1000)  # fmt: skip
+        table = tables["detector"]["eiger"]
+        assert abs(table["pose"]["distance"]["value"] - float(want["L"])) <= 4 * 150000.0 * 2.2e-16
+        assert abs(table["pose"]["tilts"]["value"][0] - float(want["t_x"])) <= 16 * 2.2e-16
+        direction = tables["gonio"]["axis"]["direction"]["value"]
+        assert abs(np.arcsin(direction[0]) - float(want["w"])) <= 16 * 2.2e-16 and direction[1] == 0.0
+        back = imaged11.export_pars(tables, "eiger", "mm")
+        if chi == 0.0:
+            for k in ("distance", "y_size", "tilt_x", "wedge", "y_center", "z_center"):
+                assert abs(back[k] - p[k]) <= 16 * 2.2e-16 * max(1.0, abs(p[k])), k
+        again = imaged11.import_pars(back, "mm", "eiger")
+        np.testing.assert_allclose(_lab_points(again["detector"]["eiger"], [(0, 0), (2000, 100)]),
+                                   _lab_points(table, [(0, 0), (2000, 100)]), **tol(3e5, 64))  # fmt: skip
+    horizontal = imaged11.import_pars(pars, "mm", "eiger", axis=(0.0, 1.0, 0.0))  # ImageD11's z onto y: tilt_x - 90
+    assert abs(horizontal["detector"]["eiger"]["pose"]["tilts"]["value"][0] - (0.001 - np.pi / 2)) <= 16 * 2.2e-16
+    np.testing.assert_allclose(horizontal["gonio"]["axis"]["direction"]["value"][1:], [np.cos(np.radians(0.3)), 0.0],
+                               rtol=0, atol=16 * 2.2e-16)  # fmt: skip
