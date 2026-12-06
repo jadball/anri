@@ -8,7 +8,7 @@ import mpmath as mp
 import numpy as np
 import sympy as sp
 
-from tests.gonio import nscope_pars
+from tests.gonio import nscope_frame, nscope_pars
 from tests.theory.common import (
     EPS,
     agree,
@@ -630,7 +630,7 @@ def test_candidates_background_code():
     om = jnp.asarray([[12.6, 101.3, 260.9], [44.0, 190.7, 300.2]], jnp.float32)
     pred = (eta, om, jnp.ones((2, 3), bool), jnp.asarray([[1.3, 0.7, 2.1], [0.9, 1.6, 0.5]], jnp.float32))
     ring_j = jnp.asarray([0, 1, 1], jnp.int32)
-    scan = {"y0": 0.0, "dty0": -4.0, "ystep": 1.0, "n_rows": 9, "om0": 0.0}
+    scan = {"y0": 0.0, "dty0": -4.0, "ystep": 1.0, "n_rows": 9, "om0": 0.0, "frame": nscope_frame()}
     dims = (10.0, 10.0, 36, 36)
     n_cells = 2 * 36 * 36 * 9
     pos = pad_voxels(jnp.asarray([[1.3, -0.7, 0.0], [-2.2, 0.4, 0.0], [0.6, 2.5, 0.0]], jnp.float32), 4)
