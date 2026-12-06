@@ -20,7 +20,7 @@ grain_ubi, step), voxel_size=step, lattice=..., space_group=..., phase=...)`, 4 
 "grain_ubi"); a TensorMap whose grains each have one UBI is read as one too, but its whole UBI map is read to check
 that. It assumes no orientation spread and one strain per grain, so use it only where that holds. Render it with
 `--splat`, and a box beam's rotation with `--frames-per-call` (e.g. 100).
-`<pars>` is an anri parameter file (`.toml`) or ImageD11's `.par` or `pars.json`. Every option is the stage
+`<pars>` is an anri parameter file (`.toml`; `python -m anri.io import` converts ImageD11's files). Every option is the stage
 function's; `--params <file.toml>` gives them too, as with the indexer: its `[gonio]` instrument and roles, its
 `[phases]`, the file itself as `<pars>` if it has `[beam]` or `[detector]`, and each stage's table (`[prepare]`,
 `[render]`, `[assemble]`); the command line wins over it. The beam and the detector are never assumed: prepare takes

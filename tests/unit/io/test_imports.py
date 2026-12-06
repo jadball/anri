@@ -211,3 +211,28 @@ def test_gonio_offsets(tmp_path):
     offs = params.gonio_offsets(dct.read_parameters(path, (0, 0, 1))["gonio"], inst, "rot", "tilt_y", "dty")
     assert offs["dty"]["value"] == pytest.approx(20.0, abs=1e-9)  # -y0: the axis is at dty - y0 = 20 um at dty 0
     assert offs["tilt_y"]["value"] == 0.0
+
+
+def test_length_unit_issue_70(tmp_path):
+    """Issue #70: ImageD11's lengths have no unit (distance and pixel size only scale together), while anri places
+    detector and voxels in one lab frame in micrometres (attenuation, parallax). The same geometry written in mm and
+    in um, imported each with its unit, gives the stages the same geometry; a stage reads no .par itself."""
+    um = {"distance": 150000.0, "y_size": 75.0, "z_size": 75.0, "y_center": 1030.0, "z_center": 1110.0,
+          "tilt_x": 1e-3, "tilt_y": -2e-3, "tilt_z": 3e-3, "o11": -1, "o12": 0, "o21": 0, "o22": -1,
+          "wavelength": 0.2, "wedge": 0.0, "chi": 0.0}  # fmt: skip
+    mm = {**um, "distance": 150.0, "y_size": 0.075, "z_size": 0.075}
+    got = []
+    for unit, pars in (("um", um), ("mm", mm)):
+        folder = tmp_path / unit
+        pj = imaged11.write_pars(str(folder), pars, {})
+        with pytest.raises(ValueError, match="anri.io import"):
+            params.load_geometry(pj, "ESRF_ID11_NSCOPE", "rot", "dty")
+        tables = imaged11.import_files(pj, unit, "eiger", "ESRF_ID11_NSCOPE", "rot", "dty")
+        path = folder / "geometry.toml"
+        path.write_text(params.dumps_tables(params.relative(tables, str(folder))))
+        got.append(params.load_geometry(str(path), "ESRF_ID11_NSCOPE", "rot", "dty")["pars"])
+    for k in ("distance", "y_size", "z_size"):  # in micrometres from both: mm x 1e3 rounds by at most an ulp
+        assert got[1][k] == pytest.approx(got[0][k], rel=2 * np.finfo(float).eps), k
+    assert got[0]["distance"] == 150000.0
+    assert {k: got[1][k] for k in got[0] if k not in ("distance", "y_size", "z_size")} == {
+        k: got[0][k] for k in got[0] if k not in ("distance", "y_size", "z_size")}

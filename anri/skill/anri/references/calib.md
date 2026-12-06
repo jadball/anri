@@ -6,16 +6,18 @@ the distance and models each peak's parallax. Option defaults are in `python -m 
 guide "How to calibrate the geometry" runs the whole chain with a plot for each choice.
 
 ```
-python -m anri.calib rings <..._dataset.h5 | image> [--parfile pars.json]   # -> <sample>_<dataset>_rings.h5
-python -m anri.calib pars <..._rings.h5> <folder>                          # -> <folder>/pars.json, to index with
-python -m anri.index histogram <analysisroot> <sample> <dataset> --parfile <folder>/pars.json \
+python -m anri.io import <pars.json> --length-unit um --detector eiger --instrument ESRF_ID11_NSCOPE --omega rot \
+    --dty dty --dataset <..._dataset.h5> --out start.toml                   # once: ImageD11's start, if that is all there is
+python -m anri.calib rings <..._dataset.h5 | image> --parfile start.toml    # -> <sample>_<dataset>_rings.h5
+python -m anri.calib params <..._rings.h5> rings.toml                       # the fitted pose, on start.toml as its base
+python -m anri.index histogram <analysisroot> <sample> <dataset> --parfile rings.toml \
     --instrument ESRF_ID11_NSCOPE --omega rot --dty dty
 python -m anri.index search <..._histogram.h5>
 python -m anri.index filter <..._search.h5>
 python -m anri.index fit <..._filter.h5> --refine-to 0 --levels 0          # the grid's orientations
 python -m anri.calib fit <..._fit.h5>                                      # -> <...>_calib.h5
-python -m anri.calib pars <..._calib.h5> <folder>                          # the calibrated pars.json
-python -m anri.calib params <..._calib.h5> <calib.toml>                    # or as an anri parameter file
+python -m anri.calib params <..._calib.h5> calib.toml                     # the calibrated parameter file
+python -m anri.calib pars <..._calib.h5> <folder>                          # ImageD11's files, for ImageD11 only
 python -m anri.calib show <any stage file> --log
 ```
 
@@ -93,15 +95,11 @@ the renderer reads. It needs the geometry only roughly (each spot's radial direc
 
 ## Report
 
-The calib file, the commands that remake it from the dataset (`anri.calib.stages.commands`: rings, pars, the
-indexer's run and fit; `pars.json` names the file it was written from, so the indexer's histogram stage links the
-rings into the chain), the `pars.json` written from it (`anri.calib.stages.write_pars`, as `python -m anri.calib
-pars`, with the phase's CIF at the calibrated lattice beside it when the lattice scale was free), the free parameters
-with their errors, the
-residual and strain-left checks above, and any `WARNING` in the log. `python -m anri.calib params` writes the
-calibration as an anri parameter file instead (`anri.calib.stages.write_params`): the detector's pose (and the
-wavelength, if free) as fitted groups with their su and correlation, on the start's parameter file as its base, or
-the whole geometry if the start was ImageD11's (then `--detector` names the detector); index with it as `--parfile`,
-and the histogram links the calibration as its source. Then index again with the new `pars.json`
-(`--parfile`), and its `<phase>.cif` in `[phases]` if the lattice scale was free: the map was made with the old
-geometry.
+The calib file, the commands that remake it from the dataset (`anri.calib.stages.commands`), the parameter file
+written from it (`python -m anri.calib params`, `anri.calib.stages.write_params`: the detector's pose, and the
+wavelength if free, as fitted groups with their su and correlation, on the start's parameter file as its base; a free
+lattice scale as the phase's CIF at the calibrated lattice beside it, in `[phases]`), the free parameters with their
+errors, the residual and strain-left checks above, and any `WARNING` in the log. Index with it as `--parfile`: the
+histogram links the calibration as its source. Then index again with it: the map was made with the old geometry.
+`python -m anri.calib pars` writes ImageD11's `pars.json` and `.par` files for ImageD11's own tools; anri's stages do
+not read them.
