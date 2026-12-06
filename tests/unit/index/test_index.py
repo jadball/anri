@@ -296,7 +296,7 @@ class TestOccupancy(unittest.TestCase):
         from anri.crystal.lattice import U_B_to_UBI
         from anri.diffract.factors import lorentz, polarisation
         from anri.fwd.peak import hkl_to_k_omega
-        from anri.geom.gonio import default_frame
+        from anri.io.imaged11 import geometry_frame
 
         c, B, _ = iron()
         rings = ix.data.ring_table(*c, PARS["wavelength"], 2)
@@ -305,7 +305,7 @@ class TestOccupancy(unittest.TestCase):
         hkls = jnp.asarray(rings["hkls"])
         _, _, ok, lp = ix.search.predict(U, jnp.asarray(B, jnp.float32), hkls, geom)
         ubi = U_B_to_UBI(U[:1], jnp.asarray(B, jnp.float32))[0]  # as predict builds it
-        frame = default_frame(geom["wedge"], geom["chi"], 0.0)
+        frame = geometry_frame(geom["wedge"], geom["chi"], 0.0)
         k_in, k_out, _, _ = hkl_to_k_omega(ubi, hkls[0], 1.0, geom["wavelength"], geom["k_in_lab"], 0.0, 0.0, frame)
         axis = frame["R_L"][:, 2]
         L, P = float(lorentz(k_in, k_out, axis)), float(polarisation(k_in, k_out, geom["pol_factor"]))
@@ -475,7 +475,7 @@ class TestOccupancy(unittest.TestCase):
         rng = np.random.default_rng(3)
         pos = jnp.asarray(np.column_stack([rng.uniform(-5, 5, (6, 2)), np.zeros(6)]), jnp.float32)
         om = jnp.asarray(rng.uniform(-180, 180, (6, 1, 1)), jnp.float32)
-        frame = anri.geom.gonio.default_frame(wedge, chi, y0)
+        frame = anri.io.imaged11.geometry_frame(wedge, chi, y0)
         dty = anri.geom.gonio.find_dty_for_beam_xy(pos[:, None, None, :], k, om, frame)[:, 0, 0]
         for v, o, d in zip(pos, om[:, 0, 0], dty):
             across = anri.geom.beam.beam_offsets(anri.geom.gonio.scan_to_lab(v, frame, o, d), k)[0]
@@ -1037,9 +1037,10 @@ class TestDiscMask(unittest.TestCase):
         """A square sample poking out of the disc is recovered from its projections, corners outside the disc too."""
         import jax.numpy as jnp
 
-        from anri.geom.gonio import default_frame, find_dty_for_beam_xy
+        from anri.geom.gonio import find_dty_for_beam_xy
+        from anri.io.imaged11 import geometry_frame
 
-        frame = default_frame(0.0, 0.0, 0.0)
+        frame = geometry_frame(0.0, 0.0, 0.0)
         scan = {"y0": 0.0, "dty0": -20.0, "ystep": 1.0, "n_rows": 41, "om0": -90.0}
         nr, n_o, b_o = ix.mask.voxel_grid(scan, 0.0), 180, 1.0
         pos = np.asarray(anri.geom.scan.recon_positions(nr, 1.0))

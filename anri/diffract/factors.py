@@ -227,7 +227,7 @@ def lorentz_polarisation(
         [3] Incoming and outgoing wave-vectors in the lab frame (any length), e.g. from
         :func:`anri.fwd.peak.hkl_to_k_omega`
     frame
-        The scan's frame (:func:`anri.geom.gonio.scan_frame`, :func:`anri.geom.gonio.default_frame`): ``R_L`` tilts
+        The scan's frame (:func:`anri.geom.gonio.scan_frame`, :func:`anri.geom.instrument.frame`): ``R_L`` tilts
         the rotation axis
     pol_factor
         Degree of horizontal polarisation, see :func:`polarisation`

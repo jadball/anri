@@ -113,6 +113,37 @@ def gonio_from_pars(pars: dict, y0: float) -> dict:
     }
 
 
+# ImageD11's goniometer, as its parameter files describe it (frm-stack): dty along y, then wedge about y (in anri's sign:
+# ImageD11's own wedge is about -y, so gonio_from_pars negates it), chi about x and omega about z, pivots at the origin.
+# Not a beamline's instrument: the stack an ImageD11 geometry's wedge, chi and y0 are offsets of.
+INSTRUMENT = anri.geom.instrument.check({"name": "ImageD11", "stages": [
+    {"motor": "dty", "kind": "translation", "axis": [0, 1, 0]},
+    {"name": "wedge", "kind": "rotation", "axis": [0, 1, 0]},
+    {"name": "chi", "kind": "rotation", "axis": [1, 0, 0]},
+    {"motor": "omega", "kind": "rotation", "axis": [0, 0, 1]},
+]})  # fmt: skip
+
+
+def geometry_frame(wedge: ArrayLike, chi: ArrayLike, y0: ArrayLike) -> dict:
+    """Return the scan's frame of an ImageD11 geometry: :data:`INSTRUMENT` with these offsets (:eq:`frm-stack`).
+
+    Parameters
+    ----------
+    wedge, chi
+        Degrees, in anri's sign (:func:`gonio_from_pars`)
+    y0
+        The dty reading at which the untilted rotation axis crosses the beam
+
+    Returns
+    -------
+    frame: dict
+        As :func:`anri.geom.instrument.frame`: ``R_L`` is ``W C``, ``t_L`` is ``(0, -y0, 0)``, ``d`` is y and ``A`` the
+        identity
+    """
+    q = anri.geom.instrument.offsets(INSTRUMENT, {"dty": -jnp.asarray(y0), "wedge": wedge, "chi": chi})
+    return anri.geom.instrument.frame(INSTRUMENT, q, "omega", "dty")
+
+
 def beam_from_pars(pars: dict, k_in_lab: ArrayLike | None = None) -> dict:
     """Beam from ImageD11 parameters: ``wavelength`` (angstrom), and a direction.
 

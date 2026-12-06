@@ -173,3 +173,41 @@ def test_poni_pointer(tmp_path):
     assert table["shape"] == [6, 8]
     dx, dy = spatial.read(table["spatial"], shape=table["shape"])
     assert dx.shape == (6, 8) and not dx.any() and not dy.any()
+
+
+def test_gonio_offsets(tmp_path):
+    """An imported axis as offsets of NSCOPE's stages: with ImageD11's wedge and chi, the NSCOPE frame turns the
+    sample as ImageD11's stack does, up to one turn about the beam (par-roll-stack: a constant rotation about x, the
+    same at every omega); DCT's axis offset goes on dty."""
+    from anri.geom import instrument
+
+    inst = instrument.load("NSCOPE")
+    pars = {"distance": 150.0, "y_size": 0.075, "z_size": 0.075, "y_center": 1.0, "z_center": 1.0, "tilt_x": 0.0,
+            "tilt_y": 0.0, "tilt_z": 0.0, "o11": 1, "o12": 0, "o21": 0, "o22": -1, "wavelength": 0.2,
+            "wedge": 3.0, "chi": 2.0}  # fmt: skip
+    tables = imaged11.import_pars(pars, "mm", "d")
+    offs = params.gonio_offsets(tables["gonio"], inst, "rot", "tilt_y", "dty")
+    assert sorted(offs) == ["rot", "tilt_y"]  # ImageD11 gives no axis offset: y0 is the DataSet's
+    q = np.array(instrument.offsets(inst, {k: v["value"] for k, v in offs.items()}))
+    new = instrument.frame(inst, q, "rot", "dty")
+    old = imaged11.geometry_frame(-pars["wedge"], pars["chi"], 0.0)
+    turns = [np.asarray(gonio.scan_rotation(new, om)) @ np.asarray(gonio.scan_rotation(old, om)).T
+             for om in (0.0, 70.0, 200.0)]  # fmt: skip
+    for Q in turns:
+        np.testing.assert_allclose(Q, turns[0], rtol=0, atol=1e-6)
+        np.testing.assert_allclose(Q[:, 0], [1.0, 0.0, 0.0], rtol=0, atol=1e-6)  # a turn about the beam
+    assert abs(turns[0][2, 1]) > 1e-3  # chi made one
+
+    import h5py
+
+    d = _dct_fields(1)
+    path = str(tmp_path / "p.h5")
+    with h5py.File(path, "w") as h:
+        h["acq/energy"] = 43.0
+        for k, v in (d["labgeo"] | {"rotpos": np.array([0.0, 0.02, 0.0])}).items():  # the axis 20 um along y
+            h[f"labgeo/{k}"] = v
+        for k, v in d["detgeo"][0].items():
+            h[f"detgeo/{k}"] = v
+    offs = params.gonio_offsets(dct.read_parameters(path, (0, 0, 1))["gonio"], inst, "rot", "tilt_y", "dty")
+    assert offs["dty"]["value"] == pytest.approx(20.0, abs=1e-9)  # -y0: the axis is at dty - y0 = 20 um at dty 0
+    assert offs["tilt_y"]["value"] == 0.0

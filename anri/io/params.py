@@ -514,3 +514,37 @@ def detector_pars(table: dict) -> dict:
     return {"distance": float(value_in(pose["distance"], "um")), "y_center": y_c, "z_center": z_c, "y_size": y_size,
             "z_size": z_size, "tilt_x": tilt_x, "tilt_y": tilt_y, "tilt_z": tilt_z, "o11": o11, "o12": o12,
             "o21": o21, "o22": o22}  # fmt: skip
+
+
+def gonio_offsets(gonio: dict, inst: dict, omega: str, tilt: str, dty: str | None = None) -> dict:
+    """Return an imported ``[gonio.axis]`` table as offsets of an instrument's stages by name (:eq:`frm-axis-tilt`).
+
+    Parameters
+    ----------
+    gonio
+        An importer's ``gonio`` table (:func:`anri.io.imaged11.import_pars`, :func:`anri.io.dct.read_parameters`):
+        ``axis.direction``, and optionally ``axis.offset`` (where the axis passes the beam) and ``axis.sample_turn``
+        (:eq:`par-roll-stack`'s turn of the sample about the axis, which becomes the ``omega`` stage's offset)
+    inst
+        The instrument (:func:`anri.geom.instrument.load`); its other stages are taken to read zero
+    omega, tilt, dty
+        The names of the stages playing ω, the tilt below it that holds the axis's direction, and dty (for
+        ``axis.offset``; None to leave dty's offset out)
+
+    Returns
+    -------
+    dict
+        The ``[gonio.offsets]`` table: stage name to a quantity (degrees or micrometres, source "imported")
+    """
+    from anri.geom import instrument
+
+    axis = gonio["axis"]
+    offset = float(value_in(axis["offset"], "um")) if "offset" in axis else 0.0
+    got = instrument.axis_offsets(inst, value_in(axis["direction"], "1"), omega, tilt,
+                                  dty if "offset" in axis else None, offset)  # fmt: skip
+    out = {tilt: quantity(got[tilt], "deg", "imported")}
+    if dty is not None and "offset" in axis:
+        out[dty] = quantity(got[dty], "um", "imported")
+    if "sample_turn" in axis:
+        out[omega] = quantity(float(value_in(axis["sample_turn"], "deg")), "deg", "imported")
+    return out

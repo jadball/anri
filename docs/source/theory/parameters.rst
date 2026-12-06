@@ -165,6 +165,11 @@ is :math:`o = -y_0`, and y0 = 12.3 µm is written ``dty = { value = -12.3, unit 
 one way to give it. It changes whenever the beam or the rotation axis moves (a lens moved in and out, a stage moved),
 so it is written per block.
 
+An importer gives another program's rotation axis as ``[gonio.axis]`` (its direction, and where it passes the beam);
+:func:`anri.io.params.gonio_offsets` writes it as ``[gonio.offsets]`` of an instrument's stages, by
+:eq:`frm-axis-tilt`: the angle of the tilt below ``omega`` that holds the direction, the offset on ``dty``, and the
+turn of the sample (:eq:`par-roll-stack`) on ``omega``.
+
 Several detectors
 -----------------
 

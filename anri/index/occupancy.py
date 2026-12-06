@@ -22,10 +22,10 @@ from jax.scipy.special import gammainc, gammaincc, gammaln, xlogy
 from jax.typing import ArrayLike
 
 from anri.geom.beam import beam_basis, chord_lookup, chord_table, chord_table_error, chord_weight
-from anri.geom.gonio import default_frame, find_dty_for_beam_xy, wrap_omega
+from anri.geom.gonio import find_dty_for_beam_xy, wrap_omega
 from anri.geom.paths import edge_distances, ray_directions, transmission
 from anri.geom.scan import recon_positions
-from anri.io.imaged11 import PIXELS_IN_SPOT
+from anri.io.imaged11 import PIXELS_IN_SPOT, geometry_frame
 
 from .data import coverage_at, eta_omega_corners, omega_bin, scan_beam
 
@@ -304,7 +304,7 @@ def system(
     use = use & real[:, None, None]
     pos = jnp.where(real[:, None], pos, 0.0)
     k_in, wedge, chi = scan_beam(scan)
-    frame = default_frame(wedge, chi, scan["y0"])
+    frame = geometry_frame(wedge, chi, scan["y0"])
     if pos.shape[1] > 3:  # absorption: each voxel's edge distances follow its position
         k, e_h, e_v = beam_basis(k_in)
         tth = jnp.radians(jnp.asarray(scan["ring_tth"]))[ring_j][..., None]

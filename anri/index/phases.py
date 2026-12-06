@@ -19,7 +19,7 @@ import numpy as np
 from jax.typing import ArrayLike
 
 from anri.diffract.factors import lorentz, polarisation
-from anri.geom.gonio import default_frame, sample_to_lab
+from anri.io.imaged11 import geometry_frame
 
 from .data import omega_bin, pixel_angles
 from .mask import voxel_rows
@@ -142,7 +142,7 @@ def inverse_lp(slow: jax.Array, fast: jax.Array, geom: dict) -> jax.Array:
     """
     p = geom["det_origin_lab"] + slow[:, None] * geom["s_step_lab"] + fast[:, None] * geom["f_step_lab"]
     k_in = geom["k_in_lab"]
-    axis = sample_to_lab(jnp.array([0.0, 0.0, 1.0], p.dtype), 0.0, geom["wedge"], geom["chi"], 0.0, 0.0)
+    axis = geometry_frame(geom["wedge"], geom["chi"], 0.0)["R_L"][:, 2].astype(p.dtype)  # W C z
 
     def one(k: jax.Array) -> jax.Array:
         lo_ = jnp.where(geom.get("lorentz", 1.0) > 0, lorentz(k_in, k, axis), 1.0)
@@ -219,7 +219,7 @@ def project(rho: jax.Array, pos: jax.Array, om: jax.Array, ddty: jax.Array, geo:
         [n_p, n_o, n_k]
     """
     k_in, wedge, chi, y0, dty0, ystep = geo
-    frame = default_frame(wedge, chi, y0)
+    frame = geometry_frame(wedge, chi, y0)
 
     def step(_: None, od: tuple) -> tuple:
         o, d = od
@@ -238,7 +238,7 @@ def project(rho: jax.Array, pos: jax.Array, om: jax.Array, ddty: jax.Array, geo:
 def backproject(r: jax.Array, pos: jax.Array, om: jax.Array, ddty: jax.Array, geo: tuple, n_k: int) -> jax.Array:
     """Back-project onto voxels, the adjoint of :func:`project`: [n_p, n_o, n_k] -> [n_p, Nv]."""
     k_in, wedge, chi, y0, dty0, ystep = geo
-    frame = default_frame(wedge, chi, y0)
+    frame = geometry_frame(wedge, chi, y0)
 
     def step(acc: jax.Array, rod: tuple) -> tuple:
         ro, o, d = rod

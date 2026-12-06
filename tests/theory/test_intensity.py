@@ -19,8 +19,8 @@ import sympy as sp
 from anri.diffract.factors import lorentz, polarisation, polarisation_extinction
 from anri.fwd.render import _beam_fold, _dty_at, _frame_weights, make_row
 from anri.geom.beam import beam_offsets, beam_weight, chord_weight
-from anri.geom.gonio import default_frame
 from anri.geom.paths import path_lengths, transmission
+from anri.io.imaged11 import geometry_frame
 from anri.maths.utils import float64, ramp_integral, ramp_integral2
 from tests.theory.common import (
     EPS,
@@ -297,7 +297,7 @@ def test_lorentz_polarisation_code():
         want = float(evaluate(L * P, dict(zip(k, v))))
         # as test_lorentz_code and test_polarisation_code (|sin eta| > 0.2), and the axis's two rotations: 64 + 64 ulps
         with float64():
-            got = float(lorentz_polarisation(jnp.array([1.0, 0, 0]), jnp.asarray(v), default_frame(w, ch, 0.0), p))
+            got = float(lorentz_polarisation(jnp.array([1.0, 0, 0]), jnp.asarray(v), geometry_frame(w, ch, 0.0), p))
         np.testing.assert_allclose(got, want, rtol=128 * EPS, atol=0)
 
 
@@ -860,7 +860,7 @@ def test_ray_directions_code():
             V = sp.Matrix([sp.Float(x, 30) for x in v])
             out.append(evaluate(M * V / sp.sqrt(V.dot(V)), {}).reshape(3))
     with float64():
-        frame = default_frame(wedge, chi, 0.0)
+        frame = geometry_frame(wedge, chi, 0.0)
     d_in, d_out = ray_directions(k_in, k_out, om, frame)
     # float32 by design: unit vectors through three rotations and a normalisation, 16 ulps of 1 in float32
     e32 = float(np.finfo(np.float32).eps)

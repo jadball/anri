@@ -11,10 +11,6 @@ from anri.geom import gonio, instrument
 jax.config.update("jax_enable_x64", True)
 
 
-def _index(inst: dict, motor: str) -> int:
-    return [s["motor"] for s in inst["stages"]].index(motor)
-
-
 class TestInstrument(unittest.TestCase):
     def test_load(self):
         for name in instrument.INSTRUMENTS:
@@ -36,6 +32,7 @@ class TestInstrument(unittest.TestCase):
             unit = "mm"
 
             [[stage]]
+            name = "tilt"
             kind = "rotation"
             axis = [1, 0, 0]
 
@@ -54,6 +51,7 @@ class TestInstrument(unittest.TestCase):
         self.assertEqual(got["name"], "one")
         self.assertEqual(got["stages"][0]["unit"], "mm")
         self.assertIsNone(got["stages"][1]["motor"])
+        self.assertEqual([st["name"] for st in got["stages"]], ["y", "tilt", "om"])
         self.assertEqual(got["stages"][2]["pivot"], [0.0, 0.0, 0.0])
         self.assertTrue(got["stages"][2]["optional"])
         for bad in (
@@ -71,6 +69,9 @@ class TestInstrument(unittest.TestCase):
             [y, {**om, "axis": [0, 0, 2]}],  # not a unit axis
             [y, {**om, "unit": "mm"}],  # a length unit on a rotation
             [y, om, {**y}],  # a repeated motor
+            [y, {"kind": "rotation", "axis": [1, 0, 0]}, om],  # no motor and no name
+            [y, {**om, "name": "omega"}],  # a motor and a name
+            [y, {"name": "om", "kind": "rotation", "axis": [1, 0, 0]}, om],  # a name repeating a motor
             [{**y, "pivot": [1, 0, 0]}, om],  # a translation with a pivot
             [{**y, "kind": "screw"}, om],  # an unknown kind
         ):
@@ -99,9 +100,55 @@ class TestInstrument(unittest.TestCase):
         inst = instrument.load("TDXRD")
         pos = {s["motor"]: 0.0 for s in inst["stages"] if s["motor"]}
         q = instrument.readings(inst, {**pos, "samtz": 0.002, "difftz": -0.001}, skip=("diffrz", "diffty"))  # mm
-        f = gonio.scan_frame(instrument.stack(inst), jnp.asarray(q), _index(inst, "diffrz"), _index(inst, "diffty"))
+        f = instrument.frame(inst, q, "diffrz", "diffty")
         np.testing.assert_allclose(f["t_A"], [0.0, 0.0, 2.0], atol=1e-12)  # above omega: A
         np.testing.assert_allclose(f["t_L"], [0.0, 0.0, -1.0], atol=1e-12)  # below: L
+
+        g = gonio.scan_frame(instrument.stack(inst), jnp.asarray(q), instrument.index(inst, "diffrz"),
+                             instrument.index(inst, "diffty"))  # fmt: skip
+        for k in f:
+            np.testing.assert_array_equal(f[k], g[k])
+
+    def test_offsets(self):
+        """Offsets by stage name; an unknown name is refused; a traced offset goes through frame (a fit varies it)."""
+        inst = instrument.load("NSCOPE")
+        o = instrument.offsets(inst, {"dty": -12.5, "tilt_y": 0.25})
+        self.assertEqual(o[instrument.index(inst, "dty")], -12.5)
+        self.assertEqual(o[instrument.index(inst, "tilt_y")], 0.25)
+        self.assertEqual(sum(1 for x in o if x != 0.0), 2)
+        with self.assertRaises(KeyError):
+            instrument.offsets(inst, {"wedge": 1.0})
+        with self.assertRaises(KeyError):
+            instrument.index(inst, "diffrz")
+        zero = np.zeros(len(inst["stages"]))
+
+        def t_L(y0: jax.Array) -> jax.Array:
+            q = zero + jnp.stack(instrument.offsets(inst, {"dty": -y0}))
+            return instrument.frame(inst, q, "rot", "dty")["t_L"][1]
+
+        self.assertEqual(float(jax.grad(t_L)(3.0)), -1.0)  # t_L = (0, -y0, 0)
+
+    def test_omega_offset(self):
+        """The scanned stage's offset is in A: the frame takes its reading (frm-reduce)."""
+        inst = instrument.load("NSCOPE")
+        q = np.array(instrument.offsets(inst, {"rot": 30.0}))
+        v = jnp.array([1.0, 2.0, 3.0])
+        a = gonio.scan_to_lab(v, instrument.frame(inst, q, "rot", "dty"), 10.0, 0.0)
+        b = gonio.scan_to_lab(v, instrument.frame(inst, 0 * q, "rot", "dty"), 40.0, 0.0)
+        np.testing.assert_allclose(a, b, rtol=0, atol=1e-13)
+
+    def test_axis_offsets(self):
+        """axis_offsets refuses an axis the tilt cannot reach, a tilt above omega and a dty above a rotation."""
+        inst = instrument.load("NSCOPE")
+        got = instrument.axis_offsets(inst, [0.0, 0.0, 1.0], "rot", "tilt_y", "dty", 5.0)
+        self.assertEqual(got, {"tilt_y": 0.0, "dty": 5.0})
+        with self.assertRaises(ValueError):
+            instrument.axis_offsets(inst, [0.0, 0.1, 1.0], "rot", "tilt_y")  # out of the plane of x and z
+        with self.assertRaises(ValueError):
+            instrument.axis_offsets(inst, [0.0, 0.0, 1.0], "tilt_y", "rot")  # rot is above tilt_y
+        tdxrd = instrument.load("TDXRD")
+        with self.assertRaises(ValueError):
+            instrument.axis_offsets(tdxrd, [0.0, 0.0, 1.0], "diffrz", "diffry", "samtx")  # above the rotations
 
 
 if __name__ == "__main__":

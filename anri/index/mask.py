@@ -21,8 +21,9 @@ import numpy as np
 from jax.typing import ArrayLike
 from scipy.ndimage import median_filter
 
-from anri.geom.gonio import default_frame, find_dty_for_beam_xy
+from anri.geom.gonio import find_dty_for_beam_xy
 from anri.geom.scan import recon_positions, regrid, sino_shift_and_pad
+from anri.io.imaged11 import geometry_frame
 
 from .data import scan_beam
 
@@ -72,7 +73,7 @@ def voxel_rows(pos: jax.Array, k_in: jax.Array, o: jax.Array, d: jax.Array, fram
     """Return the row below each voxel's beam position at omega ``o``, and how far towards the next.
 
     The voxel at ``pos`` [Nv, 3] is in the beam at the dty of :func:`anri.geom.gonio.find_dty_for_beam_xy` in the
-    scan's ``frame`` (:func:`anri.geom.gonio.default_frame`); ``d`` [n_k] is each row's offset from its nominal dty at
+    scan's ``frame`` (:func:`anri.io.imaged11.geometry_frame`); ``d`` [n_k] is each row's offset from its nominal dty at
     this omega (0 for a step scan). Linear between the two rows: row ``k0`` takes ``1 - t``, row ``k0 + 1`` takes
     ``t`` (rows outside ``[0, n_k)`` take nothing).
 
@@ -98,7 +99,7 @@ def backproject(
     tilted by ``wedge`` and ``chi``), as in :func:`anri.index.occupancy.system`; ``ddty`` [row, omega] is each row's offset
     from its nominal dty (fly, helical scans: :func:`anri.index.data.dty_offsets`).
     """
-    frame = default_frame(wedge, chi, y0)
+    frame = geometry_frame(wedge, chi, y0)
     n_k = sino.shape[1]
     dd = jnp.zeros((sino.shape[0], n_k), sino.dtype) if ddty is None else jnp.asarray(ddty, sino.dtype).T
 
@@ -237,7 +238,7 @@ def support(
     The same rows as :func:`backproject` (linearly between two); omegas where the voxel is outside the scanned rows
     are skipped. A voxel the scan never covers gets 0.
     """
-    frame = default_frame(wedge, chi, y0)
+    frame = geometry_frame(wedge, chi, y0)
     n_k = sino.shape[1]
     dd = jnp.zeros((sino.shape[0], n_k), sino.dtype) if ddty is None else jnp.asarray(ddty, sino.dtype).T
 
@@ -265,7 +266,7 @@ def seen(
     direction; over a full turn (``full_turn``: an even number of bins) omega and omega + 180 are the same direction,
     seen if either is.
     """
-    frame = default_frame(wedge, chi, y0)
+    frame = geometry_frame(wedge, chi, y0)
     n_o = om_deg.shape[0]
     om = jnp.asarray(om_deg)
     dd = jnp.zeros((n_o, n_k), jnp.float32) if ddty is None else jnp.asarray(ddty, jnp.float32).T

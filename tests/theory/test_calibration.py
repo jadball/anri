@@ -310,7 +310,7 @@ def test_origin_gauge_code():
     for wedge = chi = 0) and the detector's pixel (0, 0) raised by delta equals the centroid without either."""
     from anri.fwd.peak import get_centroid
     from anri.geom.detector import detector_basis_vectors_lab, detector_transforms
-    from anri.geom.gonio import default_frame
+    from anri.io.imaged11 import geometry_frame
     from anri.maths.rotation import rod_to_mat
     from anri.maths.utils import float64
 
@@ -318,7 +318,7 @@ def test_origin_gauge_code():
         s_step, f_step, d0 = detector_basis_vectors_lab(*detector_transforms(
             1066.0, 75.0, -1.5e-3, 1121.0, 75.0, 3.9e-3, -1.4e-3, 148785.0, -1, 0, 0, -1))  # fmt: skip
         ubi = np.linalg.inv(np.asarray(rod_to_mat(jnp.asarray([0.3, -0.2, 0.1]))) / 5.43094)
-        frame = default_frame(0.0, 0.0, 0.0)
+        frame = geometry_frame(0.0, 0.0, 0.0)
         k_in = jnp.asarray([1.0, 0.0, 0.0])
         o = jnp.asarray([6.6, 3.6, 0.0])
         delta = jnp.asarray([0.0, 0.0, 12.7])

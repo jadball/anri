@@ -43,7 +43,7 @@ def instrument(path: str, beamline: str, endstation: str | None = None) -> dict:
     -------
     instrument: dict
         As :func:`anri.geom.instrument.load`: the rotations of ``rotation_sequence`` (degrees), then ``samtx``,
-        ``samty``, ``samtz`` (mm), each with its motor in ``motor_aliases`` (no motor where it has none). A scan
+        ``samty``, ``samtz`` (mm), each with its motor in ``motor_aliases`` (named by DCT's name for it where it has none). A scan
         turns DCT's ``rotation`` (``motor_aliases["rotation"]``); DCT has no dty.
     """
     with open(path) as f:
@@ -55,11 +55,12 @@ def instrument(path: str, beamline: str, endstation: str | None = None) -> dict:
         name = f"{beamline} {endstation}"
     aliases = d.get("motor_aliases", {})
     pivots = d.get("origin_offsets", {})
-    stages = [{"motor": aliases.get(s), "kind": "rotation", "axis": d["motor_axis"][s],
+    stages = [{**({"motor": aliases[s]} if s in aliases else {"name": s}), "kind": "rotation", "axis": d["motor_axis"][s],
                "pivot": [1e3 * float(x) for x in pivots.get(s, (0.0, 0.0, 0.0))], "unit": "deg"}
               for s in d["rotation_sequence"]]  # fmt: skip
     for s, axis in (("samtx", [1, 0, 0]), ("samty", [0, 1, 0]), ("samtz", [0, 0, 1])):
-        stages.append({"motor": aliases.get(s), "kind": "translation", "axis": axis, "unit": "mm"})
+        stages.append({**({"motor": aliases[s]} if s in aliases else {"name": s}), "kind": "translation", "axis": axis,
+                       "unit": "mm"})
     return _instrument.check({"name": f"DCT {name}", "stages": stages})
 
 

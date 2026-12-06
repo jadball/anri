@@ -231,8 +231,10 @@ axis :math:`\hat{a}` and pivot :math:`\vec{p}`, take any rotation :math:`\matr{P
     \hat{d} = \matr{R}_1 \cdots \matr{R}_{d-1}\, \hat{a}_d,
 
 with two constant rigid motions, :math:`L = M_1 \cdots M_{s-1}\, T(\vec{p})\, \matr{P}` below the scanned stage and
-:math:`A = \matr{P}^T T(-\vec{p})\, M_{s+1} \cdots M_n` above it (:math:`T(\vec{p})` the translation by
-:math:`\vec{p}`), each evaluated with the dty reading at zero (:math:`q_d = -y_0`). A direction is turned by
+:math:`A = \matr{R}_z(o_s)\, \matr{P}^T T(-\vec{p})\, M_{s+1} \cdots M_n` above it (:math:`T(\vec{p})` the
+translation by :math:`\vec{p}`), each evaluated with the dty reading at zero (:math:`q_d = -y_0`), and
+:math:`q_s` the scanned stage's reading, its offset :math:`o_s` in :math:`A`: the stage's coordinate is
+:math:`q_s + o_s`, and :math:`\matr{R}_z(q_s + o_s) = \matr{R}_z(q_s)\matr{R}_z(o_s)`. A direction is turned by
 :math:`\matr{R}_L \matr{R}_z(q_s) \matr{R}_A`. It follows from two steps. The dty stage moves to the front:
 :math:`M_d(q_d) = T((\text{dty} - y_0)\hat{a}_d) = T(\text{dty}\,\hat{a}_d)\, M_d(-y_0)`, and by :eq:`frm-carry` the
 stages below carry the translation to :math:`T(\text{dty}\,\hat{d})` in front of them. The scanned stage is
@@ -270,13 +272,16 @@ with :math:`\matr{W}`, :math:`\matr{C}`, :math:`\matr{R}` right-handed rotations
 :math:`\vec{g}_{\text{lab}} = \matr{W}\matr{C}\matr{R}(\omega)\,\vec{g}_s`. The inverse is
 :math:`\vec{v}_s = \matr{R}^T\matr{C}^T\matr{W}^T (\vec{v}_{\text{lab}} - (0, \text{dty} - y_0, 0))`. It is
 :eq:`frm-reduce` with ω scanned, :math:`\matr{P} = \matr{I}`, :math:`\matr{R}_L = \matr{W}\matr{C}`,
-:math:`\vec{t}_L = -y_0\hat{y}_l`, :math:`\hat{d} = \hat{y}_l` and :math:`A` the identity.
+:math:`\vec{t}_L = -y_0\hat{y}_l`, :math:`\hat{d} = \hat{y}_l` and :math:`A` the identity (no offset of ω).
 
 **Proof:** ``tests/theory/test_frames.py::test_stack_reduces`` (:eq:`frm-gonio` with these four stages, and its
 :eq:`frm-reduce`), ``tests/theory/test_frames.py::test_stack_inverse``, ``tests/theory/test_frames.py::test_stack_code``.
 
-**Code:** :func:`anri.geom.gonio.sample_to_lab`, :func:`anri.geom.gonio.lab_to_sample` (:eq:`frm-gonio`'s code,
-with the four stages of ``anri.geom.gonio.DEFAULT_STACK``).
+**Code:** :func:`anri.io.imaged11.geometry_frame` (the stack of ImageD11's parameter files, whose wedge, chi and
+:math:`y_0` it takes as offsets).
+
+Anri has no default stack: a scan's frame comes from its instrument (below). The default stack is the shape every ID11
+and ID03 instrument reduces to, and the one ImageD11's parameter files describe (:doc:`parameters`).
 
 .. figure:: figures/frames_gonio.svg
     :width: 100%
@@ -341,7 +346,34 @@ and :math:`\pm\hat{x}_l` at wedge and chi, each signed by its axis, as :math:`\m
 ``tests/theory/test_frames.py::test_instruments`` (each reduces to :eq:`frm-stack`),
 ``tests/theory/test_frames.py::test_instruments_code``.
 
-**Code:** :func:`anri.geom.instrument.load`, :func:`anri.geom.instrument.readings`, :func:`anri.geom.instrument.stack`.
+**Code:** :func:`anri.geom.instrument.load`, :func:`anri.geom.instrument.readings`, :func:`anri.geom.instrument.stack`,
+:func:`anri.geom.instrument.offsets`, :func:`anri.geom.instrument.frame` (:eq:`frm-reduce` for the stages playing
+ω and dty, from readings and offsets by name).
+
+**An axis as offsets.** Another program gives the ω axis as a direction :math:`\hat{n}` in anri's lab
+(:eq:`par-lab-import`), with every stage at zero, and the dty at which it crosses the beam. On a stack whose stages
+other than one tilt :math:`t` below ω read zero, with :math:`t` about :math:`\hat{a}_t` and ω about
+:math:`\hat{a}_\omega` (both at zero, pivots at the origin), the tilt's coordinate is the angle about
+:math:`\hat{a}_t` from :math:`\hat{a}_\omega` to :math:`\hat{n}`,
+
+.. math::
+    :label: frm-axis-tilt
+
+    q_t = \operatorname{atan2}\big(\hat{a}_t \cdot (\vec{u} \times \vec{w}),\ \vec{u} \cdot \vec{w}\big),
+    \qquad
+    \vec{u} = \hat{a}_\omega - (\hat{a}_t \cdot \hat{a}_\omega)\hat{a}_t, \quad
+    \vec{w} = \hat{n} - (\hat{a}_t \cdot \hat{n})\hat{a}_t,
+
+which reaches :math:`\hat{n}` only if :math:`\hat{a}_t \cdot \hat{n} = \hat{a}_t \cdot \hat{a}_\omega`
+(otherwise refused: the tilt about :math:`\hat{x}_l` is zero, :eq:`par-lab`, so on ID11 :math:`\hat{n}` must lie in
+the plane of :math:`\hat{x}_l` and :math:`\hat{z}_l`). A dty stage along :math:`\hat{a}_d` below every rotation, where ω's axis passes
+at :math:`\delta\,\hat{e}` from the lab's origin at a dty reading of zero (:math:`\hat{e} = \hat{n}_0 \times \hat{x}_l`, :eq:`par-lab-import`)
+has the offset :math:`o_d = \delta\, \hat{a}_d \cdot \hat{e}`, which is :math:`-y_0` (:doc:`parameters`, "The stages
+of an instrument").
+
+**Proof:** ``tests/theory/test_frames.py::test_axis_tilt``, ``tests/theory/test_frames.py::test_axis_tilt_code``.
+
+**Code:** :func:`anri.geom.instrument.axis_offsets`.
 
 **The beam frame.** For a beam along :math:`\hat{k}` (not vertical, possibly tilted from :math:`\hat{x}_l`), the
 directions across it are horizontal, :math:`\hat{e}_h = \hat{z} \times \hat{k} / |\hat{z} \times \hat{k}|`, and

@@ -16,16 +16,8 @@ from .beam import beam_offsets
 
 # A stack is a tuple of stages from the floor up, each (rotation, axis, pivot): True for a rotation about the unit axis
 # through the pivot, False for a translation along the unit axis (its pivot unused). Plain tuples, so that a stack is a
-# static argument: its structure is fixed per instrument, and only the coordinates q are traced.
-#
-# Anri's default stack (frames.rst, frm-stack): dty (a translation along y), wedge (about y), chi (about x), omega
-# (about z), all pivots at the origin. Its coordinates are (dty - y0, wedge, chi, omega).
-DEFAULT_STACK = (
-    (False, (0.0, 1.0, 0.0), (0.0, 0.0, 0.0)),
-    (True, (0.0, 1.0, 0.0), (0.0, 0.0, 0.0)),
-    (True, (1.0, 0.0, 0.0), (0.0, 0.0, 0.0)),
-    (True, (0.0, 0.0, 1.0), (0.0, 0.0, 0.0)),
-)
+# static argument: its structure is fixed per instrument, and only the coordinates q are traced. Stacks come from
+# instruments (anri.geom.instrument.stack): anri has no default.
 
 
 @partial(jax.jit, static_argnames="stack")
@@ -40,7 +32,7 @@ def stack_motion(stack: tuple, q: jax.Array) -> tuple[jax.Array, jax.Array]:
     stack
         Tuple of stages from the floor up, each ``(rotation, axis, pivot)``: ``rotation`` True for a rotation about
         the unit ``axis`` through ``pivot``, False for a translation along ``axis``. Static (plain tuples of numbers):
-        one compile per stack, e.g. ``DEFAULT_STACK``.
+        one compile per stack.
     q
         [n] Stage coordinates: degrees for rotations, length for translations (the pivots' unit). Vectorise over
         frames with ``jax.vmap``.
@@ -139,20 +131,20 @@ def scan_frame(stack: tuple, q: jax.Array, scanned: int, dty: int | None) -> dic
     stack
         Tuple of stages, as :func:`stack_motion`
     q
-        [n] Stage coordinates, as :func:`stack_motion`. ``q[scanned]`` is ignored; ``q[dty]`` is the dty stage's
-        coordinate at a dty reading of zero, minus its zero offset (``-y0``).
+        [n] Stage coordinates, as :func:`stack_motion`, with the scanned stage and dty at a reading of zero: so
+        ``q[scanned]`` is the scanned stage's offset (taken into :math:`A`), and ``q[dty]`` the dty stage's (``-y0``)
     scanned
-        Index of the scanned rotation stage (static), e.g. 3 for omega in ``DEFAULT_STACK``
+        Index of the scanned rotation stage (static)
     dty
-        Index of the stepped translation (static), below ``scanned``, e.g. 0 in ``DEFAULT_STACK``; None if there is
-        none (then ``"d"`` is zero)
+        Index of the stepped translation (static), below ``scanned``; None if there is none (then ``"d"`` is zero)
 
     Returns
     -------
     frame: dict
         "R_L" [3, 3] and "t_L" [3]: the motion :math:`L` below the scanned stage; "d" [3]: the direction
         :math:`\hat{d}` of dty; "R_A" [3, 3] and "t_A" [3]: the motion :math:`A` above. A point is in the lab at
-        ``dty * d + R_L @ R_z(q_s) @ (R_A @ v + t_A) + t_L`` (:func:`scan_to_lab`).
+        ``dty * d + R_L @ R_z(q_s) @ (R_A @ v + t_A) + t_L`` (:func:`scan_to_lab`), with ``q_s`` the scanned stage's
+        reading.
     """
     rotation, axis, pivot = stack[scanned]
     if not rotation:
@@ -175,7 +167,8 @@ def scan_frame(stack: tuple, q: jax.Array, scanned: int, dty: int | None) -> dic
     else:
         P = jnp.asarray(P, dt)
         R_L, R_A, t_A = R_B @ P, P.T @ R_T, P.T @ (t_T - p)
-    return {"R_L": R_L, "t_L": R_B @ p + t_B, "d": d, "R_A": R_A, "t_A": t_A}
+    R_o = rot_z(q[scanned])  # the scanned stage's offset: R_z(q_s + o_s) = R_z(q_s) R_z(o_s)
+    return {"R_L": R_L, "t_L": R_B @ p + t_B, "d": d, "R_A": R_o @ R_A, "t_A": R_o @ t_A}
 
 
 @jax.jit
@@ -244,94 +237,6 @@ def scan_to_sample(v_lab: jax.Array, frame: dict, q: ArrayLike, dty: ArrayLike) 
     return f["R_A"].T @ (v - f["t_A"])
 
 
-def _default_q(v: jax.Array, omega: float, wedge: float, chi: float, dty: float, y0: float) -> jax.Array:
-    """Return the default stack's coordinates (dty - y0, wedge, chi, omega), in the dtype the inputs promote to."""
-    dt = jnp.result_type(v, omega, wedge, chi, dty, y0, 1.0)
-    return jnp.stack([jnp.asarray(x, dt) for x in (dty - y0, wedge, chi, omega)])
-
-
-@jax.jit
-def sample_to_lab(v_sample: jax.Array, omega: float, wedge: float, chi: float, dty: float, y0: float) -> jax.Array:
-    r"""Convert from sample to lab coordinates (apply the diffractometer stack).
-
-    Adapted from :func:`ImageD11.transform.compute_g_from_k` and :func:`ImageD11.transform.compute_grain_origins`.
-    See :ref:`theory_frames` for the goniometer stack.
-
-    Parameters
-    ----------
-    v_sample
-        [3] Vector in sample coordinates
-    omega
-        Omega motor value (degrees)
-    wedge
-        Wedge motor value (degrees)
-    chi
-        Chi motor value (degrees)
-    dty
-        Base diffractometer Y translation value (same units as v_sample)
-    y0
-        The true value of dty when the rotation axis (untilted by wedge, chi) intersects the beam
-
-    Returns
-    -------
-    v_lab: jax.Array
-        [3] Vector in lab coordinates
-
-    Notes
-    -----
-    Given right-handed rotation matrices $\matr{W}$, $\matr{C}$, $\matr{R}$ for wedge, chi and omega motors respectively, which all follow:
-
-    $$\matr{M} \cdot \vec{v_{\text{sample}}} = \vec{v_{\text{lab}}}$$
-
-    Then we get (the default stack of :func:`stack_to_lab`):
-
-    $$\vec{v_{\text{lab}}} = \left(0, \text{dty} - y_0, 0\right) + \matr{W} \cdot \matr{C} \cdot \matr{R} \cdot \vec{v_{\text{sample}}}$$
-    """
-    q = _default_q(v_sample, omega, wedge, chi, dty, y0)
-    return stack_to_lab(v_sample, DEFAULT_STACK, q)
-
-
-@jax.jit
-def lab_to_sample(v_lab: jax.Array, omega: float, wedge: float, chi: float, dty: float, y0: float) -> jax.Array:
-    r"""Convert from lab to sample coordinates (apply the diffractometer stack).
-
-    Adapted from :func:`ImageD11.transform.compute_g_from_k` and :func:`ImageD11.transform.compute_grain_origins`.
-    See :ref:`theory_frames` for the goniometer stack.
-
-    Parameters
-    ----------
-    v_lab
-        [3] Vector in lab coordinates
-    omega
-        Omega motor value (degrees)
-    wedge
-        Wedge motor value (degrees)
-    chi
-        Chi motor value (degrees)
-    dty
-        Base diffractometer Y translation value (same units as v_sample)
-    y0
-        The true value of dty when the rotation axis (untilted by wedge, chi) intersects the beam
-
-    Returns
-    -------
-    v_sample: jax.Array
-        [3] Vector in sample coordinates
-
-    Notes
-    -----
-    Given right-handed rotation matrices $\matr{W}$, $\matr{C}$, $\matr{R}$ for wedge, chi and omega motors respectively, which all follow:
-
-    $$\matr{M} \cdot \vec{v_{\text{sample}}} = \vec{v_{\text{lab}}}$$
-
-    Then we get (the default stack of :func:`stack_to_sample`):
-
-    $$\vec{v_{\text{sample}}} = \matr{R^T} \cdot \matr{C^T} \cdot \matr{W^T} \cdot \left(\vec{v_{\text{lab}}} - \left(0, \text{dty} - y_0, 0\right)\right)$$
-    """
-    q = _default_q(v_lab, omega, wedge, chi, dty, y0)
-    return stack_to_sample(v_lab, DEFAULT_STACK, q)
-
-
 def wrap_omega(omega: Any, om0: Any) -> Any:  # noqa: ANN401 (NumPy or JAX)
     """Return omega shifted by whole turns into [om0, om0 + 360) degrees.
 
@@ -346,27 +251,6 @@ def nearest_omega(omega: Any, omega_ref: Any) -> Any:  # noqa: ANN401 (NumPy or 
     Plain arithmetic, so it works on NumPy and JAX arrays alike.
     """
     return omega + 360.0 * (((omega_ref - omega) / 360.0 + 0.5) // 1.0)
-
-
-def default_frame(wedge: ArrayLike, chi: ArrayLike, y0: ArrayLike) -> dict:
-    """Return the frame of a rotation scan on Anri's default stack: :func:`scan_frame` of ``DEFAULT_STACK``.
-
-    Parameters
-    ----------
-    wedge, chi
-        Wedge and chi motor values (degrees)
-    y0
-        The dty reading at which the untilted rotation axis crosses the beam
-
-    Returns
-    -------
-    frame: dict
-        As :func:`scan_frame`, with omega scanned and dty stepped: ``R_L`` is ``W C``, ``t_L`` is ``(0, -y0, 0)``,
-        ``d`` is y and ``A`` the identity
-    """
-    dt = jnp.result_type(wedge, chi, y0, 1.0)
-    q = jnp.stack([jnp.asarray(x, dt) for x in (y0, wedge, chi, 0.0)]) * jnp.array([-1.0, 1.0, 1.0, 1.0], dt)  # -y0
-    return scan_frame(DEFAULT_STACK, q, 3, 0)
 
 
 def _cast(frame: dict, dt: Any) -> dict:  # noqa: ANN401 (a dtype)
@@ -389,7 +273,7 @@ def origin_lab(
     omega
         The scanned stage's coordinate (degrees)
     frame
-        The scan's frame (:func:`scan_frame`, :func:`default_frame`)
+        The scan's frame (:func:`scan_frame`, :func:`anri.geom.instrument.frame`)
     dty
         The dty reading (same units as v_sample)
     column
@@ -430,7 +314,7 @@ def find_dty_for_beam_xy(v_sample: jax.Array, k_in_lab: jax.Array, omega: ArrayL
     omega
         [...] The scanned stage's coordinates (degrees), broadcast against v_sample[..., 0]
     frame
-        The scan's frame (:func:`scan_frame`, :func:`default_frame`)
+        The scan's frame (:func:`scan_frame`, :func:`anri.geom.instrument.frame`)
 
     Returns
     -------
@@ -467,7 +351,7 @@ def dty_and_origin_lab(
     omega
         The scanned stage's coordinate (degrees)
     frame
-        The scan's frame (:func:`scan_frame`, :func:`default_frame`)
+        The scan's frame (:func:`scan_frame`, :func:`anri.geom.instrument.frame`)
 
     Returns
     -------

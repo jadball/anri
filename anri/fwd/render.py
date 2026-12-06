@@ -49,8 +49,9 @@ except ImportError:  # JAX < 0.6, e.g. 0.4.30, the last release for Python 3.9
 import anri.utils
 from anri.diffract.factors import lorentz_polarisation
 from anri.geom.beam import beam_offsets, beam_weight
-from anri.geom.gonio import default_frame, nearest_omega, scan_to_lab
+from anri.geom.gonio import nearest_omega, scan_to_lab
 from anri.geom.paths import attenuation_map, edge_distances, ray_directions, transmission
+from anri.io.imaged11 import geometry_frame
 from anri.maths.rotation import skew
 from anri.maths.utils import bin_fractions, exponential_slices, truncated_moments
 
@@ -67,8 +68,8 @@ _VAR_FLOOR = (1e-4, 1e-4, 1e-8)
 
 
 def _frame(geom: dict) -> dict:
-    """Return the scan's frame from the geometry dict's wedge, chi and y0 (:func:`anri.geom.gonio.default_frame`)."""
-    return default_frame(geom["wedge"], geom["chi"], geom["y0"])
+    """Return the scan's frame from the geometry dict's wedge, chi and y0 (:func:`anri.io.imaged11.geometry_frame`)."""
+    return geometry_frame(geom["wedge"], geom["chi"], geom["y0"])
 
 
 def _centroid(

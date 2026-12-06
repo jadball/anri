@@ -129,7 +129,7 @@ def ray_directions(
     omega
         [...] omega of each (degrees)
     frame
-        The scan's frame (:func:`anri.geom.gonio.scan_frame`, :func:`anri.geom.gonio.default_frame`)
+        The scan's frame (:func:`anri.geom.gonio.scan_frame`, :func:`anri.geom.instrument.frame`)
 
     Returns
     -------
