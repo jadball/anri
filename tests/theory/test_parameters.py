@@ -112,3 +112,37 @@ def test_roll_polarisation():
     assert rounds_to(500 * sp.sin(sp.Rational(1, 1000)), "0.5")
     assert rounds_to(500 * sp.sin(sp.Rational(1, 1000)) / 75, "0.007")
     assert rounds_to(500 * (1 - sp.cos(sp.Rational(1, 1000))) * 1000, "0.25")  # nm
+
+
+def _import(p: dict, s_l: sp.Expr) -> dict:
+    """par-imaged11 and par-imaged11-chi, angles in radians: ImageD11's parameters to anri's."""
+    w, c = -p["wedge"], p["chi"]
+    r = sp.sqrt(sp.sin(c) ** 2 + sp.cos(w) ** 2 * sp.cos(c) ** 2)
+    return {"L": s_l * p["distance"], "p_y": s_l * p["y_size"], "t_x": p["tilt_x"] + sp.atan(-sp.tan(c) / sp.cos(w)),
+            "w": sp.atan2(sp.sin(w) * sp.cos(c), r)}  # fmt: skip
+
+
+def _export(a: dict, s_l: sp.Expr) -> dict:
+    """The inverse, with chi = 0."""
+    return {"distance": a["L"] / s_l, "y_size": a["p_y"] / s_l, "tilt_x": a["t_x"], "wedge": -a["w"], "chi": 0}
+
+
+def test_imaged11_round_trip():
+    """par-imaged11, par-imaged11-chi: importing an export gives anri's parameters back (|w| < 90 degrees), and
+    exporting an import gives the ImageD11 file back when its chi is zero. With chi != 0 the import's w' and t_x' are
+    par-roll-stack's (test_roll_stack): the same geometry."""
+    L, py, tx = sp.symbols("L p_y t_x", real=True)
+    w = sp.Symbol("w", real=True)
+    s_l = sp.Symbol("s_l", positive=True)
+    a = {"L": L, "p_y": py, "t_x": tx, "w": w}
+    back = _import(_export(a, s_l), s_l)
+    assert is_zero(back["L"] - L) and is_zero(back["p_y"] - py) and is_zero(back["t_x"] - tx)
+    for w0 in (sp.Rational(-13, 10), sp.Rational(-1, 7), sp.Integer(0), sp.Rational(2, 5), sp.Rational(3, 2)):
+        assert is_zero(back["w"].subs(w, w0) - w0)  # atan2(sin w, |cos w|) = w on |w| < pi / 2: sympy does not
+        # simplify atan2 under that condition, so exactly at points across it
+    d, ys, t, wedge = sp.symbols("distance y_size tilt_x wedge", real=True)
+    p = {"distance": d, "y_size": ys, "tilt_x": t, "wedge": wedge, "chi": 0}
+    again = _export(_import(p, s_l), s_l)
+    assert is_zero(again["distance"] - d) and is_zero(again["y_size"] - ys) and is_zero(again["tilt_x"] - t)
+    for w0 in (sp.Rational(-13, 10), sp.Rational(1, 3)):
+        assert is_zero(again["wedge"].subs(wedge, w0) - w0)

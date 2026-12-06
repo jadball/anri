@@ -285,6 +285,63 @@ What :math:`\matr{Q}` leaves behind is not a gauge: it is real geometry that the
 So the polarisation plane is taken as the plane normal to :math:`\hat{z}_l`, the ω axis's direction across the beam,
 and the roll of dty as zero. Both are assumptions, and these are their sizes.
 
+ImageD11's parameters
+---------------------
+
+ImageD11's ``.par`` files are read and written by a conversion only, never by a stage: ``import`` makes an anri
+parameter file from one, ``export`` writes one from an anri parameter file, for ImageD11's own tools.
+
+**Anri's rule:** an ImageD11 file's lengths have no unit, and the conversion is told it. Its distance and pixel sizes
+scale together (a ray's direction depends only on their ratios), so ImageD11 never needs one, and nothing in the file
+says which it is. Anri does: a ray leaves a voxel whose size, dty and attenuation length are in micrometres
+(:doc:`conventions`). So ``import`` and ``export`` take the length unit as a required argument, with no default, and
+never work it out from a value's size (a pixel of 0.9 is as likely µm as mm). Where the import is also given an anri
+detector file, whose pixel size states its unit, the two must agree, or it refuses. dty and y0 are in the unit of the
+dty motor, which the instrument file states.
+
+The quantities, with :math:`s_\ell` the size of the length unit given, in micrometres:
+
+.. math::
+    :label: par-imaged11
+
+    L = s_\ell\,\text{distance}, \qquad (p_y, p_z) = s_\ell\,(\text{y\_size}, \text{z\_size}), \qquad
+    (y_c, z_c) = (\text{y\_center}, \text{z\_center}), \qquad (t_x, t_y, t_z) = (\text{tilt\_x}, \text{tilt\_y},
+    \text{tilt\_z}),
+    \\
+    \matr{O} = \begin{pmatrix} o_{11} & o_{12} \\ o_{21} & o_{22} \end{pmatrix}, \qquad
+    \lambda = \text{wavelength}, \qquad
+    w = -\text{wedge}, \qquad c = \text{chi},
+
+with the beam centre in pixels, the tilts in radians, :math:`\lambda` in Å (the unit of ImageD11's cells, as of every
+CIF), and :math:`w`, :math:`c` in degrees, the tilts of the ω axis about :math:`\hat{y}_l` and :math:`\hat{x}_l` of
+:eq:`frm-stack`: ImageD11's wedge turns the other way (:doc:`frames`).
+
+**Definition:** ImageD11's parameters in anri's. ``tests/reference/test_imaged11.py`` checks the stack against
+ImageD11's own (``test_omega_solns_id11_chi_wedge``).
+
+**Chi.** Anri's lab has no tilt of the axis about the beam (:eq:`par-lab`), so an ImageD11 chi is turned away by
+:eq:`par-roll-stack`: the tilt about :math:`\hat{y}_l` becomes :math:`w'`, the detector's tilt_x gains
+:math:`\alpha`, and the tilt about :math:`\hat{x}_l` is zero,
+
+.. math::
+    :label: par-imaged11-chi
+
+    \sin w' = \sin w \cos c, \qquad \tan\alpha = -\frac{\tan c}{\cos w}, \qquad t_x' = t_x + \alpha,
+
+with the sample turned by the :math:`\phi` of :eq:`par-roll-stack`: a grain map made with ImageD11's chi is turned by
+it too. It is exact but for the roll of dty and the polarisation plane (above), which ImageD11 does not model either.
+
+**Proof:** ``tests/theory/test_parameters.py::test_roll_stack`` (the identity), and
+``tests/theory/test_parameters.py::test_imaged11_round_trip``.
+
+- **Left out on import:** ``t_x``, ``t_y``, ``t_z`` (a grain's position, where a calibrant sat: :eq:`cal-translation`,
+  not the instrument's), the fit's settings (``*_vary``, ``fit_tolerance``, ``no_bins``, ``min_bin_prob``,
+  ``weight_hist_intensities``) and the cell (phases are CIFs). ``omegasign`` other than 1 is refused.
+- **Export** writes the inverse: lengths divided by :math:`s_\ell`, wedge :math:`= -w`, chi :math:`= 0`, ``t_x``,
+  ``t_y``, ``t_z`` :math:`= 0` and ``omegasign`` :math:`= 1`. Exporting an import gives the file back when its chi is
+  zero; otherwise its chi is in the detector's tilt_x and the wedge, the same geometry. Importing an export gives the
+  anri parameters back exactly.
+
 What is left out
 ----------------
 
