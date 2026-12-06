@@ -60,8 +60,13 @@ def main(argv: list[str] | None = None) -> None:
         tables = imaged11.import_files(args.parfile, args.length_unit, args.detector, args.instrument, args.omega,
                                        args.dty, args.dataset, args.centre_offset, args.wavelength_unit)  # fmt: skip
         sources = [os.path.abspath(args.parfile), *([os.path.abspath(args.dataset)] if args.dataset else [])]
-        head = "\n".join([f"# imported by anri from {', '.join(sources)}",
-                          "# python -m anri.io " + shlex.join(sys.argv[1:] if argv is None else argv)])  # fmt: skip
+        lines = [f"# imported by anri from {', '.join(sources)}",
+                 "# python -m anri.io " + shlex.join(sys.argv[1:] if argv is None else argv)]
+        if tables.get("phases"):  # a pars.json names .par files only: a cell and a space group, no atoms
+            lines.append("# [phases]: ImageD11's .par cells (no structure, |F|^2 = 1): name each phase's CIF instead")
+            print(f"phases {list(tables['phases'])} imported as ImageD11 .par cells: name their CIFs in [phases]",
+                  file=sys.stderr)
+        head = "\n".join(lines)
         folder = os.path.dirname(os.path.abspath(args.out))
         with open(args.out, "w", encoding="utf-8") as f:
             f.write(params.dumps_tables(params.relative(tables, folder), head))
