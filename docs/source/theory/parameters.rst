@@ -107,7 +107,10 @@ wavelength. The correlation between two of its tables (the wavelength's with the
 written: the calibration file keeps the whole covariance. Started from an anri parameter file, it names that file as
 its base and writes nothing else, so the distortion, the mask and the offsets are the base's; started from ImageD11's,
 it writes the whole geometry: ``[gonio]`` (the instrument, its roles and offsets, with :math:`-y_0` on ``dty``),
-``[beam]`` and the detector. A free lattice scale is a new CIF (``[phases]``), written beside the file.
+``[beam]`` and the detector. A free lattice scale is a new CIF (``[phases]``), written beside the file. A fit of the
+detector's response (``python -m anri.calib detector``) writes its point spread, the detector's ``psf``, as a group
+holding the beam's bandwidth and convergence and the sensor it was fitted with; without a covariance, its numbers
+have no ``su``.
 
 **Code:** :func:`anri.calib.stages.write_params`. On the command line one quantity of a
 group may be overridden; the group's correlation is then dropped, and the stage logs it.
@@ -239,16 +242,82 @@ A stage's geometry file (its ``parfile``) is an anri parameter file (``.toml``) 
 - the offset of every stage of the instrument, from ``[gonio.offsets]``, in degrees for a rotation and micrometres for
   a translation; a stage the instrument does not have is refused. The ``dty`` stage's offset is :math:`-y_0`.
 
-A DataSet's own distortion files and mask are not read then: the parameter file says which hold. Its y0 is used only
-where the file gives no offset on ``dty``, and the stage logs it. ImageD11's files are converted as below
-(:eq:`par-imaged11`), their wedge and chi into the instrument's offsets, with the DataSet's distortion files, mask and
-y0.
+**The parameter file is the record.** Nothing of a scan's geometry comes from a DataSet then: not its distortion
+files, its mask, nor its y0. A DataSet is rewritten as an analysis goes on, and a result should not change with it.
+A file that gives no offset on ``dty`` has no y0 yet: the stage that needs one takes it as an option (the fit's
+``y0``, a number or ``"pairs"``). ImageD11's files are converted as below (:eq:`par-imaged11`), their wedge and chi
+into the instrument's offsets, with the DataSet's distortion files, mask and y0: there the DataSet is the record.
 
 A parameter file that has a ``[beam]`` or ``[detector]`` table is the ``parfile`` of every stage that takes one
 (:func:`anri.io.params.stage_table`), and a stage file stores the merged file it read (the attribute ``geometry_file`` of its
 ``provenance``), so that the geometry a result used is in the result.
 
 **Code:** :func:`anri.io.params.load_geometry`, :func:`anri.io.params.scan_gonio`, :func:`anri.io.params.lab_pars`.
+
+The beam and the detector's response
+------------------------------------
+
+What the instrument does to a spot, besides where it puts it, is written in the experiment tables too, never in a
+stage's defaults:
+
+.. code-block:: toml
+
+    [beam]
+    wavelength = { value = 0.17712, unit = "angstrom", source = "fitted" }
+    bandwidth = { value = 3e-4, unit = "1", source = "measured" }               # FWHM of d(lambda) / lambda
+    convergence = { value = [8e-5, 8e-5], unit = "rad", source = "nominal" }    # sd of the beam's direction (h, v)
+    profile = "gaussian"                                                        # a focused beam; "box": slits (DCT)
+    fwhm = { value = 0.5, unit = "um", source = "measured" }                    # the profile's Gaussian blur
+
+    [detector.eiger]
+    shape = [2162, 2068]
+    sensor = { value = [111.0, 750.0], unit = "um", source = "nominal" }         # absorption length, thickness
+    psf = { core = { value = 0.29, unit = "px" }, wing = { value = 1.28, unit = "px" },
+            fraction = { value = 0.32, unit = "1" } }
+
+**Definition:** the beam's spreads and the detector's response.
+
+- ``bandwidth`` is the FWHM of :math:`\Delta\lambda/\lambda`, the monochromator's. ``convergence`` is the standard
+  deviation of the incoming beam's direction along :math:`\hat{e}_h` and :math:`\hat{e}_v` (:doc:`frames`, "The beam
+  frame"), set by the focusing optics (:doc:`peak_shape`), or without optics by the source's size seen from the
+  sample.
+- ``profile`` is the beam's shape at the sample: ``"gaussian"``, a focused beam scanned across the sample in rows of
+  dty, or ``"box"``, a flat top of ``size`` (horizontal, vertical) cut by slits, lighting the sample in one rotation
+  (DCT, 3DXRD). ``fwhm`` is the FWHM of the profile's Gaussian blur: across dty, the whole of a focused beam, or the
+  edges of a box. One key means one thing for both.
+- ``shape`` is the detector's (slow, fast) pixels. ``sensor`` is its absorption length and thickness: a spot is
+  smeared outward along its ray by where its photons stop. ``psf`` is its point spread: a Gaussian core of sd ``core``
+  pixels and, with ``wing`` and ``fraction`` (both or neither), a wider Gaussian of sd ``wing`` holding that fraction
+  of the counts. ``python -m anri.calib detector`` fits ``psf`` (:func:`anri.calib.stages.stage_detector`), and
+  ``python -m anri.calib params`` writes it as a group of the detector's table.
+- **None is assumed.** A stage that needs one of these takes it from its parameter file, or from its option of the
+  same meaning (the command line wins, as for every option), and refuses to run without it, naming the key. They
+  differ between experiments and are not settled for ID11 (AGENTS.md, "The instrument"): a default would be a guess
+  that no result records as one. ImageD11's files hold none of them, so with those the options give them.
+- **What depends on the energy** goes with the energy: the sensor's absorption length, and the point spread's wing
+  (the detector's thresholds against its fluorescence lines). A file of them per energy is one more tier.
+
+**Code:** :func:`anri.io.params.response`, :func:`anri.io.params.given`.
+
+**Several optics in one experiment.** The optics set the convergence and the beam's profile, and changing them may
+move the beam on the detector and change the energy, so each setting has its own file, and a calibration done with
+it builds on it. A block names the calibration of the optics it was measured with:
+
+.. code-block:: toml
+
+    # al_crl.toml                                   # si_lens.toml
+    [beam]                                          [beam]
+    convergence = { value = [8e-5, 8e-5], ... }     convergence = { value = [1.5e-4, 1.5e-4], ... }
+    fwhm = { value = 2.0, unit = "um", ... }        fwhm = { value = 0.25, unit = "um", ... }
+
+    # calib_al.toml: base = ["tdxrd.toml", "eiger.toml", "al_crl.toml"], and the pose and wavelength fitted with them
+    # calib_si.toml: base = ["tdxrd.toml", "eiger.toml", "si_lens.toml"], and its own
+    # z12_block3.toml
+    base = ["calib_al.toml"]
+    [gonio.offsets]
+    diffty = { value = -12.3, unit = "um", source = "fitted" }
+
+No stage decides which optics a scan used (Anri's rule, above): its block's file says it.
 
 What no measurement separates
 -----------------------------
@@ -691,5 +760,7 @@ What is left out
 - **Uncertainties are recorded, not used**: no stage yet propagates them, or uses them as a prior.
 - **The roll of dty** against the rotation axis is taken as zero, and the polarisation plane as normal to
   :math:`\hat{z}_l` (above).
-- **A lens's convergence** is written as a value; working it out from the lens's description is left for later.
+- **A lens's convergence** is written as a value in ``[beam]``; ``[optics.<name>]`` tables that work it out from a
+  lens's description are left for later.
+- **A box beam's size and edges** (DCT) are options of the simulator, not parameters yet.
 
