@@ -286,6 +286,58 @@ the centre; a hydrostatic one to the wavelength or the distance against the refe
 :func:`anri.calib.fit.split_strain`. ``strain_left`` is a fit (a lattice per grain, by least squares), so it has no
 code check of its own; its parts, the strain and its split, are checked above.
 
+A single rotation
+-----------------
+
+A calibrant or a sample turned once in the beam, with dty fixed: a single crystal in a focused beam (a silicon cube),
+or many grains in a box beam (3DXRD), as ImageD11's TDXRD calibration notebook calibrates. The peaks are ImageD11's,
+merged per 4D label (:func:`anri.io.imaged11.read_peaks`), corrected with the parameter file's distortion. The
+strongest of each ring (a fraction of its peaks, by intensity) are indexed into grains (``ImageD11.indexing``); each
+grain :math:`g` then has an orientation, at the reference lattice scaled by :math:`s`, and a translation
+:math:`\vec{t}_g` in the sample frame: every peak of the grain scatters from its centre,
+
+.. math::
+    :label: cal-rot-model
+
+    \vec{\rho}_i = \frac{(s_c, f_c, \omega)_i - \vec{c}\left(s\,\text{UBI}_{g}\, \matr{R}(\vec{a}_g)^T,\ \vec{t}_g,
+    \vec{h}_i;\ \vec{x}\right)}{\vec{\sigma}},
+
+**Definition:** the residuals of a single rotation (:eq:`cal-scan-residual` with the origin the grain's translation).
+
+the limit of a beam wider than each grain (:eq:`cal-translation`). Each peak is matched to the grain and reflection
+whose :math:`(h, k, l)` from it are nearest integers, as :eq:`cal-match` does along a beam.
+
+**What a rotation separates.** A translation along the rotation axis :math:`\hat{a}` (sample frame) stays where it is
+in the lab as :math:`\omega` turns, :math:`\matr{R}(\hat{a}, \omega)\,\delta\hat{a} = \delta\hat{a}`, so moving every
+grain by :math:`\delta\hat{a}` is a constant lab shift of every origin: by :eq:`cal-origin-gauge` the same as moving
+the detector, which no peak can tell. A translation across the axis turns with :math:`\omega` and is not:
+
+.. math::
+    :label: cal-rot-gauge
+
+    \frac{\partial}{\partial\omega}\left[\matr{R}(\hat{a}, \omega)\,\delta\hat{a}\right] = 0, \qquad
+    \frac{\partial}{\partial\omega}\left[\matr{R}(\hat{a}, \omega)\,\vec{d}\,\right] = \hat{a} \times
+    \matr{R}(\hat{a}, \omega)\,\vec{d} \ne 0 \quad (\vec{d} \perp \hat{a},\ \vec{d} \ne 0).
+
+**Proof:** ``tests/theory/test_calibration.py::test_rotation_gauge``, ``tests/theory/test_calibration.py::test_rotation_gauge_code``.
+
+So each grain's position across the axis is determined, and so is each grain's height relative to the others, but
+not their common height: it trades with the beam centre (and the distance, through the tilts).
+
+**Anri's choice:** the grains' mean height along the axis is the beam's, :math:`\sum_g \vec{t}_g \cdot \hat{a} = 0`,
+so the beam centre is where the beam meets the detector, as for a scan. If the illuminated grains' mean height is in
+truth :math:`h` off the beam's centre line, the beam centre takes up :math:`h` (about :math:`h / p_z` pixels for a
+detector across the beam), and a sample at the beam's height is then predicted :math:`h` off. One crystal in a beam
+narrower than it (the silicon cube in a focused beam) scatters at the beam's height: its height is held at 0, and only
+its position across the axis is free.
+
+**The fit.** Each grain's rotation and position across the axis (five numbers) are its own block, eliminated as in
+:eq:`cal-schur`. The heights are coupled by the choice above, so they are free numbers of the shared system (one per
+grain but the last, whose height is minus their sum), with the geometry. A calibrant frees the wavelength, any other
+sample the lattice scale (:eq:`dif-ewald`, "What the scan separates" above); wedge and chi stay fixed.
+
+**Code:** :func:`anri.calib.fit.match_grains`, :func:`anri.calib.fit.fit_grains`, :func:`anri.calib.stages.stage_rotation`.
+
 Remaking a calibration
 ----------------------
 

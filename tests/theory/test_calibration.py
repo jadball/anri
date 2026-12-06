@@ -9,9 +9,12 @@ from tests.gonio import nscope_frame
 from tests.theory.common import (
     EPS,
     agree,
+    ev,
     evaluate,
     is_zero,
     rng,
+    rx,
+    ry,
     tol,
 )
 
@@ -338,3 +341,51 @@ def test_origin_gauge_code():
                 scale = float(np.linalg.norm(np.asarray(d0)) / 75.0)
                 agree(c0, lambda a, b: c(a, b)[0], o + delta, d0 + delta, **tol(scale, 32))
     assert checked >= 6
+
+
+def _rodrigues(a: sp.Matrix, w: sp.Expr) -> sp.Matrix:
+    """The rotation by w about the unit vector a: I cos w + (1 - cos w) a a^T + sin w [a]_x."""
+    ax = sp.Matrix([[0, -a[2], a[1]], [a[2], 0, -a[0]], [-a[1], a[0], 0]])
+    return sp.eye(3) * sp.cos(w) + (1 - sp.cos(w)) * a * a.T + sp.sin(w) * ax
+
+
+def test_rotation_gauge():
+    """cal-rot-gauge: for any unit axis a, R(a, w) a = a whatever w (a shift along the axis is constant in the lab);
+    for d across the axis (d = a x b, any b), d/dw (R d) = a x (R d), whose length is |d|: not constant unless d = 0.
+    Then by cal-origin-gauge only a common shift along the axis trades with the detector."""
+    a1, a2, w, dl = sp.symbols("a1 a2 omega delta", real=True)
+    b = sp.Matrix(sp.symbols("b1:4", real=True))
+    a = sp.Matrix([a1, a2, sp.sqrt(1 - a1**2 - a2**2)])  # any unit axis (with a_z >= 0: the sign is the axis's)
+    R = _rodrigues(a, w)
+
+    def zero(e: object) -> bool:
+        return is_zero(sp.simplify(sp.expand(e)))
+
+    assert zero(R * a - a)
+    assert zero(sp.diff(R * (dl * a), w))
+    d = a.cross(b)  # across the axis
+    Rd = R * d
+    assert zero(sp.diff(Rd, w) - a.cross(Rd))
+    # |a x R d|^2 = |R d|^2 - (a . R d)^2, with R d across the axis and as long as d: |d|^2, zero only for d = 0
+    assert zero(a.dot(Rd))
+    assert zero(Rd.dot(Rd) - d.dot(d))
+
+
+def test_rotation_gauge_code():
+    """anri's origin in the lab, with a wedge and a chi (the axis tilted from z): a sample point moved by delta along
+    the stage's axis (z, the sample frame's) moves in the lab by the same vector at every omega, the axis turned by
+    the frame's tilts below the rotation (W C z, tests/gonio.py), evaluated exactly."""
+    from anri.geom.gonio import origin_lab
+    from anri.maths.utils import float64
+
+    wedge, chi, dl = 0.7, -0.4, 12.5  # degrees, degrees, um
+    lab_axis = ev(ry(sp.rad(sp.Float(wedge, 30))) * rx(sp.rad(sp.Float(chi, 30))) * sp.Matrix([0, 0, 1]), {})
+    with float64():
+        frame = nscope_frame(wedge, chi, 0.0)
+        k_in = jnp.asarray([1.0, 0.0, 0.0])
+        v = jnp.asarray([30.0, -20.0, 5.0])
+        for om in (0.0, 37.0, 151.0, 289.0):
+            got = np.asarray(origin_lab(v + jnp.asarray([0.0, 0.0, dl]), k_in, om, frame, 0.0, column=False)
+                             - origin_lab(v, k_in, om, frame, 0.0, column=False))  # fmt: skip
+            # each origin rounds to a few ulps of its size (~40 um, three 3 x 3 products); their difference to twice that
+            np.testing.assert_allclose(got, dl * lab_axis, rtol=0, atol=2 * tol(40.0)["atol"])

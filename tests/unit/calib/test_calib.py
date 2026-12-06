@@ -38,6 +38,56 @@ def _crystal(t: tuple = (0.0, 0.0)) -> tuple:
     return B, U, ubi, peaks, pars
 
 
+def _grains(t: np.ndarray, seed: int = 5) -> tuple:
+    """Silicon-like grains at random orientations and centres t [G, 3] (sample frame), their peaks in one rotation."""
+    B = np.asarray(lpars_to_B(np.array([5.43, 5.43, 5.43, 90.0, 90.0, 90.0])))
+    U = random_rotations(len(t), np.random.default_rng(seed))
+    ubi = np.linalg.inv(U @ B)
+    h = np.stack(np.meshgrid(*[np.arange(-5, 6)] * 3, indexing="ij"), -1).reshape(-1, 3)
+    h = h[np.all(h % 2 == h[:, :1] % 2, 1) & np.any(h != 0, 1)].astype(float)
+    pars = fit.base_pars(TRUE, nscope_gonio(), 0.0)
+    cs = []
+    for g in range(len(t)):
+        hg = h[np.linalg.norm(h @ np.linalg.inv(ubi[g]).T, axis=1) < 1.0]
+        c, ok = fit._predict(jnp.asarray(np.repeat(ubi[g][None], len(hg), 0)), jnp.asarray(np.tile(t[g], (len(hg), 1))),
+                             jnp.asarray(hg), jnp.zeros(len(hg)), jax.tree_util.tree_map(jnp.float64, pars))  # fmt: skip
+        c = np.asarray(c).reshape(-1, 3)[np.repeat(np.asarray(ok), 2)]
+        cs.append(c[(c[:, 0] > 0) & (c[:, 0] < 2000) & (c[:, 1] > 0) & (c[:, 1] < 2000)])
+    c = np.concatenate(cs)
+    c = c + np.random.default_rng(seed + 1).normal(size=c.shape) * (0.05, 0.05, 0.002)
+    peaks = {"sc": c[:, 0], "fc": c[:, 1], "omega": c[:, 2], "dty": np.zeros(len(c)), "row": np.zeros(len(c), int)}
+    return ubi, peaks, pars
+
+
+class TestCalibrateGrains(unittest.TestCase):
+    def test_box_beam_grains(self):
+        """Grains at different heights and places (a box beam): from every centre at 0 and a wrong geometry, the fit
+        returns to the geometry and the centres, their mean height at the beam's (cal-rot-gauge)."""
+        t_true = np.array([[40.0, -25.0, 30.0], [-35.0, 10.0, -20.0], [15.0, 45.0, 5.0], [-10.0, -40.0, -15.0]])
+        ubi, peaks, true = _grains(t_true)  # mean height 0: the beam's, so the true geometry is the gauge's
+        start = dict(true, distance=true["distance"] * 1.002, y_center=true["y_center"] + 0.5, tilt_y=-0.001)
+        res = fit.calibrate_grains(peaks, ubi, np.zeros_like(t_true), start, FREE, tols=(0.05, 0.025, 0.01),
+                                   log=lambda _: None)  # fmt: skip
+        err = np.sqrt(np.diag(res["cov"]))
+        for k, e in zip(FREE, err):
+            self.assertLess(abs(res["pars"][k] - true[k]), 5 * e, k)
+        np.testing.assert_allclose(res["t"], t_true, atol=1.0)  # um: centres from 10^3 peaks, ~0.1 px noise
+        self.assertAlmostEqual(float(res["t"][:, 2].mean()), 0.0, places=9)  # the convention, exactly
+        self.assertGreater(len(res["matched"]["index"]), 0.9 * len(peaks["sc"]))
+
+    def test_one_crystal_held_height(self):
+        """One crystal in a narrow beam (the silicon cube): its height held at 0, its place across the axis fitted."""
+        t_true = np.array([[7.0, 4.0, 0.0]])
+        ubi, peaks, true = _grains(t_true, seed=8)
+        start = dict(true, distance=true["distance"] * 1.001, z_center=true["z_center"] - 0.3)
+        res = fit.calibrate_grains(peaks, ubi, np.zeros_like(t_true), start, FREE, heights=False, log=lambda _: None)
+        err = np.sqrt(np.diag(res["cov"]))
+        for k, e in zip(FREE, err):
+            self.assertLess(abs(res["pars"][k] - true[k]), 5 * e, k)
+        np.testing.assert_allclose(res["t"][0, :2], t_true[0, :2], atol=1.0)
+        self.assertEqual(float(res["t"][0, 2]), 0.0)
+
+
 class TestCalibrate(unittest.TestCase):
     def test_recovers_geometry(self):
         """From a wrong geometry and a turned crystal, the fit returns to the true geometry within its error bars."""
