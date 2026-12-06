@@ -10,6 +10,7 @@ import anri.geom
 import anri.io
 import anri.maths.rotation
 from anri.fwd.peak import make_propagator
+from tests.gonio import nscope_frame
 
 jax.config.update("jax_enable_x64", True)
 
@@ -32,7 +33,7 @@ def _box_args():
     # (ubi, origin, hkl, etasign, wavelength, k_in_lab, ky, kz, frame, s_step, f_step, det_origin): wedge 1, chi -2,
     # the rotation axis in the beam
     return (ubi, jnp.array([20.0, -10.0, 5.0]), jnp.array([1.0, 1.0, 0.0]), 1.0, 0.3, jnp.array([1.0, 0.0, 0.0]),
-            0.0, 0.0, anri.geom.gonio.default_frame(1.0, -2.0, 0.0), *detector)  # fmt: skip
+            0.0, 0.0, nscope_frame(1.0, -2.0, 0.0), *detector)  # fmt: skip
 
 
 def _jacobian(args):
@@ -98,7 +99,7 @@ class TestGetCentroid(unittest.TestCase):
     def test_matches_scan_on_the_beam(self):
         # at the dty that puts the voxel on the pencil's centre line, the real-position centroid is the scan centroid
         ubi, origin, hkl, _, wl, k, ky, kz, _, *det = _box_args()
-        frame = anri.geom.gonio.default_frame(1.0, -2.0, 0.7)  # y0 = 0.7
+        frame = nscope_frame(1.0, -2.0, 0.7)  # y0 = 0.7
         for es in (1.0, -1.0):
             scan, valid = anri.fwd.scan.get_centroid_scan(ubi, origin, hkl, es, wl, k, ky, kz, frame, *det)
             self.assertTrue(bool(valid))

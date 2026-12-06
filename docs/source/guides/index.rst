@@ -15,7 +15,7 @@ write are the command line's, with the same provenance (``python -m anri.<module
   its options before the fit and to judge the geometry after it (residuals, and the strain it leaves), and write
   ImageD11 parameter files.
 - :doc:`compare_frames`: compare a measured dataset's frames, row by row and frame by frame, with a map's forward
-  model (``python -m anri.simulate prepare --dataset``).
+  model (``python -m anri.simulate prepare --scan-dataset``).
 - :doc:`powder`: sum a dataset's pixels into a powder pattern, for phase identification and for refining a cell with a
   Rietveld or Le Bail program.
 

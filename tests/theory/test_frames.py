@@ -160,34 +160,12 @@ def stack(v: sp.Matrix, om: sp.Expr, wedge: sp.Expr, chi: sp.Expr, dty: sp.Expr,
 
 
 def test_stack_inverse():
-    """frm-stack: lab_to_sample's R^T C^T W^T (v_lab - (0, dty - y0, 0)) undoes it."""
+    """frm-stack: R^T C^T W^T (v_lab - (0, dty - y0, 0)) undoes it."""
     v = vec("v")
     om, w, ch, dty, y0 = sp.symbols("omega w chi dty y0", real=True)
     lab = stack(v, om, w, ch, dty, y0)
     back = rz(om).T * rx(ch).T * ry(w).T * (lab - sp.Matrix([0, dty - y0, 0]))
     assert is_zero(back - v)
-
-
-def test_stack_code():
-    v = vec("v")
-    om, w, ch, dty, y0 = sp.symbols("omega w chi dty y0", real=True)
-    lab = stack(v, sp.rad(om), sp.rad(w), sp.rad(ch), dty, y0)
-    r = rng(3)
-    for _ in range(3):
-        vals = dict(zip(v, r.normal(size=3) * 100))
-        vals.update(
-            {om: r.uniform(-180, 180), w: r.uniform(-2, 2), ch: r.uniform(-2, 2), dty: r.normal(), y0: r.normal()}
-        )
-        args = (vals[om], vals[w], vals[ch], vals[dty], vals[y0])
-        vs = np.array([vals[s] for s in v])
-        lv = ev(lab, vals)
-        t = tol(np.abs(lv).max() + np.abs(vs).max())  # rotations keep lengths: terms no larger than |v| + |dty - y0|
-        agree(lv, gonio.sample_to_lab, vs, *args, **t)
-        agree(vs, gonio.lab_to_sample, lv, *args, **t)
-        with float64():  # frm-reduce's frame of the default stack: the scanned axis is z, so P is not applied
-            frame = gonio.scan_frame(gonio.DEFAULT_STACK, np.array([-vals[y0], vals[w], vals[ch], 0.0]), 3, 0)
-        agree(lv, gonio.scan_to_lab, vs, frame, vals[om], vals[dty], **t)
-        agree(vs, gonio.scan_to_sample, lv, frame, vals[om], vals[dty], **t)
 
 
 # The general stack (frm-stage, frm-gonio): a rigid motion is a pair (R, t), v -> R v + t.
@@ -295,17 +273,22 @@ def test_gonio_code():
 def test_reduce():
     """frm-reduce: a stack G1, dty, G2, the scanned rotation, G3 (G1, G2, G3 any affine maps; the scanned stage about
     any unit axis a = P z through any pivot p, P a rotation) is dty d + L R_z(q) A, with d = R_G1 a_d,
-    L = G1 T(-y0 a_d) G2 T(p) P and A = P^T T(-p) G3; cos and sin of q free."""
-    c, s, dty, y0 = sp.symbols("c s dty y0", real=True)
+    L = G1 T(-y0 a_d) G2 T(p) P and A = R_z(o) P^T T(-p) G3, with the scanned stage at its reading q plus its offset
+    o (the stage at q, then at o: Rodrigues matrices about one axis multiply as the sum of the angles, with no use of
+    c^2 + s^2 = 1); cos and sin of q and o free."""
+    c, s, co, so, dty, y0 = sp.symbols("c s c_o s_o dty y0", real=True)
     G1, G2, G3 = ((sp.Matrix(3, 3, sp.symbols(f"{n}:9", real=True)), vec(f"t{n}")) for n in ("g", "h", "m"))
     a_d, p = vec("b"), vec("p")
     P = cayley(vec("k"))
     a = P * sp.Matrix([0, 0, 1])
     rz_ = sp.Matrix([[c, -s, 0], [s, c, 0], [0, 0, 1]])
     I3, z0 = sp.eye(3), sp.zeros(3, 1)
-    full = compose(G1, trans_stage(a_d, dty - y0), G2, rot_stage(a, p, c, s), G3)
+    rz_o = sp.Matrix([[co, -so, 0], [so, co, 0], [0, 0, 1]])
+    turned = rot_stage(a, p, c * co - s * so, s * co + c * so)  # the stage at q + o
+    assert is_zero(turned[0] - rot_stage(a, p, c, s)[0] * rot_stage(a, p, co, so)[0])
+    full = compose(G1, trans_stage(a_d, dty - y0), G2, turned, G3)
     L = compose(G1, trans_stage(a_d, -y0), G2, (I3, p), (P, z0))
-    A = compose((P.T, z0), (I3, -p), G3)
+    A = compose((rz_o, z0), (P.T, z0), (I3, -p), G3)
     R_L, t_L = L
     R_A, t_A = A
     d = G1[0] * a_d
@@ -333,6 +316,7 @@ def test_reduce_code():
             lab = evaluate(R * sp.Matrix(v) + t, {}).reshape(-1)
             q0 = qv.copy()
             q0[1] = -y0
+            q0[3] = float(r.uniform(-180, 180))  # the scanned stage's offset: its reading is qv[3] - q0[3]
             with float64():
                 frame = gonio.scan_frame(stack_, q0, 3, 1)
             # scan_frame composes the stack in two parts (as stack_motion: 16 ulps a stage) and a turn of z, then
@@ -341,8 +325,8 @@ def test_reduce_code():
                 np.abs(v).max() + 2 * np.abs(P[list(kinds)]).max() * 3 + np.abs(qv[~np.array(kinds)]).sum() + abs(dty)
             )
             t_ = tol(scale, 16 * (len(kinds) + 2))
-            agree(lab, gonio.scan_to_lab, v, frame, qv[3], dty, **t_)
-            agree(v, gonio.scan_to_sample, lab, frame, qv[3], dty, **t_)
+            agree(lab, gonio.scan_to_lab, v, frame, qv[3] - q0[3], dty, **t_)
+            agree(v, gonio.scan_to_sample, lab, frame, qv[3] - q0[3], dty, **t_)
 
 
 def test_layer():
@@ -435,17 +419,17 @@ def _instrument_motion(inst: dict, coords: list) -> tuple:
     return compose(*stages)
 
 
-# the motors an S3DXRD scan turns and steps on each instrument
-SCANS = {"NSCOPE": ("rot", "dty"), "TDXRD": ("diffrz", "diffty"), "ID03": ("omega", "diffty")}
+# the stages an S3DXRD scan turns and steps on each instrument (the roles omega and dty)
+SCANS = {"ESRF_ID11_NSCOPE": ("rot", "dty"), "ESRF_ID11_TDXRD": ("diffrz", "diffty"), "ESRF_ID03": ("omega", "diffty")}
 
 
 def _stack_coords(inst: dict, scan: tuple, om, w, ch, y) -> list:
     """Each stage's coordinate for frm-stack's omega, wedge, chi and dty - y0: omega on the scan's omega motor, y on
     its dty motor, w and ch on the one rotation about +-y and the one about +-x below omega, each signed by its axis
     (R(-a, q) = R(a, -q)); every other stage at zero."""
-    motors = [s["motor"] for s in inst["stages"]]
-    k_om, k_y = (motors.index(m) for m in scan)
-    coords: list = [0] * len(motors)
+    names = [s["name"] for s in inst["stages"]]
+    k_om, k_y = (names.index(m) for m in scan)
+    coords: list = [0] * len(names)
     coords[k_om] = om
     coords[k_y] = sp.nsimplify(inst["stages"][k_y]["axis"][1]) * y
     for i, value in ((1, w), (0, ch)):
@@ -468,8 +452,8 @@ def test_instruments():
 
 
 def test_instruments_code():
-    """The instruments: instrument.readings (every other motor read as zero, or not given) plus those offsets, through
-    instrument.stack and scan_frame, with scan_to_lab, against frm-stack."""
+    """The instruments: instrument.readings (every other motor read as zero, or not given) plus those offsets by stage
+    name, through instrument.frame (and gonio_frame, with y0), with scan_to_lab, against frm-stack."""
     v = vec("v")
     om, w, ch, dty, y0 = sp.symbols("omega w chi dty y0", real=True)
     lab = stack(v, sp.rad(om), sp.rad(w), sp.rad(ch), dty, y0)
@@ -483,17 +467,71 @@ def test_instruments_code():
                          y0: r.normal() * 10})  # fmt: skip
             vs = np.array([vals[s] for s in v])
             lv = ev(lab, vals)
-            offs = [float(c) for c in _stack_coords(inst, SCANS[name], 0, vals[w], vals[ch], -vals[y0])]
+            coords = _stack_coords(inst, SCANS[name], 0, vals[w], vals[ch], -vals[y0])
+            by_name = {st["name"]: float(c) for st, c in zip(inst["stages"], coords) if c != 0}
             with float64():
-                motors = [s["motor"] for s in inst["stages"]]
-                q = np.zeros(len(motors)) if positions is None else instrument.readings(inst, positions, SCANS[name])
-                frame = gonio.scan_frame(instrument.stack(inst), q + np.asarray(offs),
-                                         *(motors.index(m) for m in SCANS[name]))  # fmt: skip
+                read = {} if positions is None else instrument.readings(inst, positions, SCANS[name])
+                frame = instrument.frame(inst, {k: read.get(k, 0.0) + by_name.get(k, 0.0) for k in {*read, *by_name}},
+                                         *SCANS[name])  # fmt: skip
+                desc = {"instrument": inst, "omega": SCANS[name][0], "dty": SCANS[name][1], "readings": read,
+                        "offsets": {k: c for k, c in by_name.items() if k != SCANS[name][1]}}  # fmt: skip
+                frame_g = instrument.gonio_frame(desc, vals[y0])
             # a stage at zero is exact (Rodrigues at 0 is I; a translation by 0 adds 0), so as test_reduce_code with
             # the four stages of frm-stack: 16 ulps a stage, and scan_to_lab's three products
             t_ = tol(np.abs(lv).max() + np.abs(vs).max(), 16 * (4 + 2))
-            agree(lv, gonio.scan_to_lab, vs, frame, vals[om], vals[dty], **t_)
-            agree(vs, gonio.scan_to_sample, lv, frame, vals[om], vals[dty], **t_)
+            for f in (frame, frame_g):
+                agree(lv, gonio.scan_to_lab, vs, f, vals[om], vals[dty], **t_)
+                agree(vs, gonio.scan_to_sample, lv, f, vals[om], vals[dty], **t_)
+
+
+def test_axis_tilt():
+    """frm-axis-tilt: for a unit a_o and q_t the angle about a_t from u to w (their parts across a_t), the tilt
+    R(a_t, q_t) takes a_o to n whenever a_t . n = a_t . a_o and |n| = 1. Dot and cross products and the Rodrigues
+    matrix keep their form under a rotation of the frame, so a_t = z loses no generality. Every such n is a_o turned
+    about z, by an angle of cosine (1 - t^2) / (1 + t^2) and sine 2t / (1 + t^2) (all rational). u and w have one length,
+    so cos q_t = u . w / |u|^2 and sin q_t = a_t . (u x w) / |u|^2 (atan2's angle), and Rodrigues gives R a_o = n.
+    The dty offset: the axis at a dty reading of zero is at -y0 a_d; with a_d = +-e and -y0 a_d = delta e, -y0 =
+    delta a_d . e."""
+    a_t, a_o = sp.Matrix([0, 0, 1]), unit(vec("j"))
+    t = sp.Symbol("t", real=True)
+    c, s_ = (1 - t**2) / (1 + t**2), 2 * t / (1 + t**2)
+    n = sp.Matrix([[c, -s_, 0], [s_, c, 0], [0, 0, 1]]) * a_o
+    assert is_zero(a_t.dot(n) - a_t.dot(a_o)) and is_zero(n.dot(n) - 1)
+    u, w = a_o - a_t.dot(a_o) * a_t, n - a_t.dot(n) * a_t
+    uu = u.dot(u)
+    assert is_zero(w.dot(w) - uu)
+    cq, sq = u.dot(w) / uu, a_t.dot(u.cross(w)) / uu
+    assert is_zero(cq**2 + sq**2 - 1)  # an angle: atan2 of (sq, cq) has this cosine and sine
+    assert is_zero(rod(a_t, cq, sq) * a_o - n)
+    delta = sp.Symbol("delta", real=True)
+    e = unit(vec("m"))
+    for sign in (1, -1):
+        a_d = sign * e
+        y0 = -sign * delta  # the solution of -y0 a_d = delta e
+        assert is_zero(-y0 * a_d - delta * e)
+        assert is_zero(-y0 - delta * a_d.dot(e))
+
+
+def test_axis_tilt_code():
+    """frm-axis-tilt: instrument.axis_offsets on each instrument, its tilt about y from an axis in the plane of x and z,
+    against the angle atan2(n_x, n_z) about +y signed by the stage's axis (exact for a_t = +-y, a_o = z), and dty's
+    offset against delta a_d . (z x x) = delta a_d . y."""
+    r = rng(13)
+    tilts = {"ESRF_ID11_NSCOPE": "tilt_y", "ESRF_ID11_TDXRD": "diffry", "ESRF_ID03": "mu"}
+    for name in instrument.INSTRUMENTS:
+        inst = instrument.load(name)
+        om, dty = SCANS[name]
+        st = inst["stages"]
+        for _ in range(3):
+            ang, delta = float(r.uniform(-5, 5)), float(r.normal() * 30)
+            n = np.array([np.sin(np.radians(ang)), 0.0, np.cos(np.radians(ang))])
+            got = instrument.axis_offsets(inst, n, om, tilts[name], dty, delta)
+            sign = st[instrument.index(inst, tilts[name])]["axis"][1]
+            exact = sign * float(sp.atan2(sp.Float(n[0], 30), sp.Float(n[2], 30)) * 180 / sp.pi)
+            # u = z and w = n exactly (a_t = +-y, n_y = 0), so a_t . (u x w) = +-n_x and u . w = n_z exactly: atan2 errs
+            # by an ulp of the angle, and degrees by one product and the constant 180 / pi's rounding
+            assert abs(got[tilts[name]] - exact) <= tol(abs(exact), 4)["atol"], name
+            assert got[dty] == delta * st[instrument.index(inst, dty)]["axis"][1], name
 
 
 def test_path_ewald():

@@ -19,9 +19,9 @@ import sympy as sp
 from anri.diffract.factors import lorentz, polarisation, polarisation_extinction
 from anri.fwd.render import _beam_fold, _dty_at, _frame_weights, make_row
 from anri.geom.beam import beam_offsets, beam_weight, chord_weight
-from anri.geom.gonio import default_frame
 from anri.geom.paths import path_lengths, transmission
 from anri.maths.utils import float64, ramp_integral, ramp_integral2
+from tests.gonio import nscope_frame
 from tests.theory.common import (
     EPS,
     agree,
@@ -297,7 +297,7 @@ def test_lorentz_polarisation_code():
         want = float(evaluate(L * P, dict(zip(k, v))))
         # as test_lorentz_code and test_polarisation_code (|sin eta| > 0.2), and the axis's two rotations: 64 + 64 ulps
         with float64():
-            got = float(lorentz_polarisation(jnp.array([1.0, 0, 0]), jnp.asarray(v), default_frame(w, ch, 0.0), p))
+            got = float(lorentz_polarisation(jnp.array([1.0, 0, 0]), jnp.asarray(v), nscope_frame(w, ch, 0.0), p))
         np.testing.assert_allclose(got, want, rtol=128 * EPS, atol=0)
 
 
@@ -679,7 +679,7 @@ def test_beam_fold():
 
 def test_beam_fold_code():
     """_beam_fold's new centroid, shape and weight from its own expansion (l, beta, gamma), against :eq:`int-fold`."""
-    geom = {"k_in_lab": np.array([1.0, 0.0, 0.0]), "wedge": 0.0, "chi": 0.0, "y0": 0.0, "voxel_size": 0.5,
+    geom = {"k_in_lab": np.array([1.0, 0.0, 0.0]), "y0": 0.0, "frame": nscope_frame(), "voxel_size": 0.5,
             "sig_beam": 0.4, "width_beam": 0.0, "sig_beam_v": 1.0, "width_beam_v": 0.0, "voxel_3d": False}  # fmt: skip
     row = make_row(np.array([11.9, 12.0, 12.1]), np.full(3, 0.3))  # dty fixed: the path is the row's dty
     mu = np.array([100.2, 50.7, 12.0])
@@ -762,7 +762,7 @@ def test_dty_path_code():
         got = np.asarray(jax.vmap(_dty_at, in_axes=(0, None))(jnp.asarray(om), row))
         # the reading plus rate x offset: ~16 ulps of the largest term (|dty| <= 2, rate x offset <= 0.5)
         np.testing.assert_allclose(got, 1.7 - 2.3 * np.mod(om, 360.0), rtol=0, atol=16 * EPS * 2 + 16 * EPS * 360 * 2.3)
-        geom = {"k_in_lab": jnp.array([1.0, 0.0, 0.0]), "wedge": 0.0, "chi": 0.0, "y0": 0.0, "voxel_size": 0.5,
+        geom = {"k_in_lab": jnp.array([1.0, 0.0, 0.0]), "y0": 0.0, "frame": nscope_frame(), "voxel_size": 0.5,
                 "sig_beam": 0.4, "width_beam": 0.0, "sig_beam_v": 1.0, "width_beam_v": 0.0, "voxel_3d": False}  # fmt: skip
         pos = jnp.array([5.0, 0.2, 0.0])
         fclip = jnp.array([1, 3, 4])  # sorted frames 0.11, 0.30, 0.43; mean omegas within them
@@ -860,7 +860,7 @@ def test_ray_directions_code():
             V = sp.Matrix([sp.Float(x, 30) for x in v])
             out.append(evaluate(M * V / sp.sqrt(V.dot(V)), {}).reshape(3))
     with float64():
-        frame = default_frame(wedge, chi, 0.0)
+        frame = nscope_frame(wedge, chi, 0.0)
     d_in, d_out = ray_directions(k_in, k_out, om, frame)
     # float32 by design: unit vectors through three rotations and a normalisation, 16 ulps of 1 in float32
     e32 = float(np.finfo(np.float32).eps)

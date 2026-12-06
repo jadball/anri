@@ -1,13 +1,12 @@
 # An anri instrument (anri.geom.instrument): the goniometer stack of ESRF ID03 (dark-field microscopy and DCT).
 #
-# Stages from the floor up, one [[stage]] each, with its motor's name in the data files (none for a stage without a
-# motor, which reads zero: a tilt fixed by calibration). Axes and pivots are in the lab frame (x along the beam, z up)
-# with every stage at zero; a left-handed motor has a negated axis. Pivots are in micrometres (default the origin).
-# unit is the motor's (default deg or um); readings are converted to degrees and micrometres. optional = true: a data
-# file may lack the motor (it then reads zero).
+# Stages from the floor up, one [[stage]] each, with its motor's name in the data files, or a name of its own for a
+# stage without a motor (which reads zero: a tilt fixed by calibration). Parameter files give offsets by these names.
+# Axes and pivots are in the lab frame (x along the beam, z up) with every stage at zero; a left-handed motor has a
+# negated axis. Pivots are in micrometres (default the origin). unit is the motor's (default deg or um); readings are
+# converted to degrees and micrometres. optional = true: a data file may lack the motor (it then reads zero).
 #
-# A stage without a motor holds a calibration offset (e.g. a tilt of the rotation axis). Which motors a scan moves
-# (omega, dty) is the scan's to say, not the instrument's.
+# Which stages a scan moves (the roles omega and dty) is the scan's to say, not the instrument's.
 #
 # The Symetrie hexapod on the turntable is read by its real axes, shexatx, shexaty, shexatz (mm) and shexarx,
 # shexary, shexarz (deg): its pose, a function of those six readings, which Bliss records (scan 1.1 of a sample on
@@ -18,7 +17,7 @@
 # -1.617 deg (an Al1050 sample, scans 1.1 and 2.1), the poses turn about a fixed point (z 38.95 mm: it is set per
 # experiment) to 0.007 um rms with shexarx acting first, then shexary, and to 0.3 um with the opposite order.
 
-name = "ID03"
+name = "ESRF ID03"
 description = "ESRF ID03. mu and omega from DCT's esrf_id03 definition, difftz and diffty below mu, and the hexapod by its real axes."
 
 [[stage]]
@@ -38,7 +37,8 @@ motor = "mu"
 kind = "rotation"
 axis = [0, -1, 0]
 
-[[stage]]  # the rotation axis's tilt about x, fitted
+[[stage]]  # the rotation axis's tilt about x, fixed at zero (par-lab)
+name = "tilt_x"
 kind = "rotation"
 axis = [1, 0, 0]
 

@@ -34,7 +34,7 @@ import numpy as np
 from anri.diffract.scatter import k_to_q_lab, peak_lab_to_k_out, scale_norm_k
 from anri.fwd.peak import get_centroid
 from anri.geom.detector import det_to_lab, detector_basis_vectors_lab, detector_transforms
-from anri.geom.gonio import default_frame, origin_lab, scan_rotation, scan_to_sample
+from anri.geom.gonio import origin_lab, scan_rotation, scan_to_sample
 from anri.maths.rotation import rod_to_mat
 from anri.maths.utils import float64
 
@@ -72,7 +72,7 @@ def _g_sample(sc: jax.Array, fc: jax.Array, omega: jax.Array, dty: jax.Array, or
               det: tuple) -> jax.Array:  # fmt: skip
     """Scattering vector (sample frame, 1 / angstrom) of a peak at (sc, fc, omega) scattered from origin (sample)."""
     k_in = jnp.asarray(_K_IN, det[0].dtype)
-    frame = default_frame(p["wedge"], p["chi"], p["y0"])
+    frame = p["frame"]
     org = origin_lab(origin, k_in, omega, frame, dty)
     k_out = peak_lab_to_k_out(det_to_lab(sc, fc, *det), org, p["wavelength"])
     q = k_to_q_lab(scale_norm_k(k_in, p["wavelength"]), k_out)
@@ -85,7 +85,7 @@ def _match_chunk(pk: jax.Array, ubis: jax.Array, grid_o: jax.Array, grid_w: jax.
     """Match a chunk of peaks [C, 4] (sc, fc, omega, dty): see :func:`match`."""
     det = _detector(p)
     t = (jnp.arange(n_t) - n_t // 2) * step  # sample points along the beam's centre line (lab x)
-    frame = default_frame(p["wedge"], p["chi"], p["y0"])
+    frame = p["frame"]
 
     def one(q: jax.Array) -> tuple:
         sc, fc, om, dy = q[0], q[1], q[2], q[3]
@@ -148,7 +148,7 @@ def match(peaks: dict, ubi: np.ndarray, grid_o: np.ndarray, grid_w: np.ndarray, 
     n = len(pk)
     pk = np.concatenate([pk, np.repeat(pk[:1], -n % chunk, 0)])
     args = (jnp.asarray(np.asarray(ubi) * pars["lattice"], jnp.float32), jnp.asarray(grid_o, jnp.int32),
-            jnp.asarray(grid_w, jnp.float32), {k: jnp.float32(v) for k, v in pars.items()}, float(step))  # fmt: skip
+            jnp.asarray(grid_w, jnp.float32), jax.tree_util.tree_map(jnp.float32, pars), float(step))  # fmt: skip
     out = [_match_chunk(jnp.asarray(pk[i : i + chunk]), *args, n_grid, n_t) for i in range(0, len(pk), chunk)]
     out = [np.concatenate([np.asarray(o[j]) for o in out])[:n] for j in range(5)]
     out[1], out[3] = out[1].astype(np.float64), out[3].astype(np.float64)  # hkl and origin, for the fit (float64)
@@ -172,7 +172,7 @@ def _residual(x: jax.Array, a: jax.Array, ubi: jax.Array, obs: jax.Array, hkl: j
     p = _pars(x, base, free)
     s_step, f_step, det_origin = detector_basis_vectors_lab(*_detector(p))
     c, _ = get_centroid(p["lattice"] * _deform(ubi, a), _shifted(origin, p), hkl, 1.0 - 2.0 * branch, p["wavelength"],
-                        jnp.asarray(_K_IN, x.dtype), 0.0, 0.0, default_frame(p["wedge"], p["chi"], p["y0"]), obs[3],
+                        jnp.asarray(_K_IN, x.dtype), 0.0, 0.0, p["frame"], obs[3],
                         s_step, f_step, det_origin)  # fmt: skip
     d = obs[:3] - c
     d = d.at[2].set((d[2] + 180.0) % 360.0 - 180.0)
@@ -225,26 +225,34 @@ def _solve(H: tuple, mu: float) -> tuple:
     return dx, da, Sinv
 
 
-def base_pars(pars: dict, y0: float) -> dict:
-    """Return the parameters the fit works with, from ImageD11 parameters (anri's sign of wedge, a lattice scale of 1).
+def base_pars(pars: dict, gonio: dict | None = None, y0: float = 0.0) -> dict:
+    """Return the parameters the fit works with, from ImageD11 parameters (a lattice scale of 1).
 
-    The translation starts at 0: ImageD11's grain translation t_x, t_y, t_z is not read.
+    The detector's and the wavelength are read; wedge and chi are not: with a goniometer
+    (:func:`anri.io.imaged11.gonio_from_pars`, whose parameters these must be), "y0" and "frame" (the scan's frame
+    at y0, float64: :func:`anri.geom.instrument.gonio_frame`) are added for a fit that turns the sample. The
+    translation starts at 0: ImageD11's grain translation t_x, t_y, t_z is not read.
     """
     keys = ("y_size", "z_size", "o11", "o12", "o21", "o22") + GEOMETRY[:-1]
-    out = {k: float(pars[k]) for k in keys}
-    out.update(wedge=-float(pars.get("wedge", 0.0)), chi=float(pars.get("chi", 0.0)), y0=float(y0), lattice=1.0,
-               t_x=0.0, t_y=0.0)  # fmt: skip
+    out: dict = {k: float(pars[k]) for k in keys}
+    out.update(lattice=1.0, t_x=0.0, t_y=0.0)
+    if gonio is not None:
+        from anri.geom.instrument import gonio_frame
+
+        with float64():
+            frame = {k: np.asarray(v, np.float64) for k, v in gonio_frame(gonio, float(y0)).items()}
+        out.update(y0=float(y0), frame=frame)
     return out
 
 
-def imaged11_pars(pars: dict) -> dict:
-    """Return ImageD11 detector and beam parameters from the fit's (ImageD11's sign of wedge; no lattice scale).
+def imaged11_pars(pars: dict, wedge: float, chi: float) -> dict:
+    """Return ImageD11 detector and beam parameters from the fit's, with ``wedge`` and ``chi`` (no lattice scale).
 
     The translation is left out: it is where the calibrant sat, not the instrument's, and in an ImageD11 parameter
     file it would move every sample's grains.
     """
-    out = {k: v for k, v in pars.items() if k not in ("lattice", "y0", "wedge", *TRANSLATION)}
-    out["wedge"] = -pars["wedge"]
+    out = {k: v for k, v in pars.items() if k not in ("lattice", "y0", "frame", *TRANSLATION)}
+    out.update(wedge=float(wedge), chi=float(chi))
     return out
 
 
@@ -296,7 +304,7 @@ def fit_geometry(peaks: dict, m: dict, ubi: np.ndarray, pars: dict, free: tuple,
                 "w": np.r_[np.ones(n), np.zeros(pad)]}  # fmt: skip
         data = {k: jnp.asarray(v) for k, v in data.items()}
         sg = jnp.asarray(sig, jnp.float64)
-        base = {k: jnp.float64(v) for k, v in pars.items() if k not in free}
+        base = jax.tree_util.tree_map(jnp.float64, {k: v for k, v in pars.items() if k not in free})
         x = np.array([pars[k] for k in free], float)
         ubi = np.asarray(ubi, float)
         mu, G = 1e-3, len(ubi)
@@ -329,7 +337,7 @@ def _predict(ubi: jax.Array, origin: jax.Array, hkl: jax.Array, dty: jax.Array, 
     """Both branches' (sc, fc, omega) of peaks [P] of orientations ubi [P, 3, 3], and their validity."""
     s_step, f_step, det_origin = detector_basis_vectors_lab(*_detector(p))
     k_in = jnp.asarray(_K_IN, ubi.dtype)
-    frame = default_frame(p["wedge"], p["chi"], p["y0"])
+    frame = p["frame"]
 
     def one(u: jax.Array, o: jax.Array, h: jax.Array, y: jax.Array, etasign: jax.Array) -> tuple:
         return get_centroid(u, _shifted(o, p), h, etasign, p["wavelength"], k_in, 0.0, 0.0, frame, y, s_step, f_step,
@@ -347,7 +355,7 @@ def residuals(peaks: dict, m: dict, ubi: np.ndarray, pars: dict) -> tuple:
     with float64():
         c, ok = _predict(jnp.asarray(pars["lattice"] * np.asarray(ubi)[m["orient"][idx]]),
                          jnp.asarray(m["origin"][idx]), jnp.asarray(m["hkl"][idx]), jnp.asarray(peaks["dty"][idx]),
-                         {k: jnp.float64(v) for k, v in pars.items()})  # fmt: skip
+                         jax.tree_util.tree_map(jnp.float64, pars))  # fmt: skip
         c, ok = np.asarray(c)[:n], np.asarray(ok)[:n]
     obs = np.stack([peaks[k] for k in ("sc", "fc", "omega")], 1)
     d = obs[:, None, :] - c
@@ -459,6 +467,270 @@ def calibrate(peaks: dict, ubi: np.ndarray, grid_o: np.ndarray, grid_w: np.ndarr
     matched = {"index": keep, "orient": sub["orient"], "hkl": sub["hkl"], "origin": sub["origin"],
                "branch": sub["branch"], "residual": d}  # fmt: skip
     return {"pars": pars, "ubi": ubi, "cov": cov, "free": free, "sig": sig, "matched": matched, "moved": moved}
+
+
+@jax.jit
+def _match_grains_chunk(pk: jax.Array, ubis: jax.Array, t: jax.Array, p: dict) -> tuple:
+    """Match a chunk of peaks [C, 4] (sc, fc, omega, dty) to grains: see :func:`match_grains`."""
+    det = _detector(p)
+
+    def one(q: jax.Array) -> tuple:
+        g = jax.vmap(lambda c: _g_sample(q[0], q[1], q[2], q[3], c, p, det))(t)  # [G, 3]: from each grain's centre
+        hkl = jnp.einsum("gij,gj->gi", ubis, g)
+        err = jnp.linalg.norm(hkl - jnp.round(hkl), axis=-1)
+        best = jnp.argmin(err)
+        return best, jnp.round(hkl[best]), err[best]
+
+    return jax.vmap(one)(pk)
+
+
+def match_grains(peaks: dict, ubi: np.ndarray, t: np.ndarray, pars: dict, chunk: int = 1024) -> dict:
+    """Match each peak of a single rotation to a grain and a reflection (:eq:`cal-rot-model`).
+
+    Each grain scatters from its centre ``t`` (sample frame): the peak's scattering vector from there, and the grain's
+    UBI, give its (h, k, l); the match is the grain whose (h, k, l) are nearest integers.
+
+    Parameters
+    ----------
+    peaks
+        From :func:`anri.io.imaged11.read_peaks`
+    ubi
+        [G, 3, 3] each grain's (U B)^-1, at the reference lattice (scaled by ``pars["lattice"]``)
+    t
+        [G, 3] each grain's centre, sample frame (as dty)
+    pars
+        Parameters, see :func:`base_pars`
+    chunk
+        Peaks per call (one compile)
+
+    Returns
+    -------
+    dict
+        Per peak: "orient" (the grain), "hkl", "err" (distance of (h, k, l) from integers), "origin" [3] (its
+        grain's centre) and "weight" (1)
+    """
+    pk = np.stack([peaks[k] for k in ("sc", "fc", "omega", "dty")], 1)
+    n = len(pk)
+    pk = np.concatenate([pk, np.repeat(pk[:1], -n % chunk, 0)])
+    with float64():
+        args = (jnp.asarray(np.asarray(ubi) * pars["lattice"]), jnp.asarray(t, jnp.float64),
+                {k: _as_jnp(v) for k, v in pars.items()})  # fmt: skip
+        out = [_match_grains_chunk(jnp.asarray(pk[i : i + chunk]), *args) for i in range(0, len(pk), chunk)]
+        out = [np.concatenate([np.asarray(o[j]) for o in out])[:n] for j in range(3)]
+    orient = out[0].astype(np.int32)
+    return {"orient": orient, "hkl": out[1].astype(np.float64), "err": out[2],
+            "origin": np.asarray(t, np.float64)[orient], "weight": np.ones(n)}  # fmt: skip
+
+
+def _as_jnp(v: object) -> object:
+    """Return a parameter as JAX takes it: floats as float64, a frame's arrays as float64 arrays."""
+    if isinstance(v, dict):
+        return {k: jnp.asarray(x, jnp.float64) for k, x in v.items()}
+    return jnp.float64(v)
+
+
+@partial(jax.jit, static_argnames=("free", "n_grains", "heights", "jac"))
+def _grain_normal(x: jax.Array, h: jax.Array, ubi: jax.Array, t: jax.Array, data: dict, sig: jax.Array, base: dict,
+                  free: tuple, n_grains: int, heights: bool, jac: bool = True) -> tuple:  # fmt: skip
+    """Return the normal equations of :func:`fit_grains`: geometry and heights shared, each grain's block of five.
+
+    The grains' heights are ``h`` [G - 1] and minus their sum for the last (:eq:`cal-rot-gauge`, Anri's choice) if
+    ``heights``, else each grain's own ``t[:, 2]``. Returns chi^2 alone if not jac, else (chi^2, Hxx, bx, Hxa, Haa,
+    ba) as :func:`_solve` takes them, x being the geometry then the heights.
+    """
+    o, w = data["orient"], data["w"]
+    nh = n_grains - 1 if heights else 0
+    z_all = jnp.concatenate([h, -jnp.sum(h, keepdims=True)]) if heights else t[:, 2]
+    zero = jnp.zeros((len(o), 5), x.dtype)
+
+    def f(xx: jax.Array, z: jax.Array, a: jax.Array, ubi_p: jax.Array, obs: jax.Array, hkl: jax.Array,
+          branch: jax.Array, txy: jax.Array) -> jax.Array:  # fmt: skip
+        origin = jnp.stack([txy[0] + a[3], txy[1] + a[4], z])
+        return _residual(xx, a[:3], ubi_p, obs, hkl, branch, origin, sig, base, free)
+
+    args = (z_all[o], zero, ubi[o], data["obs"], data["hkl"], data["branch"], t[o, :2])
+    axes = (None, 0, 0, 0, 0, 0, 0, 0)
+    r = jax.vmap(f, axes)(x, *args) * w[:, None]
+    chi2 = jnp.sum(r**2)
+    if not jac:
+        return (chi2,)
+    Jg, Jz, Ja = jax.vmap(jax.jacfwd(f, (0, 1, 2)), axes)(x, *args)
+    Jg, Jz, Ja = Jg * w[:, None, None], Jz * w[:, None], Ja * w[:, None, None]
+    seg = partial(jax.ops.segment_sum, segment_ids=o, num_segments=n_grains)
+    Hgg, bg = jnp.einsum("pin,pim->nm", Jg, Jg), jnp.einsum("pin,pi->n", Jg, r)
+    Hag, Haa, ba = seg(jnp.einsum("pin,pia->gna".replace("g", "p"), Jg, Ja)), seg(jnp.einsum("pia,pib->pab", Ja, Ja)), \
+        seg(jnp.einsum("pia,pi->pa", Ja, r))  # fmt: skip
+    if not heights:
+        return chi2, Hgg, bg, Hag, Haa, ba
+    # each grain's height derivatives, then placed on the heights: z_g = h_g (g < G - 1), z_last = -sum(h)
+    Hzz, Hzg, bz = seg(jnp.einsum("pi,pi->p", Jz, Jz)), seg(jnp.einsum("pi,pin->pn", Jz, Jg)), seg(jnp.einsum("pi,pi->p", Jz, r))
+    Haz = seg(jnp.einsum("pi,pia->pa", Jz, Ja))  # [G, 5]
+    Hgh = (Hzg[:-1] - Hzg[-1]).T  # [n, G - 1]
+    Hhh = jnp.diag(Hzz[:-1]) + Hzz[-1]
+    bh = bz[:-1] - bz[-1]
+    Hxx = jnp.block([[Hgg, Hgh], [Hgh.T, Hhh]])
+    bx = jnp.concatenate([bg, bh])
+    rows = jnp.zeros((n_grains, nh, 5), x.dtype).at[jnp.arange(nh), jnp.arange(nh)].set(Haz[:-1])
+    rows = rows.at[-1].set(-jnp.broadcast_to(Haz[-1], (nh, 5)))
+    Hxa = jnp.concatenate([Hag, rows], axis=1)  # [G, n + G - 1, 5]
+    return chi2, Hxx, bx, Hxa, Haa, ba
+
+
+def fit_grains(peaks: dict, m: dict, ubi: np.ndarray, t: np.ndarray, pars: dict, free: tuple, sig: np.ndarray,
+               n_iter: int = 10, heights: bool = True, log: Callable = print) -> tuple:  # fmt: skip
+    """Fit the geometry and every grain of a single rotation to matched peaks by Levenberg-Marquardt.
+
+    (:eq:`cal-rot-model`.) Each grain's rotation and position across the axis are its own block, eliminated by a
+    Schur complement (:eq:`cal-schur`); the grains' heights are shared, their mean held at the beam's height
+    (:eq:`cal-rot-gauge`), when ``heights``; otherwise each keeps its own (e.g. 0: one crystal in a narrow beam).
+
+    Parameters
+    ----------
+    peaks, m, ubi, pars, free, sig, n_iter, log
+        As :func:`fit_geometry`; ``m["orient"]`` is each peak's grain (:func:`match_grains`)
+    t
+        [G, 3] each grain's centre, sample frame
+    heights
+        Free the grains' heights (their mean at 0); needs two grains or more
+
+    Returns
+    -------
+    tuple
+        (pars, ubi, t, cov): the fitted parameters, grains' UBIs and centres, and the covariance of the free
+        parameters (scaled by chi^2 per degree of freedom)
+    """
+    G = len(ubi)
+    heights = heights and G > 1
+    n = len(m["orient"])
+    pad = _bucket(n) - n
+    obs = np.stack([peaks[k] for k in ("sc", "fc", "omega", "dty")], 1)
+
+    def padded(a: np.ndarray) -> np.ndarray:
+        return np.concatenate([a, np.repeat(a[:1], pad, 0)])
+
+    with float64():
+        data = {"obs": padded(obs), "hkl": padded(m["hkl"]), "branch": padded(m["branch"]).astype(np.int32),
+                "orient": padded(m["orient"]).astype(np.int32), "w": np.r_[np.ones(n), np.zeros(pad)]}  # fmt: skip
+        data = {k: jnp.asarray(v) for k, v in data.items()}
+        sg = jnp.asarray(sig, jnp.float64)
+        base = {k: _as_jnp(v) for k, v in pars.items() if k not in free}
+        x = np.array([pars[k] for k in free], float)
+        t = np.array(t, float)
+        if heights:
+            t[:, 2] -= t[:, 2].mean()  # the mean height at the beam's
+        h = t[:-1, 2].copy() if heights else np.zeros(0)
+        ubi = np.asarray(ubi, float)
+        mu, nf = 1e-3, len(free)
+
+        def normal(x: np.ndarray, h: np.ndarray, ubi: np.ndarray, t: np.ndarray, jac: bool = True) -> list:
+            out = _grain_normal(jnp.asarray(x), jnp.asarray(h), jnp.asarray(ubi), jnp.asarray(t), data, sg, base,
+                                free, G, heights, jac)  # fmt: skip
+            return [np.asarray(a) for a in out]
+
+        def moved(dx: np.ndarray, da: np.ndarray, x: np.ndarray, h: np.ndarray, ubi: np.ndarray,
+                  t: np.ndarray) -> tuple:  # fmt: skip
+            t2 = t.copy()
+            t2[:, :2] += da[:, 3:5]
+            h2 = h + dx[nf:]
+            if heights:
+                t2[:, 2] = np.r_[h2, -h2.sum()]
+            ubi2 = np.asarray(jax.vmap(_deform)(jnp.asarray(ubi), jnp.asarray(da[:, :3])))
+            return x + dx[:nf], h2, ubi2, t2
+
+        chi2, *H = normal(x, h, ubi, t)
+        for it in range(n_iter):
+            dx, da, _ = _solve(tuple(H), mu)
+            x2, h2, ubi2, t2 = moved(dx, da, x, h, ubi, t)
+            chi2_new = float(normal(x2, h2, ubi2, t2, jac=False)[0])
+            if chi2_new < chi2:
+                x, h, ubi, t, mu = x2, h2, ubi2, t2, mu / 10
+                log(f"  GN {it}: chi2/peak {chi2_new / n:.4g} (mu {mu:.0e}); "
+                    + ", ".join(f"{k} {v:.7g}" for k, v in zip(free, x)))  # fmt: skip
+                done = chi2 - chi2_new < 1e-6 * chi2
+                chi2, *H = normal(x, h, ubi, t)
+                if done:
+                    break
+            else:
+                mu *= 10
+        _, _, Sinv = _solve(tuple(H), 0.0)
+    dof = max(3 * n - len(free) - (G - 1 if heights else 0) - 5 * G, 1)
+    cov = Sinv[:nf, :nf] * chi2 / dof
+    return {**pars, **dict(zip(free, (float(v) for v in x)))}, ubi, t, cov
+
+
+def _select(peaks: dict, m: dict, ubi: np.ndarray, pars: dict, tol: float, clip: float) -> tuple:
+    """Return a round's matches kept, its sigma and counts for the log.
+
+    Within tol, one peak per (grain, reflection, branch, row), the best; then within clip sigma of the round's robust
+    spread. Returns (index, matches with "branch", sigma, (matched, unique, kept)).
+    """
+    ok = (m["err"] < tol) & (m["weight"] > 0)
+    sel = np.flatnonzero(ok)
+    d, valid = residuals({k: v[sel] for k, v in peaks.items()}, {k: v[sel] for k, v in m.items()}, ubi, pars)
+    branch = np.argmin(np.abs(d[..., 2]), 1)  # each reflection diffracts at two omegas: the nearer one
+    key = np.stack([m["orient"][sel], *m["hkl"][sel].T.astype(int), branch, peaks["row"][sel]], 1)
+    order = np.lexsort((m["err"][sel], *key.T[::-1]))
+    first = order[np.r_[True, np.any(np.diff(key[order], axis=0) != 0, 1)]]
+    sel, d, valid = sel[first], d[first, branch[first]], valid[first]
+    sub = {k: v[sel] for k, v in m.items()}
+    sub["branch"] = branch[first]
+    pk = {k: v[sel] for k, v in peaks.items()}
+    q = [np.spacing(np.float32(np.max(np.abs(pk[c])))) / np.sqrt(12) for c in ("sc", "fc", "omega")]
+    sig = np.maximum(1.4826 * np.median(np.abs(d - np.median(d, 0)), 0), q)
+    good = valid & np.all(np.abs(d) < clip * sig, 1)
+    return sel[good], {k: v[good] for k, v in sub.items()}, sig, (int(ok.sum()), len(sel), int(good.sum()))
+
+
+def calibrate_grains(peaks: dict, ubi: np.ndarray, t: np.ndarray, pars: dict, free: tuple,
+                     tols: tuple = (0.05, 0.025, 0.01), n_iter: int = 10, clip: float = 4.0, extra_rounds: int = 6,
+                     heights: bool = True, log: Callable = print) -> dict:  # fmt: skip
+    """Calibrate on a single rotation: match the peaks to grains, fit the geometry and the grains, round by round.
+
+    (:ref:`theory_calibration`, "A single rotation".) As :func:`calibrate`, with :func:`match_grains` and
+    :func:`fit_grains` in place of the map's matching and fit.
+
+    Parameters
+    ----------
+    peaks, pars, free, tols, n_iter, clip, extra_rounds, log
+        As :func:`calibrate`
+    ubi, t
+        [G, 3, 3] the grains' UBIs (reference lattice) and [G, 3] their starting centres, sample frame
+    heights
+        As :func:`fit_grains`
+
+    Returns
+    -------
+    dict
+        As :func:`calibrate`, with "t" [G, 3]
+    """
+    if "wavelength" in free and "lattice" in free:
+        msg = "the wavelength and the lattice scale are degenerate: free one of them"
+        raise ValueError(msg)
+    ubi, t = np.asarray(ubi, float), np.asarray(t, float)
+    rounds, rnd, moved = list(tols), 0, np.zeros(len(free))
+    cov = sig = keep = sub = d = pk = None
+    while rnd < len(rounds):
+        tol, before = rounds[rnd], dict(pars)
+        m = match_grains(peaks, ubi, t, pars)
+        keep, sub, sig, (n_ok, n_unique, n_good) = _select(peaks, m, ubi, pars, tol, clip)
+        log(f"round {rnd}: tolerance {tol:g}: {n_ok} of {len(m['err'])} peaks matched, {n_unique} unique, {n_good} "
+            f"within {clip:g} sigma; sigma (sc, fc, omega) {sig[0]:.3f} px, {sig[1]:.3f} px, {sig[2]:.4f} deg")  # fmt: skip
+        pk = {k: v[keep] for k, v in peaks.items()}
+        pars, ubi, t, cov = fit_grains(pk, sub, ubi, t, pars, free, sig, n_iter, heights, log=log)
+        sub["origin"] = t[sub["orient"]]
+        d, _ = residuals(pk, sub, ubi, pars)
+        d = d[np.arange(len(keep)), sub["branch"]]
+        moved = np.abs([pars[k] - before[k] for k in free]) / np.sqrt(np.diag(cov))
+        log(f"round {rnd}: rms residual (sc, fc, omega) {np.sqrt(np.mean(d**2, 0)).round(4)}; "
+            + ", ".join(f"{k} {pars[k]:.7g} +- {e:.2g}" for k, e in zip(free, np.sqrt(np.diag(cov))))
+            + "; moved " + ", ".join(f"{k} {v:.2g}" for k, v in zip(free, moved)) + " sigma")  # fmt: skip
+        if rnd == len(rounds) - 1 and moved.max() > 1 and extra_rounds > 0:
+            rounds.append(rounds[-1])
+            extra_rounds -= 1
+        rnd += 1
+    matched = {"index": keep, "orient": sub["orient"], "hkl": sub["hkl"], "origin": sub["origin"],
+               "branch": sub["branch"], "residual": d}  # fmt: skip
+    return {"pars": pars, "ubi": ubi, "t": t, "cov": cov, "free": free, "sig": sig, "matched": matched, "moved": moved}
 
 
 def strain_left(peaks: dict, matched: dict, ubi: np.ndarray, B: np.ndarray, pars: dict, sig: np.ndarray,

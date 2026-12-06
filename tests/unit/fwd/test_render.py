@@ -27,7 +27,8 @@ from anri.fwd.render import (
 )
 from anri.fwd.scan import get_centroid_scan
 from anri.geom.beam import beam_weight
-from anri.geom.gonio import default_frame, scan_to_lab
+from anri.geom.gonio import scan_to_lab
+from tests.gonio import nscope_frame, nscope_pars
 
 jax.config.update("jax_enable_x64", True)
 
@@ -54,7 +55,7 @@ def _single_peak_setup():
     voxel = 1.0
     geom = {
         "wavelength": pars["wavelength"], "k_in_lab": jnp.array([1.0, 0.0, 0.0]),
-        "wedge": 0.0, "chi": 0.0, "y0": 0.0,
+        "y0": 0.0, "frame": nscope_frame(),
         "s_step_lab": s_step_lab, "f_step_lab": f_step_lab, "det_origin_lab": det_origin_lab,
         # broad enough that spots cover a few pixels and frames, so moments are unbiased
         "sig_wavelength": pars["wavelength"] * 1e-3, "sig_ky": 1e-3, "sig_kz": 1e-3,
@@ -72,7 +73,7 @@ def _single_peak_setup():
     # first {110} reflection, etasign +1, that lands well inside the detector with |sin(eta)| > 0.5
     centroid_fn = jax.vmap(get_centroid_scan, in_axes=(None, None, 0) + (None,) * 9)
     hkls = np.array([h for h in np.ndindex(3, 3, 3) if sorted(np.abs(np.array(h) - 1)) == [0, 1, 1]]) - 1
-    args = (1.0, geom["wavelength"], geom["k_in_lab"], 0.0, 0.0, default_frame(0.0, 0.0, 0.0), s_step_lab, f_step_lab,
+    args = (1.0, geom["wavelength"], geom["k_in_lab"], 0.0, 0.0, nscope_frame(0.0, 0.0, 0.0), s_step_lab, f_step_lab,
             det_origin_lab)  # fmt: skip
     cen, valid = centroid_fn(ubi, jnp.zeros(3), jnp.asarray(hkls, float), *args)
     xyz = jax.vmap(anri.geom.detector.det_to_lab, in_axes=(0, 0, None, None, None))(
@@ -130,7 +131,7 @@ class TestSinglePeak(unittest.TestCase):
                                                      0.0, 0.0, dty, g)[0]
             )  # fmt: skip
             om = centroids[0, 2]  # one orientation: every voxel diffracts at the same omega
-            lab = jax.vmap(scan_to_lab, in_axes=(0, None, None, None))(pos, default_frame(0.0, 0.0, g["y0"]), om, dty)
+            lab = jax.vmap(scan_to_lab, in_axes=(0, None, None, None))(pos, nscope_frame(0.0, 0.0, g["y0"]), om, dty)
             w = np.asarray(jax.vmap(beam_weight, in_axes=(0, None, None))(lab, om, g))
             lab = np.asarray(lab)
             if w.sum() < 0.5 * geom["voxel_size"] ** 2:
@@ -380,7 +381,8 @@ class TestBeamFold(unittest.TestCase):
             row = make_row(np.array([om - 0.1, om, om + 0.1]), np.full(3, dty))
             shape = (0.3, 0.3, (0.01) ** 2, 0.0, 0.0, 0.0)
             for dtype in (jnp.float64, jnp.float32):
-                g = {k: (jnp.asarray(v, dtype) if isinstance(v, (float, jax.Array, np.ndarray)) else v) for k, v in geom.items()}
+                g = jax.tree.map(lambda v, dt=dtype: jnp.asarray(v, dt) if isinstance(v, (float, jax.Array, np.ndarray)) else v,
+                                 geom)  # fmt: skip
                 mu_b, shape_b, w, _ = _beam_fold(pos.astype(dtype), jnp.array([500.0, 600.0, om], dtype),
                                                  tuple(jnp.asarray(x, dtype) for x in shape), row, g)  # fmt: skip
                 self.assertTrue(bool(jnp.isfinite(w)) and bool(jnp.all(jnp.isfinite(mu_b))), msg=f"{om} {dty} {dtype}")
@@ -436,7 +438,7 @@ class TestAbsorption(unittest.TestCase):
         np.testing.assert_array_equal(a[0], b[0])
         np.testing.assert_array_equal(a[1], b[1])
         _, k_out, _, _ = hkl_to_k_omega(jnp.asarray(base["ubi"][0]), jnp.asarray(hkl), 1.0, geom["wavelength"],
-                                        geom["k_in_lab"], 0.0, 0.0, default_frame(0.0, 0.0, 0.0))  # fmt: skip
+                                        geom["k_in_lab"], 0.0, 0.0, nscope_frame(0.0, 0.0, 0.0))  # fmt: skip
         k_out = np.asarray(k_out) / np.linalg.norm(k_out)
         expected = np.exp(-mu * r * (1 + 1 / np.hypot(k_out[0], k_out[1])))
         np.testing.assert_allclose(b[2] / a[2], expected, rtol=0.02)
@@ -464,7 +466,7 @@ class TestExtinction(unittest.TestCase):
         np.testing.assert_array_equal(a[0], b[0])
         np.testing.assert_array_equal(a[1], b[1])
         k_in, k_out, _, _ = hkl_to_k_omega(jnp.asarray(base["ubi"][0]), jnp.asarray(hkl), 1.0, geom["wavelength"],
-                                           geom["k_in_lab"], 0.0, 0.0, default_frame(0.0, 0.0, 0.0))  # fmt: skip
+                                           geom["k_in_lab"], 0.0, 0.0, nscope_frame(0.0, 0.0, 0.0))  # fmt: skip
         p = float(polarisation(k_in, k_out, geom["pol_factor"]))
         q = float(polarisation_extinction(k_in, k_out, geom["pol_factor"], 0.8, 1.5, True))
         # the same pixels times one factor: the ratio to rounding (two quotients of the factors)
@@ -524,7 +526,7 @@ class TestLargeBatch(unittest.TestCase):
             "tilt_x": 0.0, "distance": 150e3, "o11": -1, "o12": 0, "o21": 0, "o22": -1, "wavelength": wl,
         }  # fmt: skip
         geom = jax.tree.map(
-            jnp.asarray, geom_from_pars(pars, 0.0, wl * 1e-4, 1e-4, 1e-4, sig_beam=0.5, voxel_size=0.787, sig_psf=0.3)
+            jnp.asarray, geom_from_pars(*nscope_pars(pars), 0.0, wl * 1e-4, 1e-4, 1e-4, sig_beam=0.5, voxel_size=0.787, sig_psf=0.3)
         )
         omega = np.arange(0.0, 180.0, 0.25) + 0.125
         row = jax.tree.map(jnp.asarray, make_row(omega, np.zeros_like(omega)))
@@ -567,7 +569,7 @@ class TestGrainMap(unittest.TestCase):
         wl = 12.398419843320026 / 43.0
         pars = {"y_center": 255.5, "y_size": 1.0, "tilt_y": 0.0, "z_center": 255.5, "z_size": 1.0, "tilt_z": 0.0,
                 "tilt_x": 0.0, "distance": 1000.0, "o11": -1, "o12": 0, "o21": 0, "o22": -1, "wavelength": wl}  # fmt: skip
-        self.geom = geom_from_pars(pars, 0.0, wl * 1e-4, 1e-4, 1e-4, sig_beam=0.5, voxel_size=step, sig_psf=1.0,
+        self.geom = geom_from_pars(*nscope_pars(pars), 0.0, wl * 1e-4, 1e-4, 1e-4, sig_beam=0.5, voxel_size=step, sig_psf=1.0,
                                    width_beam=60.0, sig_beam_v=0.5, width_beam_v=60.0, voxel_3d=True)  # fmt: skip
         hkls = np.array(list(np.ndindex(5, 5, 5)), dtype=float) - 2
         self.hkls = hkls[(np.abs(hkls).sum(1) > 0) & (hkls.sum(1) % 2 == 0)]  # bcc
@@ -927,7 +929,7 @@ class TestBoxBeam(unittest.TestCase):
         }  # fmt: skip
         det_shape = (2048, 2048)
         geom = geom_from_pars(
-            pars, 0.0, wl * 1e-4, 1e-4, 1e-4, sig_beam=0.5, voxel_size=1.0, sig_psf=0.3,
+            *nscope_pars(pars), 0.0, wl * 1e-4, 1e-4, 1e-4, sig_beam=0.5, voxel_size=1.0, sig_psf=0.3,
             width_beam=1000.0, sig_beam_v=0.5, width_beam_v=1000.0, voxel_3d=True,
         )  # fmt: skip
         g = jax.tree.map(jnp.asarray, geom)
@@ -953,7 +955,7 @@ class TestBoxBeam(unittest.TestCase):
         self.assertGreater(stats["captured"].min(), 0.999)
 
         # every voxel is lit by the same fraction of the beam: its volume over the beam's cross-section
-        lab = jax.vmap(scan_to_lab, in_axes=(0, None, None, None))(jnp.asarray(pos), default_frame(0.0, 0.0, 0.0), c[2], 0.0)
+        lab = jax.vmap(scan_to_lab, in_axes=(0, None, None, None))(jnp.asarray(pos), nscope_frame(0.0, 0.0, 0.0), c[2], 0.0)
         w = jax.vmap(beam_weight, in_axes=(0, None, None))(lab, c[2], g)
         np.testing.assert_allclose(w, 1.0 / 1000.0**2, rtol=1e-9)
 

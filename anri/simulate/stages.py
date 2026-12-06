@@ -31,20 +31,18 @@ from anri.io.provenance import (
     check_out,
     command_line,
     read_attrs,
+    read_gonio,
     read_provenance,
     recorder,
+    refuse_old,
     stage_path,
     write_attrs,
+    write_gonio,
     write_log,
     write_provenance,
     write_results,
 )
 
-# ID11's focusing optics: the standard deviation of the beam's convergence at the sample (rad, horizontal and
-# vertical), from effective aperture / focal length (Si planar nanolenses: ~38 um / 10 cm; Al CRLs: ~115 um / 50 cm)
-OPTICS = {"al-crl": 8e-5, "si-nanolens": 1.5e-4}
-BANDWIDTH = 2e-3  # FWHM of d(lambda) / lambda: ID11's double Laue Si(111) monochromator
-EIGER_4M = (2162, 2068)
 NOISE = ("poisson", "round")  # how simulated counts are made from the expected light (record)
 _SCAN = re.compile(r"^\d+\.1$")
 _ENTRY_KEYS = ("ubi", "grain", "grain_ubi", "pos", "density", "sig_rot", "labels", "origin", "step")  # map entries
@@ -94,7 +92,7 @@ def _grains_from_labels(entries: dict, step: float) -> dict:
     A grain map (:func:`anri.fwd.render.grain_entries`) renders grain by grain, and its volume is 4 bytes a voxel. The
     labels are dropped either way.
     """
-    labels = entries.pop("labels", None)
+    labels = entries.pop("grain_labels", None)
     if labels is None or "sig_rot" in entries or np.any(labels < 0):
         return entries
     _, first, grain = np.unique(labels, return_index=True, return_inverse=True)
@@ -209,13 +207,14 @@ def _tth_max(pars: dict, det_shape: tuple[int, int], margin_px: float = 10.0) ->
 
 # ------------------------------------------------------------------------------------------------------- 1. prepare
 def stage_prepare(
-    map_file: str, pars_file: str | None, out: str, *, dataset: str | None = None, remap: dict | None = None,
-    phases: str | dict | None = None, optics: str = "al-crl", divergence: float | None = None,
-    bandwidth: float = BANDWIDTH, beam: str = "pencil", beam_size: tuple | None = None,
-    beam_fwhm: float | None = None, beam_z: float | None = None, layer: int | None = None, psf: float = 0.5,
-    psf_wing: tuple | None = None, sensor: tuple | None = None, pol_factor: float = 1.0,
+    map_file: str, pars_file: str | None, out: str, *, instrument: str | None = None, omega: str | None = None,
+    dty: str | None = None, scan_dataset: str | None = None, remap: dict | None = None,
+    phases: str | dict | None = None, convergence: tuple | None = None,
+    bandwidth: float | None = None, profile: str | None = None, beam_size: tuple | None = None,
+    beam_fwhm: float | None = None, beam_z: float | None = None, layer: int | None = None, psf: float | None = None,
+    psf_wing: tuple | None = None, sensor: tuple | None = None, pol_factor: float | None = None,
     y0: float | None = None, omega_range: tuple = (0.0, 180.0), omega_step: float = 0.05,
-    dty_step: float | None = None, margin: float = 3.0, density: float = 1.0, det_shape: tuple = EIGER_4M,
+    dty_step: float | None = None, margin: float = 3.0, density: float = 1.0, det_shape: tuple | None = None,
     tth_max: float | None = None, absorption: bool = True, mu: float | dict | None = None, mu_map: str | None = None,
     command: str | None = None, log: Callable = print,
 ) -> str:  # fmt: skip
@@ -229,13 +228,20 @@ def stage_prepare(
     map_file
         See :func:`read_map`
     pars_file
-        ImageD11 geometry: a ``.par`` file, or a ``pars.json`` (None: the dataset's)
+        The geometry: an anri parameter file (``.toml``: its ``[beam]``, detector and ``[gonio.offsets]``, the
+        offset on dty giving y0; its beam's spreads and detector's response, :func:`anri.io.params.response`).
+        Required: never a DataSet's (``python -m anri.io import`` converts ImageD11's files)
     out
         Output file
-    dataset
-        An ImageD11 DataSet to simulate: its scan (every frame's omega and dty, with dty's motion within each row read
-        from the sparse file), its detector's shape and, unless given, its y0 and geometry replace omega_range,
-        omega_step, dty_step, margin and det_shape
+    instrument
+        The station's instrument: a key of ``anri.geom.instrument.INSTRUMENTS`` (e.g. ESRF_ID11_NSCOPE) or the path of an
+        instrument file. Required, never inferred: the parameter file's ``[gonio.offsets]`` are its stages' offsets
+    omega, dty
+        The names of its stages the scan turns and moves across the beam. Required
+    scan_dataset
+        An ImageD11 DataSet whose scan to simulate: every frame's omega and dty (dty's motion within each row read
+        from the sparse file) replace omega_range, omega_step, dty_step and margin, and its frames' shape is the
+        detector's (checked against the parameter file's). Its geometry and y0 are not read
     remap
         ``{old prefix: new prefix}`` for the paths the DataSet records (:func:`anri.io.imaged11.read_dataset`)
     phases
@@ -244,22 +250,21 @@ def stage_prepare(
         written parameters record), space group, ``|F|^2`` and attenuation come from its CIF, and the map's own
         lattice is only logged beside it (its UBIs, the sample, are unchanged). A ``.par`` may stand in for a
         missing CIF. Default: the map's own lattices and space groups, ``|F|^2 = 1`` and no attenuation (warned)
-    optics
-        ID11's focusing optics, which set the beam's convergence: "al-crl" or "si-nanolens" (see :data:`OPTICS`)
-    divergence
-        The convergence's standard deviation (rad, horizontal and vertical), instead of the optics'
+    convergence
+        (horizontal, vertical) standard deviation of the beam's direction, rad, set by the focusing optics
+        (default: the parameter file's ``[beam] convergence``; one of the two is needed)
     bandwidth
-        FWHM of d(lambda) / lambda (default: ID11's Laue monochromator)
-    beam
-        "pencil": a Gaussian beam of FWHM beam_fwhm, scanned across the sample in rows of dty; the voxels are columns
-        (each layer of a 3D map rendered at its own height, as if lit). "box": a flat-topped beam lighting the whole
-        sample, one row at y0; the voxels are cubes if the map has several layers (z), else columns
+        FWHM of d(lambda) / lambda (default: ``[beam] bandwidth``; one is needed)
+    profile
+        The beam's profile (default: ``[beam] profile``; one is needed). "gaussian": a focused beam of FWHM beam_fwhm,
+        scanned across the sample in rows of dty; the voxels are columns (each layer of a 3D map rendered at its own
+        height, as if lit). "box": a flat-topped beam (DCT, or 3DXRD), one row at y0; the voxels are cubes if the map
+        has several layers (z), else columns
     beam_size
-        Box beam only: its flat top's (horizontal, vertical) width (default: the sample's diameter and height, plus
-        two voxels each way)
+        Box beam only: its flat top's (horizontal, vertical) width, um (default: ``[beam] size``; one is needed)
     beam_fwhm
-        FWHM of the beam across dty (default: the dty step); for a box beam, of the blur of its edges (default: the
-        voxel size)
+        FWHM of the profile's Gaussian blur, um: the whole beam across dty, or a box's edges (default: ``[beam]
+        fwhm``; one is needed)
     beam_z
         Box beam only: the sample height (z, in the map's frame: :func:`map_layers`) of the beam's centre, for a beam
         lower than a 3D map (give beam_size): only the voxels it reaches, edges included, are kept, at heights from
@@ -268,19 +273,23 @@ def stage_prepare(
         One layer of a 3D map (its index, lowest 0: :func:`map_layers`), rendered alone as a 2D map (columns at z = 0),
         e.g. a slice of a 3D phantom in a scanning pencil beam. Default: every layer
     psf
-        Standard deviation of the detector's point spread (pixels); with psf_wing, its core
+        Standard deviation of the detector's point spread (pixels); with psf_wing, its core (default: the detector's
+        ``psf`` core; one is needed)
     psf_wing
         (fraction, sd): a wing of the point spread holding this fraction of the counts in a Gaussian of this sd
         (pixels), around a core of sd psf (``geom["psf_mix"]``, :func:`anri.fwd.render.render_row`). Measured on
-        isolated spots: an Eiger2 CdTe at 43.6 keV is about (0.32, 1.28) around a 0.29 px core
+        isolated spots (``python -m anri.calib detector``): an Eiger2 CdTe at 43.6 keV is about (0.32, 1.28) around a
+        0.29 px core. Default: the detector's ``psf`` wing, else none (logged)
     sensor
-        (absorption length, thickness) of the detector's sensor, in um (the par file's units): each spot is smeared
-        outward by where its photons stop (``geom["sensor"]``), e.g. (111, 750) for 750 um of CdTe at 43.6 keV
+        (absorption length, thickness) of the detector's sensor, um: each spot is smeared outward by where its
+        photons stop (``geom["sensor"]``), e.g. (111, 750) for 750 um of CdTe at 43.6 keV. Default: the detector's
+        ``sensor``, else none (logged)
     pol_factor
-        Degree of horizontal polarisation
+        Degree of horizontal polarisation (default: the parameter file's ``[beam] polarisation``; one is needed)
     y0
-        dty where the rotation axis is in the beam (default: the dataset's, else 0); a map from the indexer is centred
-        on the y0 it was fitted with
+        dty where the rotation axis is in the beam (default: minus the parameter file's offset on dty; without one,
+        0 for a scan of the map's own, and refused for a scan_dataset's); a map from the indexer is centred on the y0
+        it was fitted with
     omega_range, omega_step
         The rotation (degrees) and the frame width
     dty_step
@@ -288,7 +297,7 @@ def stage_prepare(
     density
         Counts scale: each entry's density is multiplied by this
     det_shape
-        (n_slow, n_fast) pixels (default: an Eiger 4M)
+        (n_slow, n_fast) pixels (default: the detector's ``shape``, else the scan_dataset's frames'; one is needed)
     tth_max
         Largest 2theta of the reflections (default: the largest ring wholly on the detector)
     absorption
@@ -311,50 +320,80 @@ def stage_prepare(
     str
         The file written
     """
+    import anri.io.params as io_params
     import anri.io.phases as io_phases
     from anri.crystal.structure import reflections
-    from anri.io.imaged11 import motor_grid, read_dataset, read_frame_dty, read_geometry
+    from anri.io.imaged11 import motor_grid, read_dataset, read_frame_dty
+    from anri.io.params import load_geometry
     from anri.maths.utils import fwhm_to_sigma
 
     log, lines = recorder(log)
 
-    ds = None
-    if dataset is not None:
-        ds = read_dataset(dataset, remap)
-        pars_file = pars_file or ds["parfile"]
-        y0 = ds["y0"] if y0 is None else y0
+    ds, frame_shape = None, None
+    if scan_dataset is not None:  # its scan only: never its geometry
+        ds = read_dataset(scan_dataset, remap)
         with h5py.File(ds["sparsefile"], "r") as h:
-            g = h[ds["scans"][0].partition("::")[0]]
-            det_shape = (int(g.attrs["shape0"]), int(g.attrs["shape1"]))
+            grp = h[ds["scans"][0].partition("::")[0]]
+            frame_shape = (int(grp.attrs["shape0"]), int(grp.attrs["shape1"]))
     if pars_file is None:
-        msg = "give pars_file, or a dataset whose parfile to use"
+        msg = "give pars_file, the geometry (an anri parameter file; python -m anri.io import converts ImageD11's)"
         raise ValueError(msg)
-    y0 = 0.0 if y0 is None else y0
-    if beam not in ("pencil", "box"):
-        msg = f'beam must be "pencil" or "box", not {beam!r}'
+    if instrument is None or omega is None or dty is None:
+        msg = "give instrument, omega and dty (the stages the scan turns and moves across the beam): never inferred"
         raise ValueError(msg)
-    options = {"map": os.path.abspath(map_file), "pars": os.path.abspath(pars_file), "optics": optics,
-               "divergence": divergence, "bandwidth": bandwidth, "beam": beam,
-               "beam_size": None if beam_size is None else list(beam_size), "beam_fwhm": beam_fwhm,
-               "beam_z": beam_z, "layer": layer, "psf": psf,
-               "psf_wing": None if psf_wing is None else list(psf_wing),
-               "sensor": None if sensor is None else list(sensor),
-               "pol_factor": pol_factor, "y0": y0, "omega_range": list(omega_range), "omega_step": omega_step,
-               "dty_step": dty_step, "margin": margin, "density": density, "det_shape": list(det_shape),
-               "tth_max": tth_max, "dataset": None if dataset is None else os.path.abspath(dataset),
+    geometry = load_geometry(pars_file, instrument, omega, dty, log=log)  # an anri parameter file
+    # y0: as given, else the parameter file's (minus its offset on dty), else 0 for a scan of the map's own
+    y0_given = y0
+    y0 = next((v for v in (y0, geometry["y0"], None if ds is not None else 0.0) if v is not None), None)
+    if y0 is None:
+        msg = f"give y0, or an offset on {dty} in the parameter file: the scan_dataset's is not read"
+        raise ValueError(msg)
+    # the beam's spreads and the detector's response: given, else the parameter file's, never assumed
+    asked = {"y0": y0_given, "bandwidth": bandwidth, "convergence": None if convergence is None else list(convergence),
+             "profile": profile, "beam_size": None if beam_size is None else list(beam_size),
+             "beam_fwhm": beam_fwhm, "psf": psf, "psf_wing": None if psf_wing is None else list(psf_wing),
+             "sensor": None if sensor is None else list(sensor), "det_shape": None if det_shape is None else list(det_shape)}
+    resp = geometry["response"]
+    bandwidth = io_params.given("bandwidth", bandwidth, resp, log)
+    convergence = tuple(io_params.given("convergence", None if convergence is None else tuple(convergence), resp, log))
+    psf = io_params.given("psf", psf, resp, log)
+    pol = io_params.given("polarisation", pol_factor, resp, log)
+    psf_wing = psf_wing if psf_wing is not None else resp.get("psf_wing")
+    sensor = sensor if sensor is not None else resp.get("sensor")
+    beam = io_params.given("profile", profile, resp, log)
+    if beam not in ("gaussian", "box"):
+        msg = f'the beam\'s profile is "gaussian" or "box", not {beam!r}'
+        raise ValueError(msg)
+    beam_fwhm = io_params.given("fwhm", beam_fwhm, resp, log)
+    if beam == "box":
+        beam_size = tuple(io_params.given("size", None if beam_size is None else tuple(beam_size), resp, log))
+    if det_shape is None:
+        det_shape = resp.get("shape") or frame_shape
+        if det_shape is None:
+            det_shape = io_params.given("shape", None, resp)  # refused, naming it
+    det_shape = (int(det_shape[0]), int(det_shape[1]))
+    if frame_shape is not None and det_shape != frame_shape:
+        msg = f"the detector's shape {det_shape} is not the scan_dataset's frames' {frame_shape}"
+        raise ValueError(msg)
+    if psf_wing is None:
+        log("detector: a Gaussian point spread, no wing (give psf_wing, or the detector's psf wing)")
+    if sensor is None:
+        log("detector: a thin sensor, no depth kernel (give sensor, or the detector's sensor)")
+    options = {"map_file": os.path.abspath(map_file), "pars_file": os.path.abspath(pars_file), "instrument": instrument,
+               "omega": omega, "dty": dty, **asked, "beam_z": beam_z, "layer": layer,
+               "pol_factor": pol_factor, "omega_range": list(omega_range), "omega_step": omega_step,
+               "dty_step": dty_step, "margin": margin, "density": density, "tth_max": tth_max,
+               "scan_dataset": None if scan_dataset is None else os.path.abspath(scan_dataset),
                "absorption": absorption, "mu": [f"{k}={v}" for k, v in mu.items()] if isinstance(mu, dict) else mu,
                "mu_map": None if mu_map is None else os.path.abspath(mu_map),
                "remap": None if not remap else [f"{k}={v}" for k, v in remap.items()]}  # fmt: skip
     table = io_phases.parse(phases)
     if table is not None:
         options["phases"] = {k: os.path.abspath(v) for k, v in table.items()}
-    if divergence is None and optics not in OPTICS:
-        msg = f"optics must be one of {sorted(OPTICS)}, not {optics!r} (or give divergence)"
+    if beam_z is not None and (beam != "box" or layer is not None):
+        msg = "beam_z is for a box beam lower than the map, and no layer"
         raise ValueError(msg)
-    if beam_z is not None and (beam != "box" or beam_size is None or layer is not None):
-        msg = "beam_z is for a box beam lower than the map: give beam_size, and no layer"
-        raise ValueError(msg)
-    pars = read_geometry(pars_file)
+    pars, gonio = geometry["geo"], geometry["gonio"]  # ImageD11's: wedge and chi as the instrument's offsets
     wl = float(pars["wavelength"])
     voxel, heights = map_layers(map_file)
     z_range = None
@@ -364,8 +403,7 @@ def stage_prepare(
             raise ValueError(msg)
         z_range = (heights[layer] - voxel / 4, heights[layer] + voxel / 4)
     elif beam_z is not None:  # the voxels the beam's flat top and its blurred edges reach
-        height = 0.0 if beam_size is None else beam_size[1]
-        reach = height / 2 + 3 * (voxel if beam_fwhm is None else beam_fwhm) + voxel / 2
+        reach = beam_size[1] / 2 + 3 * beam_fwhm + voxel / 2
         z_range = (beam_z - reach, beam_z + reach)
     map_phases, voxel = read_map(map_file, z_range)
     loaded = {}
@@ -402,11 +440,7 @@ def stage_prepare(
         ystep = dty_step
     else:
         ystep = voxel if ds is None else float(np.median(np.diff(ds["ybincens"])))
-    if beam_fwhm is not None:
-        fwhm = beam_fwhm
-    else:
-        fwhm = voxel if beam == "box" else ystep
-    div = OPTICS[optics] if divergence is None else divergence
+    fwhm = beam_fwhm
     tth = _tth_max(pars, det_shape) if tth_max is None else tth_max
     dsmax = 2 * np.sin(np.radians(tth / 2)) / wl
     extents = [_extent(p["entries"]) for p in map_phases if _n_voxels(p["entries"])]
@@ -415,28 +449,29 @@ def stage_prepare(
     voxel_3d = beam == "box" and np.unique(np.round(z / voxel)).size > 1
     size = None
     if beam == "box":
-        size = (2 * radius + 2 * voxel, float(np.ptp(z)) + 3 * voxel) if beam_size is None else beam_size
+        size = beam_size
     if ds is None and beam == "box":
-        omega, dty = motor_grid(tuple(omega_range), omega_step, (y0, y0), 1.0)
+        om, dy = motor_grid(tuple(omega_range), omega_step, (y0, y0), 1.0)
     elif ds is None:
         n_side = int(np.ceil((radius + margin * fwhm) / ystep))
-        omega, dty = motor_grid(tuple(omega_range), omega_step, (y0 - n_side * ystep, y0 + n_side * ystep), ystep)
+        om, dy = motor_grid(tuple(omega_range), omega_step, (y0 - n_side * ystep, y0 + n_side * ystep), ystep)
     else:  # the dataset's own frames
-        omega, dty = np.asarray(ds["omega"], float), read_frame_dty(ds)
-        omega_step = float(np.median(np.diff(omega[0])))
+        om, dy = np.asarray(ds["omega"], float), read_frame_dty(ds)
+        omega_step = float(np.median(np.diff(om[0])))
     if isinstance(mu, (int, float)) and len(map_phases) > 1:
         msg = "several phases: give mu per phase, as {name: value} (--mu NAME=VALUE)"
         raise ValueError(msg)
     shape = (f"box beam {size[0]:g} x {size[1]:g}, edges FWHM {fwhm:g}, {'cubes' if voxel_3d else 'columns'}"
              if size is not None else f"beam FWHM {fwhm:g}")  # fmt: skip
-    log(f"map {map_file}: {len(map_phases)} phase(s), voxel {voxel:g}, sample radius {radius:.4g}; scan {omega.shape[0]} "
-        f"rows of {ystep:g} x {omega.shape[1]} frames of {omega_step:g} deg; {shape}, convergence {div:g} "
-        f"rad ({optics if divergence is None else 'given'}), bandwidth {bandwidth:g} FWHM; 2theta up to {tth:.2f} "
-        f"deg")  # fmt: skip
+    log(f"map {map_file}: {len(map_phases)} phase(s), voxel {voxel:g}, sample radius {radius:.4g}; scan {om.shape[0]} "
+        f"rows of {ystep:g} x {om.shape[1]} frames of {omega_step:g} deg; {shape}, convergence {convergence[0]:g}, "
+        f"{convergence[1]:g} rad, bandwidth {bandwidth:g} FWHM; 2theta up to {tth:.2f} deg")  # fmt: skip
 
-    resolved = {"wavelength": wl, "voxel_size": voxel, "dty_step": ystep, "beam_fwhm": fwhm, "divergence": div,
+    resolved = {"wavelength": wl, "voxel_size": voxel, "dty_step": ystep, "beam_fwhm": fwhm, "convergence": list(convergence), "y0": y0, "profile": beam,
+                "bandwidth": bandwidth, "psf": psf, "psf_wing": None if psf_wing is None else list(psf_wing),
+                "sensor": None if sensor is None else list(sensor), "det_shape": list(det_shape), "polarisation": pol,
                 "sig_wavelength": wl * fwhm_to_sigma(bandwidth), "sig_beam": fwhm_to_sigma(fwhm), "tth_max": tth,
-                "n_rows": omega.shape[0], "n_frames": omega.shape[1], "sample_radius": radius,
+                "n_rows": om.shape[0], "n_frames": om.shape[1], "sample_radius": radius,
                 "phases": [p["name"] for p in map_phases], "voxel_3d": bool(voxel_3d)}  # fmt: skip
     if size is not None:
         resolved.update({"width_beam": float(size[0]), "width_beam_v": float(size[1]),
@@ -467,14 +502,17 @@ def stage_prepare(
     if mus:
         resolved["mu"] = [f"{k}={v}" for k, v in mus.items()]
     resolved["absorption"] = mu_grid is not None or bool(mus)
-    check_out(out, [map_file, pars_file, dataset, None if ds is None else ds["sparsefile"],
+    check_out(out, [map_file, pars_file, scan_dataset, None if ds is None else ds["sparsefile"],
                     *(ph["file"] for ph in loaded.values())])  # fmt: skip
     os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
     with h5py.File(out, "w") as h:
         write_provenance(h, "prepare", None, options, resolved, command)
+        if geometry["text"] is not None:  # the geometry's parameter file, merged
+            h["provenance"].attrs["geometry_file"] = geometry["text"]
         io_phases.write(h, loaded)
         write_attrs(h.create_group("pars"), pars)
-        h["scan/omega"], h["scan/dty"] = omega, dty
+        write_gonio(h, gonio)
+        h["scan/omega"], h["scan/dty"] = om, dy
         if mu_grid is not None:
             h["absorption/mu_map"] = mu_grid
         for p in map_phases:
@@ -509,9 +547,10 @@ def load_prepare(path: str) -> dict:
     -------
     dict
         "phases" [(entries, hkls, F2), ...], "names", "cells" (ImageD11 lattice parameters per phase), "geom"
-        (:func:`anri.io.imaged11.geom_from_pars`), "omega", "dty", "det_shape", "pars", "prov"
+        (:func:`anri.io.imaged11.geom_from_pars`), "gonio" (the goniometer: :func:`anri.io.imaged11.gonio_from_pars`),
+        "omega", "dty", "det_shape", "pars" (as read), "prov"
     """
-    from anri.io.imaged11 import cell_from_lattice, geom_from_pars
+    from anri.io.imaged11 import cell_from_lattice, geom_from_pars, gonio_from_pars
 
     prov = read_provenance(path)
     o, r = prov["options"], prov["resolved"]
@@ -533,21 +572,27 @@ def load_prepare(path: str) -> dict:
         mus = dict(v.split("=", 1) for v in r.get("mu") or [])
         mu = np.array([float(mus[n]) for n in r["phases"]]) if mus else None
         phases = add_absorption(phases, r["voxel_size"], mu, mu_map)
-    geom = geom_from_pars(pars, o["y0"], r["sig_wavelength"], r["divergence"], r["divergence"], r["sig_beam"],
-                          r["voxel_size"], pol_factor=o["pol_factor"], sig_psf=o["psf"], psf_mix=_psf_mix(o),
-                          sensor=None if o.get("sensor") is None else (1.0 / o["sensor"][0], o["sensor"][1]),
+    gonio = read_gonio(path)
+    _, pars_g = gonio_from_pars(pars, gonio["instrument"], gonio["omega"], gonio["dty"])  # the detector turned by chi
+    if "convergence" not in r:
+        refuse_old(path, "prepare", "no resolved convergence, point spread or detector shape")
+    sensor = r.get("sensor")
+    geom = geom_from_pars(pars_g, gonio, r["y0"], r["sig_wavelength"], *r["convergence"], r["sig_beam"],
+                          r["voxel_size"], pol_factor=r["polarisation"] if "polarisation" in r else o["pol_factor"], sig_psf=r["psf"], psf_mix=_psf_mix(r),
+                          sensor=None if sensor is None else (1.0 / sensor[0], sensor[1]),
                           width_beam=r.get("width_beam", 0.0), sig_beam_v=r.get("sig_beam_v", 0.0),
                           width_beam_v=r.get("width_beam_v", 0.0), voxel_3d=r.get("voxel_3d", False))  # fmt: skip
-    return {"phases": phases, "names": r["phases"], "cells": cells, "geom": geom, "omega": omega, "dty": dty,
-            "det_shape": tuple(o["det_shape"]), "pars": pars, "prov": prov}  # fmt: skip
+    return {"phases": phases, "names": r["phases"], "cells": cells, "geom": geom, "gonio": gonio, "omega": omega,
+            "dty": dty,
+            "det_shape": tuple(r["det_shape"]), "pars": pars, "prov": prov}  # fmt: skip
 
 
-def _psf_mix(o: dict) -> tuple | None:
+def _psf_mix(r: dict) -> tuple | None:
     """Return a prepare file's point spread as geom "psf_mix" (a core of sd psf and its wing), or None without a wing."""
-    if o.get("psf_wing") is None:
+    if r.get("psf_wing") is None:
         return None
-    f, sd = o["psf_wing"]
-    return ((1.0 - f, o["psf"]), (f, sd))
+    f, sd = r["psf_wing"]
+    return ((1.0 - f, r["psf"]), (f, sd))
 
 
 # -------------------------------------------------------------------------------------------------------- 2. render
@@ -644,7 +689,9 @@ def stage_assemble(
     """Gather rendered rows into an ImageD11 dataset: the sparse file, ``pars/`` and the DataSet (needs ImageD11).
 
     Writes ``{analysisroot}/{sample}/{sample}_{dataset}/{sample}_{dataset}_sparse.h5`` and ``_dataset.h5`` (refusing
-    to overwrite a sparse file), and ``{analysisroot}/pars/`` (geometry, one ``.par`` per phase, ``pars.json``).
+    to overwrite a sparse file), and ``{analysisroot}/pars/``: ``geometry.toml``, the anri parameter file it was
+    rendered with (what anri's stages read), and, for ImageD11's tools, its geometry, one ``.par`` per phase and
+    ``pars.json``.
 
     Parameters
     ----------
@@ -700,14 +747,19 @@ def stage_assemble(
                         h.copy(name, hout)
                 n_pixels += int(h["stats/n_pixels"][()].sum())
     pars_dir = os.path.join(analysisroot, "pars")
-    parfile = write_pars(pars_dir, p["pars"], p["cells"])
+    parfile = write_pars(pars_dir, p["pars"], p["cells"])  # for ImageD11
+    with h5py.File(prepare_file, "r") as h:  # for anri: the merged parameter file the scan was prepared with
+        geometry_text = h["provenance"].attrs["geometry_file"]
+    params_file = os.path.join(pars_dir, "geometry.toml")
+    with open(params_file, "w", encoding="utf-8") as f:
+        f.write(geometry_text)
     e2dx = e2dy = None
     if peaks_table:
         e2dx, e2dy = write_zero_distortion(pars_dir, p["det_shape"])
-    dsfile = write_dataset(sparse, analysisroot, sample, dataset, y0=p["prov"]["options"]["y0"], parfile=parfile,
+    dsfile = write_dataset(sparse, analysisroot, sample, dataset, y0=p["prov"]["resolved"]["y0"], parfile=parfile,
                            e2dxfile=e2dx, e2dyfile=e2dy)  # fmt: skip
     log(f"{len(parts)} part(s), {n_rows} rows, {n_pixels} pixels -> {sparse}, {dsfile}, {parfile}")
-    resolved = {"sparse_file": sparse, "dataset_file": dsfile, "parfile": parfile,
+    resolved = {"sparse_file": sparse, "dataset_file": dsfile, "parfile": parfile, "params_file": params_file,
                 "parts": [os.path.abspath(f) for f in parts], "part_ids": [read_provenance(f)["id"] for f in parts]}  # fmt: skip
     if peaks_table:
         resolved["peaks_table"] = write_peaks_table(dsfile)
@@ -740,7 +792,9 @@ def run_command(assemble_file: str) -> str:
     prep = read_provenance(upstream(assemble_file, "prepare"))["options"]
     part = read_provenance(a["resolved"]["parts"][0])["options"]
     asm = a["options"]
-    args = [prep.pop("map"), prep.pop("pars"), *(asm.pop(k) for k in ("analysisroot", "sample", "dataset"))]
+    if "map_file" not in prep:
+        refuse_old(upstream(assemble_file, "prepare"), "prepare", "options named map and pars")
+    args = [prep.pop("map_file"), prep.pop("pars_file"), *(asm.pop(k) for k in ("analysisroot", "sample", "dataset"))]
     part.pop("rows", None)
     if "noise" not in part:  # rendered before the recording model: rounded, cut, no group rule
         part.update(noise="round", pixels_in_spot=1)

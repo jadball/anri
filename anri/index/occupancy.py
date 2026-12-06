@@ -22,7 +22,7 @@ from jax.scipy.special import gammainc, gammaincc, gammaln, xlogy
 from jax.typing import ArrayLike
 
 from anri.geom.beam import beam_basis, chord_lookup, chord_table, chord_table_error, chord_weight
-from anri.geom.gonio import default_frame, find_dty_for_beam_xy, wrap_omega
+from anri.geom.gonio import find_dty_for_beam_xy, wrap_omega
 from anri.geom.paths import edge_distances, ray_directions, transmission
 from anri.geom.scan import recon_positions
 from anri.io.imaged11 import PIXELS_IN_SPOT
@@ -282,7 +282,8 @@ def system(
         the incoming and the diffracted paths (:func:`anri.geom.paths.transmission`), with ``scan["mu"]`` and
         ``scan["ring_tth"]``
     scan
-        "y0", "dty0", "ystep", "n_rows" and "om0": the rows are at dty = dty0 + k ystep; optionally "ddty" [n_rows,
+        "y0", "frame" (:func:`anri.index.data.set_y0`), "dty0", "ystep", "n_rows" and "om0": the rows are at dty =
+        dty0 + k ystep; optionally "ddty" [n_rows,
         n_o], each row's offset from that per omega bin (fly, helical scans: :func:`anri.index.data.dty_offsets`), and
         "exposure" [n_rows, n_o] (or [n_rows, 1], per row), each (row, omega bin)'s frames relative to a full one; "coverage" [n_rings, n_c],
         the coverage on n_c eta bins, taken where each prediction lands (:func:`anri.index.data.coverage_at`): from
@@ -303,8 +304,7 @@ def system(
     real = jnp.isfinite(pos[:, 2])  # padding (:func:`pad_voxels`) has no entries
     use = use & real[:, None, None]
     pos = jnp.where(real[:, None], pos, 0.0)
-    k_in, wedge, chi = scan_beam(scan)
-    frame = default_frame(wedge, chi, scan["y0"])
+    k_in, frame = scan_beam(scan)
     if pos.shape[1] > 3:  # absorption: each voxel's edge distances follow its position
         k, e_h, e_v = beam_basis(k_in)
         tth = jnp.radians(jnp.asarray(scan["ring_tth"]))[ring_j][..., None]

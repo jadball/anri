@@ -11,7 +11,7 @@ from __future__ import annotations
 import h5py
 import numpy as np
 
-from anri.io.provenance import read_provenance
+from anri.io.provenance import read_gonio, read_provenance
 
 from . import fit
 from .stages import select_occupancy
@@ -143,7 +143,8 @@ def read_calib(calib_file: str) -> dict:
                clip=float(p["options"]["clip"]),
                start={k: float(p["resolved"][f"start_{k}"]) for k in free},
                fitted={k: scale if k == "lattice" else float(geometry[k]) for k in free},
-               pars={**fit.base_pars(geometry, float(p["resolved"]["y0"])), "lattice": scale})  # fmt: skip
+               pars={**fit.base_pars(geometry, read_gonio(calib_file), float(p["resolved"]["y0"])),
+                     "lattice": scale})  # fmt: skip
     return out
 
 

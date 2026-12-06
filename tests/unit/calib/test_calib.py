@@ -7,6 +7,7 @@ import numpy as np
 from anri.calib import fit
 from anri.crystal.lattice import lpars_to_B
 from anri.maths.rotation import random_rotations
+from tests.gonio import nscope, nscope_gonio
 
 jax.config.update("jax_enable_x64", True)
 
@@ -25,16 +26,66 @@ def _crystal(t: tuple = (0.0, 0.0)) -> tuple:
     h = np.stack(np.meshgrid(*[np.arange(-5, 6)] * 3, indexing="ij"), -1).reshape(-1, 3)
     fcc = np.all(h % 2 == h[:, :1] % 2, 1) & np.any(h != 0, 1)
     h = h[fcc & (np.linalg.norm(h @ np.linalg.inv(ubi).T, axis=1) < 1.2)].astype(float)
-    pars = fit.base_pars(TRUE, y0=0.0)
+    pars = fit.base_pars(TRUE, nscope_gonio(), 0.0)
     origin = jnp.asarray(np.tile([t[0], t[1], 0.0], (len(h), 1)))
     c, ok = fit._predict(jnp.asarray(np.repeat(ubi[None], len(h), 0)), origin, jnp.asarray(h),
-                         jnp.zeros(len(h)), {k: jnp.float64(v) for k, v in pars.items()})  # fmt: skip
+                         jnp.zeros(len(h)), jax.tree_util.tree_map(jnp.float64, pars))  # fmt: skip
     c = np.asarray(c).reshape(-1, 3)[np.repeat(np.asarray(ok), 2)]
     c = c[(c[:, 0] > 0) & (c[:, 0] < 2000) & (c[:, 1] > 0) & (c[:, 1] < 2000)]
     rng = np.random.default_rng(4)
     c = c + rng.normal(size=c.shape) * (0.05, 0.05, 0.002)  # centroid noise: pixels, pixels, degrees
     peaks = {"sc": c[:, 0], "fc": c[:, 1], "omega": c[:, 2], "dty": np.zeros(len(c)), "row": np.zeros(len(c), int)}
     return B, U, ubi, peaks, pars
+
+
+def _grains(t: np.ndarray, seed: int = 5) -> tuple:
+    """Silicon-like grains at random orientations and centres t [G, 3] (sample frame), their peaks in one rotation."""
+    B = np.asarray(lpars_to_B(np.array([5.43, 5.43, 5.43, 90.0, 90.0, 90.0])))
+    U = random_rotations(len(t), np.random.default_rng(seed))
+    ubi = np.linalg.inv(U @ B)
+    h = np.stack(np.meshgrid(*[np.arange(-5, 6)] * 3, indexing="ij"), -1).reshape(-1, 3)
+    h = h[np.all(h % 2 == h[:, :1] % 2, 1) & np.any(h != 0, 1)].astype(float)
+    pars = fit.base_pars(TRUE, nscope_gonio(), 0.0)
+    cs = []
+    for g in range(len(t)):
+        hg = h[np.linalg.norm(h @ np.linalg.inv(ubi[g]).T, axis=1) < 1.0]
+        c, ok = fit._predict(jnp.asarray(np.repeat(ubi[g][None], len(hg), 0)), jnp.asarray(np.tile(t[g], (len(hg), 1))),
+                             jnp.asarray(hg), jnp.zeros(len(hg)), jax.tree_util.tree_map(jnp.float64, pars))  # fmt: skip
+        c = np.asarray(c).reshape(-1, 3)[np.repeat(np.asarray(ok), 2)]
+        cs.append(c[(c[:, 0] > 0) & (c[:, 0] < 2000) & (c[:, 1] > 0) & (c[:, 1] < 2000)])
+    c = np.concatenate(cs)
+    c = c + np.random.default_rng(seed + 1).normal(size=c.shape) * (0.05, 0.05, 0.002)
+    peaks = {"sc": c[:, 0], "fc": c[:, 1], "omega": c[:, 2], "dty": np.zeros(len(c)), "row": np.zeros(len(c), int)}
+    return ubi, peaks, pars
+
+
+class TestCalibrateGrains(unittest.TestCase):
+    def test_box_beam_grains(self):
+        """Grains at different heights and places (a box beam): from every centre at 0 and a wrong geometry, the fit
+        returns to the geometry and the centres, their mean height at the beam's (cal-rot-gauge)."""
+        t_true = np.array([[40.0, -25.0, 30.0], [-35.0, 10.0, -20.0], [15.0, 45.0, 5.0], [-10.0, -40.0, -15.0]])
+        ubi, peaks, true = _grains(t_true)  # mean height 0: the beam's, so the true geometry is the gauge's
+        start = dict(true, distance=true["distance"] * 1.002, y_center=true["y_center"] + 0.5, tilt_y=-0.001)
+        res = fit.calibrate_grains(peaks, ubi, np.zeros_like(t_true), start, FREE, tols=(0.05, 0.025, 0.01),
+                                   log=lambda _: None)  # fmt: skip
+        err = np.sqrt(np.diag(res["cov"]))
+        for k, e in zip(FREE, err):
+            self.assertLess(abs(res["pars"][k] - true[k]), 5 * e, k)
+        np.testing.assert_allclose(res["t"], t_true, atol=1.0)  # um: centres from 10^3 peaks, ~0.1 px noise
+        self.assertAlmostEqual(float(res["t"][:, 2].mean()), 0.0, places=9)  # the convention, exactly
+        self.assertGreater(len(res["matched"]["index"]), 0.9 * len(peaks["sc"]))
+
+    def test_one_crystal_held_height(self):
+        """One crystal in a narrow beam (the silicon cube): its height held at 0, its place across the axis fitted."""
+        t_true = np.array([[7.0, 4.0, 0.0]])
+        ubi, peaks, true = _grains(t_true, seed=8)
+        start = dict(true, distance=true["distance"] * 1.001, z_center=true["z_center"] - 0.3)
+        res = fit.calibrate_grains(peaks, ubi, np.zeros_like(t_true), start, FREE, heights=False, log=lambda _: None)
+        err = np.sqrt(np.diag(res["cov"]))
+        for k, e in zip(FREE, err):
+            self.assertLess(abs(res["pars"][k] - true[k]), 5 * e, k)
+        np.testing.assert_allclose(res["t"][0, :2], t_true[0, :2], atol=1.0)
+        self.assertEqual(float(res["t"][0, 2]), 0.0)
 
 
 class TestCalibrate(unittest.TestCase):
@@ -77,7 +128,7 @@ class TestCalibrate(unittest.TestCase):
 
     def test_translation_not_written(self):
         """The calibrant's translation is not instrument geometry: imaged11_pars leaves it out."""
-        out = fit.imaged11_pars(dict(fit.base_pars(TRUE, 0.0), t_x=6.0, t_y=-4.0))
+        out = fit.imaged11_pars(dict(fit.base_pars(TRUE), t_x=6.0, t_y=-4.0), 0.0, 0.0)
         self.assertNotIn("t_x", out)
         self.assertNotIn("t_y", out)
 
@@ -157,8 +208,7 @@ class TestRunCommand(unittest.TestCase):
                 self.assertEqual(args.source, source)
                 self.assertEqual(args.out, None if out is None else path)
                 self.assertEqual(args.peaks, opts["peaks"])
-                self.assertEqual([k for k in args.free.split(",") if k], opts["free"])  # as main parses it
-                self.assertEqual([float(t) for t in args.tols.split(",") if t], opts["tols"])
+                self.assertEqual((args.free, args.tols), (opts["free"], opts["tols"]))
                 for k in ("n_iter", "clip", "min_occ", "min_peaks"):
                     self.assertEqual(getattr(args, k), opts[k], msg=k)
 
@@ -175,8 +225,8 @@ class TestRunCommand(unittest.TestCase):
         from anri.calib.stages import run_command, stage_rings
         from anri.io.provenance import write_provenance
 
-        values = {"parfile": "start/pars.json", "phase": "Si", "detector_mask": "/m/mask.edf",
-                  "spatial": ["/m/e2dx.edf", "/m/e2dy.edf"], "scans": 5, "threshold": 2.0, "free": ["distance"],
+        values = {"parfile": "start/geometry.toml", "phase": "Si", "detector_mask": "/m/mask.edf",
+                  "scans": 5, "threshold": 2.0, "free": ["distance"],
                   "tols": [0.3, 0.1], "n_iter": 12, "n_eta": 180, "clip": 3.0, "merge": 2e-4, "search": False,
                   "max_shift": 50.0, "span": [0.8, 1.2]}  # fmt: skip
         params = inspect.signature(stage_rings).parameters
@@ -187,16 +237,13 @@ class TestRunCommand(unittest.TestCase):
             path = os.path.join(tmp, "si_rings.h5")
             with h5py.File(path, "w") as h:
                 write_provenance(h, "rings", None, {"source": "si.edf", **opts},
-                                 {"dataset_file": "", "image": "/x/si.edf", "parfile": "/x/start/pars.json"})  # fmt: skip
+                                 {"dataset_file": "", "image": "/x/si.edf", "parfile": "/x/start/geometry.toml"})  # fmt: skip
             args = parse_args(shlex.split(run_command(path))[3:])
         self.assertEqual((args.command, args.source, args.out), ("rings", "/x/si.edf", path))
-        self.assertEqual(args.parfile, "/x/start/pars.json")  # as resolved: absolute
-        self.assertEqual(
-            (args.detector_mask, args.spatial, args.span), (opts["detector_mask"], opts["spatial"], opts["span"])
-        )
-        self.assertEqual([k for k in args.free.split(",") if k], opts["free"])  # as main parses it
-        self.assertEqual([float(t) for t in args.tols.split(",") if t], opts["tols"])
-        self.assertIs(args.no_search, True)
+        self.assertEqual(args.parfile, "/x/start/geometry.toml")  # as resolved: absolute
+        self.assertEqual((args.detector_mask, args.span), (opts["detector_mask"], opts["span"]))
+        self.assertEqual((args.free, args.tols), (opts["free"], opts["tols"]))
+        self.assertIs(args.search, False)
         for k in ("phase", "scans", "threshold", "n_iter", "n_eta", "clip", "merge", "max_shift"):
             self.assertEqual(getattr(args, k), opts[k], msg=k)
 
@@ -310,6 +357,90 @@ class TestWriteCif(unittest.TestCase):
         self.assertEqual(io.lattice_from_cell(cell)[1], 227)
         self.assertTrue(parfile.endswith("pars.json"))
 
+    def test_write_params(self):
+        """A ring fit as a parameter file: its pose and wavelength as groups (su, correlation, what it held), the whole
+        geometry from ImageD11's start, and only the groups, on a base, from an anri start; read back, its geometry."""
+        import os
+        import tempfile
+
+        import h5py
+
+        import anri.io.imaged11 as io
+        from anri.calib.stages import write_params
+        from anri.io import params
+        from anri.io.provenance import read_provenance, write_provenance
+
+        free = ["distance", "y_center", "z_center", "wavelength"]
+        cov = np.diag([4.0, 1e-4, 4e-4, 1e-10])
+        cov[0, 3] = cov[3, 0] = 1.6e-5  # distance with wavelength: not written (two tables)
+        cov[1, 2] = cov[2, 1] = 1e-4 * 0.5 * 2  # y and z centres, correlation 0.5
+        pars = {**TRUE, "chi": 0.03}  # a ring fit keeps ImageD11's chi: anri's lab turns it into the tilt_x
+        with tempfile.TemporaryDirectory() as tmp:
+            start = io.write_pars(os.path.join(tmp, "start"), TRUE, {})
+
+            def rings_file(name: str, parfile: str) -> str:
+                path = os.path.join(tmp, name)
+                with h5py.File(path, "w") as h:
+                    write_provenance(h, "rings", None, {}, {"parfile": parfile, "phase": "Si", "space_group": 227,
+                                                            "lattice": [5.43] * 3 + [90.0] * 3})  # fmt: skip
+                    g = h.create_group("geometry")
+                    for k, v in {**pars, "lattice_scale": 1.0}.items():
+                        g.attrs[k] = v
+                    h["free"] = np.array(free, dtype="S")
+                    h["cov"] = cov
+                return path
+
+            first = rings_file("a_rings.h5", start)
+            with self.assertRaises(ValueError):
+                write_params(first, os.path.join(tmp, "x.toml"))  # ImageD11's start: the detector is named
+            whole = write_params(first, os.path.join(tmp, "a.toml"), "eiger")
+            tables = params.load(whole)["tables"]
+            pose = tables["detector"]["eiger"]["pose"]
+            self.assertEqual(pose["group"]["fitted"], os.path.abspath(first))
+            self.assertEqual(pose["group"]["id"], read_provenance(first)["id"])
+            self.assertEqual(pose["group"]["held"], ["detector.eiger.pose.tilts[0]", "detector.eiger.pose.tilts[1]",
+                                                     "detector.eiger.pose.tilts[2]"])  # fmt: skip
+            self.assertEqual(pose["distance"]["su"], 2.0)
+            self.assertEqual(pose["centre"]["su"], [0.02, 0.01])  # z, y
+            self.assertNotIn("su", pose["tilts"])  # held whole
+            np.testing.assert_allclose(pose["correlation"], [[1, 0, 0], [0, 1, 0.5], [0, 0.5, 1]], atol=1e-15)
+            corr = np.asarray(pose["correlation"])  # as written: exactly symmetric, unit diagonal (par-corr)
+            np.testing.assert_array_equal(corr, corr.T)
+            np.testing.assert_array_equal(np.diag(corr), 1.0)
+            self.assertEqual(tables["beam"]["wavelength"]["su"], 1e-5)
+            got = params.load_geometry(whole)["pars"]
+            _, want = io.gonio_from_pars(pars, nscope(), "rot", "dty")  # chi turned into the tilt_x
+            self.assertEqual({k: got[k] for k in TRUE if k not in ("wedge",)}, {k: want[k] for k in TRUE if k != "wedge"})
+            # from that file: only the groups, on it as the base
+            second = rings_file("b_rings.h5", whole)
+            on_top = write_params(second, os.path.join(tmp, "b.toml"))
+            with open(on_top) as f:
+                text = f.read()
+            self.assertIn('base = ["a.toml"]', text)
+            self.assertEqual(sorted(params.tomllib.loads(text)), ["base", "beam", "detector"])
+            self.assertEqual(params.load(on_top)["tables"]["detector"]["eiger"]["pose"]["group"]["fitted"],
+                             os.path.abspath(second))  # fmt: skip
+            with self.assertRaises(FileExistsError):
+                write_params(second, on_top)
+            from anri.index.stages import _pars_source
+
+            self.assertEqual(_pars_source(on_top, print), os.path.abspath(second))  # the histogram's source
+
+            # a fit of the detector's response, on that file: its point spread as the detector's psf group
+            resp = os.path.join(tmp, "c_detector.h5")
+            with h5py.File(resp, "w") as h:
+                write_provenance(h, "detector", None, {}, {"parfile": whole, "detector": "eiger", "bandwidth": 3e-4,
+                                                           "convergence": [8e-5, 8e-5], "sensor": [111.0, 750.0]})  # fmt: skip
+                g = h.create_group("response")
+                for k, v in {"core": 0.29, "wing": 1.28, "fraction": 0.32}.items():
+                    g.attrs[k] = v
+            psf_file = write_params(resp, os.path.join(tmp, "c.toml"))
+            loaded = params.load(psf_file)["tables"]
+            psf = loaded["detector"]["eiger"]["psf"]
+            self.assertEqual(psf["group"]["held"], ["beam.bandwidth", "beam.convergence", "detector.eiger.sensor"])
+            self.assertEqual({k: params.response(loaded)[k] for k in ("psf", "psf_wing")},
+                             {"psf": 0.29, "psf_wing": (0.32, 1.28)})  # fmt: skip
+            self.assertIn("pose", loaded["detector"]["eiger"])  # the base's
 
 if __name__ == "__main__":
     unittest.main()

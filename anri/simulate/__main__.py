@@ -9,8 +9,16 @@ A dataset is simulated in three stages, each a subcommand that writes one HDF5 f
     python -m anri.simulate run <map> <pars> <analysisroot> <sample> <dataset> [options]   all three
     python -m anri.simulate show <any stage file> [--log]                  how it was made
 
+Every option is the stage function's (anri.simulate.stages): its name, default and help come from there. Options can
+also be given in a TOML parameter file (``--params``), one table per stage (``[prepare]``, ``[render]``,
+``[assemble]``), with the shared tables every stage reads (anri.io.params.stage_table): ``[gonio]``'s instrument and
+roles, ``[phases]``, and the file itself as the geometry (``<pars>``) if it has ``[beam]`` or ``[detector]``, whose
+beam spreads and detector response the prepare stage reads. The command line wins over the file, and the file over
+the defaults.
+
 The map is an ImageD11 TensorMap (every phase in it), the entries ``python -m anri.index populations`` writes, or a
-grain map (``anri.fwd.render.grain_entries``, e.g. from DCT). ``--beam box`` lights the whole sample at once: one row.
+grain map (``anri.fwd.render.grain_entries``, e.g. from DCT). A box beam (``[beam] profile = "box"``, or ``--profile
+box``) lights the sample in one rotation: one row.
 Rows are independent: split them between jobs with ``render --rows``, then ``assemble`` gathers every part made from
 the prepare file.
 """
@@ -22,8 +30,21 @@ import os
 import shlex
 import sys
 import time
+from collections.abc import Callable
+
+from anri.io import params
+from anri.simulate import stages as _stages
 
 T0 = time.perf_counter()
+
+# each subcommand's stage function, and the parameter naming its source stage file (given as "source")
+STAGES = {
+    "prepare": (_stages.stage_prepare, ()),
+    "render": (_stages.stage_render, ("prepare_file",)),
+    "assemble": (_stages.stage_assemble, ("prepare_file",)),
+}
+# command-line arguments that are not stage options
+NOT_OPTIONS = ("command", "n_cpu", "params", "out", "outdir", "source", "file", "log")
 
 
 def log(msg: str) -> None:
@@ -31,131 +52,28 @@ def log(msg: str) -> None:
     print(f"[{time.perf_counter() - T0:7.1f} s] {msg}", flush=True)
 
 
-def _mu(values: list | None) -> float | dict | None:
-    """--mu VALUE (one phase) or --mu NAME=VALUE ... (one per phase)."""
-    if not values:
-        return None
-    if len(values) == 1 and "=" not in values[0]:
-        return float(values[0])
-    return {k: float(v) for k, v in (x.split("=", 1) for x in values)}
-
-
-def _prepare_options(p: argparse.ArgumentParser) -> None:
-    from anri.simulate.stages import BANDWIDTH, OPTICS
-
-    p.add_argument("--dataset", dest="input_dataset", help="an ImageD11 DataSet to simulate: its frames' omega and dty, detector shape, y0 and "
-                   "geometry replace the scan options")  # fmt: skip
-    p.add_argument("--remap", nargs="+", metavar="OLD=NEW",
-                   help="rewrite the path prefixes the DataSet records, e.g. where the data are mounted elsewhere")  # fmt: skip
-    p.add_argument("--phases", help="the phases, NAME=CIF,NAME=CIF (the map's names) or a parameter file's [phases]: "
-                   "each phase's lattice, |F|^2 and attenuation (a .par for a phase without a CIF; default: the "
-                   "map's lattices, |F|^2 = 1)")  # fmt: skip
-    p.add_argument("--optics", choices=sorted(OPTICS), default="al-crl", help="ID11's focusing optics, which set the "
-                   "beam's convergence: al-crl (Al CRL boxes, sigma 8e-5 rad; default) or si-nanolens (Si planar "
-                   "nanolenses, 1.5e-4 rad)")  # fmt: skip
-    p.add_argument("--divergence", type=float, help="the convergence's standard deviation (rad, H and V) instead")
-    p.add_argument("--bandwidth", type=float, default=BANDWIDTH,
-                   help=f"FWHM of dlambda/lambda (default {BANDWIDTH:g}: ID11's Laue Si(111) monochromator)")  # fmt: skip
-    p.add_argument("--beam", choices=("pencil", "box"), default="pencil", help="pencil: scanning 3DXRD, rows of dty "
-                   "(default); box: a flat-topped beam lighting the whole sample (DCT, 3DXRD), one row at y0, cubes "
-                   "for a 3D map")  # fmt: skip
-    p.add_argument("--beam-size", type=float, nargs=2, metavar=("H", "V"),
-                   help="box beam's flat top, horizontal and vertical (default: the sample, plus two voxels)")  # fmt: skip
-    p.add_argument("--beam-fwhm", type=float, help="FWHM of the beam across dty (default: the dty step); for a box "
-                   "beam, of its edges' blur (default: the voxel size)")  # fmt: skip
-    p.add_argument("--beam-z", type=float, help="box beam lower than a 3D map: the height (z) of its centre in the "
-                   "map; only the voxels it reaches are read (give --beam-size)")  # fmt: skip
-    p.add_argument("--layer", type=int, help="one layer of a 3D map (lowest 0), rendered alone as a 2D map, e.g. a "
-                   "slice of a 3D phantom in a pencil beam")  # fmt: skip
-    p.add_argument("--psf", type=float, default=0.5, help="detector point spread, sigma in pixels (default 0.5); "
-                   "with --psf-wing, its core")  # fmt: skip
-    p.add_argument("--psf-wing", type=float, nargs=2, metavar=("F", "SD"), help="a wing of the point spread: a "
-                   "fraction F of the counts in a Gaussian of sd SD pixels (e.g. 0.32 1.28 around --psf 0.29: an "
-                   "Eiger2 CdTe at 43.6 keV)")  # fmt: skip
-    p.add_argument("--sensor", type=float, nargs=2, metavar=("LENGTH", "THICKNESS"), help="the detector sensor's "
-                   "absorption length and thickness (um): spots smeared outward by where photons stop (e.g. 111 750: "
-                   "CdTe at 43.6 keV)")  # fmt: skip
-    p.add_argument("--pol-factor", type=float, default=1.0, help="degree of horizontal polarisation (default 1)")
-    p.add_argument("--y0", type=float, help="dty where the rotation axis is in the beam (default: --dataset's, else 0)")
-    p.add_argument("--omega-range", type=float, nargs=2, default=(0.0, 180.0), help="rotation, deg (default 0 180)")
-    p.add_argument("--omega-step", type=float, default=0.05, help="frame width, deg (default 0.05)")
-    p.add_argument("--dty-step", type=float, help="between rows (default: the map's voxel size)")
-    p.add_argument("--margin", type=float, default=3.0,
-                   help="rows cover the sample and this many beam FWHM either side (default 3)")  # fmt: skip
-    p.add_argument("--density", type=float, default=1.0, help="counts scale: every density x this (default 1)")
-    p.add_argument("--det-shape", type=int, nargs=2, default=(2162, 2068),
-                   help="detector pixels, slow fast (default 2162 2068: an Eiger 4M)")  # fmt: skip
-    p.add_argument("--tth-max", type=float, help="largest 2theta of the reflections (default: the largest ring "
-                   "wholly on the detector)")  # fmt: skip
-    p.add_argument("--no-absorption", action="store_true",
-                   help="do not model absorption along the incoming and diffracted paths, even with CIFs")  # fmt: skip
-    p.add_argument("--mu", nargs="+", metavar="[NAME=]VALUE", help="attenuation coefficient (1 / the map's length "
-                   "unit, e.g. 1/um) instead of the CIFs': VALUE for a single phase, or NAME=VALUE per phase")  # fmt: skip
-    p.add_argument("--mu-map", help="a .npy [n, n] map of attenuation coefficients instead (e.g. an absorption "
-                   "tomography): voxels of the map's size, reconstruction order, centred on the rotation axis")  # fmt: skip
-
-
-def _render_options(p: argparse.ArgumentParser) -> None:
-    from anri.simulate.stages import NOISE, PIXELS_IN_SPOT
-
-    p.add_argument(
-        "--cut", type=float, default=1.0, help="keep counts above this, as ImageD11's segmentation (default 1)"
-    )
-    p.add_argument("--pixels-in-spot", type=int, default=PIXELS_IN_SPOT, help="record kept pixels only in 8-connected "
-                   f"groups of at least this many per frame, as ImageD11's segmentation (default {PIXELS_IN_SPOT})")  # fmt: skip
-    p.add_argument("--noise", choices=NOISE, default="poisson", help="poisson: draw each pixel's count (default); "
-                   "round: round the expected light, for tests only (neither a realisation nor the expected value)")  # fmt: skip
-    p.add_argument("--seed", type=int, default=0, help="seed of the Poisson draws (default 0; row i uses [seed, i])")
-    p.add_argument("--window", type=int, nargs=3, default=(3, 7, 7),
-                   help="peak window: frames, slow and fast pixels (default 3 7 7)")  # fmt: skip
-    p.add_argument("--max-frames", type=int, default=31,
-                   help="widest window in frames, for peaks broad in omega (default 31)")  # fmt: skip
-    p.add_argument("--batch", type=int, default=2**16, help="peaks per batch (default 65536)")
-    p.add_argument("--splat", action="store_true", help="grain maps: render whole spots (grain, hkl, branch), each "
-                   "voxel added at its own position, then one peak shape per spot: 10-20x faster for DCT-like maps")  # fmt: skip
-    p.add_argument("--frames-per-call", type=int, help="render each row this many frames at a time (default: all), "
-                   "e.g. a box beam's long rotation that does not fit in memory at once")  # fmt: skip
-
-
 def parser() -> argparse.ArgumentParser:
-    """Build the command line, one subcommand per stage."""
+    """Build the command line, one subcommand per stage, its options those of the stage function."""
     p = argparse.ArgumentParser(prog="python -m anri.simulate", description=__doc__.splitlines()[0])
     sub = p.add_subparsers(dest="command", required=True)
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--n-cpu", type=int, default=4, help="CPU devices for JAX (default 4)")
-    inputs = argparse.ArgumentParser(add_help=False)
-    inputs.add_argument("map", help="an ImageD11 TensorMap (.h5), python -m anri.index's _entries.npz, or a grain "
-                        "map .npz (anri.fwd.render.grain_entries)")  # fmt: skip
-    inputs.add_argument("pars", nargs="?", help="ImageD11 geometry: a .par file or pars.json (default: --dataset's)")
-    dataset = argparse.ArgumentParser(add_help=False)
-    for a in ("analysisroot", "sample", "dataset"):
-        dataset.add_argument(a)
-
-    q = sub.add_parser("prepare", parents=[inputs, common], help="map entries, reflections, beam and scan")
-    _prepare_options(q)
-    q.add_argument("--out", help="output file (default <map name>_prepare.h5 in --outdir)")
-    q.add_argument("--outdir", default=".")
-
-    r = sub.add_parser("render", parents=[common], help="rows of the scan into sparse pixels")
-    r.add_argument("source", help="a prepare stage file")
-    r.add_argument("--rows", help="a:b, the rows to render (a Python slice; default all)")
-    _render_options(r)
-    r.add_argument("--out", help="output file (default: the source's name with _render, and the rows)")
-
-    a = sub.add_parser("assemble", parents=[common], help="the rendered rows as an ImageD11 dataset")
-    a.add_argument("source", help="a prepare stage file")
-    for name in ("analysisroot", "sample", "dataset"):
-        a.add_argument(name)
-    a.add_argument("--parts", nargs="+", help="render stage files (default: all made from the source, beside it)")
-    a.add_argument("--peaks-table", action="store_true", help="also write ImageD11's peaks table")
-    a.add_argument("--out", help="this stage's file (default: the source's name with _assemble)")
-
-    u = sub.add_parser("run", parents=[inputs, dataset, common], help="all three stages")
-    _prepare_options(u)
-    _render_options(u)
-    u.add_argument("--peaks-table", action="store_true", help="also write ImageD11's peaks table")
+    common.add_argument("--params", help="TOML parameter file, one table per stage; the command line wins over it")
+    helps = {"prepare": "map entries, reflections, beam and scan", "render": "rows of the scan into sparse pixels",
+             "assemble": "the rendered rows as an ImageD11 dataset"}  # fmt: skip
+    for name, (func, skip) in STAGES.items():
+        q = sub.add_parser(name, parents=[common], help=helps[name])
+        if skip:
+            q.add_argument("source", help="a prepare stage file")
+        params.add_options(q, func, skip=skip)
+        if name == "prepare":
+            q.add_argument("--outdir", default=".", help="where the stage file goes (default .)")
+            q.add_argument("--out", help="output file (default <map name>_prepare.h5 in --outdir)")
+        else:
+            q.add_argument("--out", help=f"output file (default: the source's name with _{name})")
+    u = sub.add_parser("run", parents=[common], help="all three stages, into --outdir")
+    params.add_options(u, *(f for f, _ in STAGES.values()), skip=("prepare_file", "rows", "parts"))
     u.add_argument("--outdir", default=".", help="where the stage files go (default .)")
-
     w = sub.add_parser("show", help="how a stage file was made")
     w.add_argument("file")
     w.add_argument("--log", action="store_true", help="also print what each stage logged")
@@ -167,9 +85,26 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     return parser().parse_args(argv)
 
 
-def main() -> None:
+def stage_kwargs(args: argparse.Namespace, name: str, log: Callable | None = None) -> dict:
+    """Return a stage's keyword arguments: defaults, then ``--params``, then the command line.
+
+    The parameter file gives the stage's table and the shared ones (:func:`anri.io.params.stage_table`,
+    :func:`anri.io.params.resolve`).
+    """
+    tables, _ = params.read(args.params, log=log) if args.params else ({}, None)
+    unknown = set(tables) - set(STAGES) - set(params.SHARED) - set(params.EXPERIMENT)
+    if unknown:
+        msg = (f"{args.params}: no stages {sorted(unknown)} (the tables are {sorted(STAGES)}, "
+               f"{list(params.SHARED)} and {list(params.EXPERIMENT)})")  # fmt: skip
+        raise SystemExit(msg)
+    given = {k: v for k, v in vars(args).items() if k not in NOT_OPTIONS}
+    func, skip = STAGES[name]
+    return params.resolve(func, given, params.stage_table(tables, name, func, args.params), skip)[0]
+
+
+def main(argv: list[str] | None = None) -> None:
     """Run the subcommand named on the command line."""
-    args = parse_args()
+    args = parse_args(argv)
     if args.command == "show":
         from anri.io.provenance import show
 
@@ -178,37 +113,20 @@ def main() -> None:
     import anri.utils
 
     anri.utils.setup(n_cpu=args.n_cpu)
-    import anri.simulate as sim
-
     cmd = args.command
-    command = "python -m anri.simulate " + shlex.join(sys.argv[1:])
+    command = "python -m anri.simulate " + shlex.join(sys.argv[1:] if argv is None else argv)
     if cmd in ("prepare", "run"):
-        out = getattr(args, "out", None) or os.path.join(
-            args.outdir, os.path.splitext(os.path.basename(args.map))[0] + "_prepare.h5"
-        )
-        source = sim.stages.stage_prepare(
-            args.map, args.pars, out, dataset=args.input_dataset,
-            remap=dict(v.split("=", 1) for v in args.remap) if args.remap else None, phases=args.phases, optics=args.optics, divergence=args.divergence,
-            bandwidth=args.bandwidth, beam=args.beam, beam_size=None if args.beam_size is None else tuple(args.beam_size), beam_fwhm=args.beam_fwhm,
-            beam_z=args.beam_z, layer=args.layer, psf=args.psf,
-            psf_wing=None if args.psf_wing is None else tuple(args.psf_wing),
-            sensor=None if args.sensor is None else tuple(args.sensor), pol_factor=args.pol_factor, y0=args.y0,
-            omega_range=tuple(args.omega_range), omega_step=args.omega_step, dty_step=args.dty_step,
-            margin=args.margin, density=args.density, det_shape=tuple(args.det_shape), tth_max=args.tth_max,
-            absorption=not args.no_absorption, mu=_mu(args.mu), mu_map=args.mu_map, command=command, log=log,
-        )  # fmt: skip
+        kw = stage_kwargs(args, "prepare", log)
+        stem = os.path.splitext(os.path.basename(kw["map_file"]))[0]
+        out = getattr(args, "out", None) or os.path.join(args.outdir, f"{stem}_prepare.h5")
+        source = _stages.stage_prepare(out=out, **kw, command=command, log=log)
     else:
         source = args.source
     if cmd in ("render", "run"):
-        sim.stages.stage_render(source, None if cmd == "run" else args.out, rows=getattr(args, "rows", None), cut=args.cut,
-                        pixels_in_spot=args.pixels_in_spot, noise=args.noise, seed=args.seed,
-                        window=tuple(args.window), max_frames=args.max_frames, batch=args.batch, splat=args.splat,
-                        frames_per_call=args.frames_per_call, command=command,
-                        log=log)  # fmt: skip
+        _stages.stage_render(source, None if cmd == "run" else args.out, **stage_kwargs(args, "render"), command=command, log=log)
     if cmd in ("assemble", "run"):
-        sim.stages.stage_assemble(source, args.analysisroot, args.sample, args.dataset, None if cmd == "run" else args.out,
-                          parts=getattr(args, "parts", None), peaks_table=args.peaks_table, command=command,
-                          log=log)  # fmt: skip
+        _stages.stage_assemble(source, out=None if cmd == "run" else args.out, **stage_kwargs(args, "assemble"), command=command,
+                               log=log)  # fmt: skip
     log(f"done in {time.perf_counter() - T0:.0f} s")
 
 

@@ -64,3 +64,38 @@ def positions(masterfile: str, scan: str, inst: dict, skip: tuple = ()) -> dict:
                     raise ValueError(msg)
             out[m] = float(np.asarray(d[()]).reshape(-1)[0])
     return out
+
+
+def thresholds(masterfile: str, scan: str, detector: str) -> dict:
+    """Read a photon-counting detector's energy thresholds at a scan, as Lima records an Eiger's, in keV.
+
+    ``instrument/<detector>/camera_settings``: ``threshold_energy`` (eV) is the counting threshold; the second,
+    ``threshold_energy2``, counts only in difference mode (``threshold_diff_mode`` ON), and is None otherwise.
+
+    Parameters
+    ----------
+    masterfile
+        The Bliss master file
+    scan
+        The scan (e.g. "1.1"; a DataSet's "1.1::[0:100]" is read as "1.1")
+    detector
+        The detector's name in the file (e.g. "eiger")
+
+    Returns
+    -------
+    dict
+        "threshold" and "upper_threshold" (keV), None where the file has none
+    """
+    out: dict = {"threshold": None, "upper_threshold": None}
+    with h5py.File(masterfile, "r") as h:
+        path = f"{scan.split('::')[0]}/instrument/{detector}/camera_settings"
+        if path not in h:
+            return out
+        g = h[path]
+        if "threshold_energy" in g:
+            out["threshold"] = float(g["threshold_energy"][()]) * 1e-3
+        mode = g["threshold_diff_mode"][()] if "threshold_diff_mode" in g else b"OFF"
+        mode = mode.decode() if isinstance(mode, bytes) else str(mode)
+        if mode.upper() == "ON" and "threshold_energy2" in g:
+            out["upper_threshold"] = float(g["threshold_energy2"][()]) * 1e-3
+    return out

@@ -12,6 +12,9 @@ import anri.io
 import anri.maths.rotation
 import anri.simulate as sim
 from anri.simulate import diagnostics as dg
+from tests.gonio import ROLES, nscope_params
+
+CLI_ROLES = ("--instrument", "ESRF_ID11_NSCOPE", "--omega", "rot", "--dty", "dty")
 
 FE_CIF = os.path.join(os.path.dirname(__file__), "..", "..", "data", "cif", "Fe.cif")
 
@@ -20,6 +23,12 @@ PARS = {
     "tilt_x": 0.0, "distance": 150e3, "o11": -1, "o12": 0, "o21": 0, "o22": -1,
     "wavelength": 12.398419843320026 / 43.0, "wedge": 0.0, "chi": 0.0,
 }  # fmt: skip
+
+
+def instrument(**changed):
+    """The beam's spreads and the detector's response, as options (an ImageD11 .par holds none): ID11-like values."""
+    return {"profile": "gaussian", "bandwidth": 2e-3, "convergence": (8e-5, 8e-5), "psf": 0.5,
+            "det_shape": (2162, 2068), **changed}  # fmt: skip
 
 
 def two_phase_map(folder):
@@ -115,25 +124,48 @@ class TestRecord(unittest.TestCase):
 
 class TestCommandLine(unittest.TestCase):
     def test_run_dataset_names(self):
-        # run's positional output dataset and --dataset (an input DataSet to simulate) are separate (issue #25)
+        # run's positional output dataset and --scan-dataset (a DataSet whose scan to simulate) are separate (#25)
         from anri.simulate.__main__ import parse_args
 
-        args = parse_args(["run", "map.npz", "geometry.par", "results", "sample", "out_name"])
-        self.assertEqual((args.dataset, args.input_dataset), ("out_name", None))
-        args = parse_args(["run", "map.npz", "geometry.par", "results", "sample", "out_name", "--dataset", "in.h5"])
-        self.assertEqual((args.dataset, args.input_dataset), ("out_name", "in.h5"))
-        self.assertEqual(parse_args(["prepare", "map.npz", "--dataset", "in.h5"]).input_dataset, "in.h5")
+        args = parse_args(["run", *CLI_ROLES, "map.npz", "geometry.par", "results", "sample", "out_name"])
+        self.assertEqual((args.dataset, getattr(args, "scan_dataset", None)), ("out_name", None))
+        args = parse_args(["run", "map.npz", "geometry.par", "results", "sample", "out_name", "--scan-dataset", "in.h5"])
+        self.assertEqual((args.dataset, args.scan_dataset), ("out_name", "in.h5"))
+
+    def test_params(self):
+        """--params gives the shared values and each stage's table; the command line wins over it."""
+        from anri.simulate.__main__ import parse_args, stage_kwargs
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "block.toml")
+            with open(path, "w") as f:
+                f.write('[gonio]\ninstrument = "ESRF_ID11_TDXRD"\nomega = "diffrz"\ndty = "diffty"\n'
+                        '[beam]\nwavelength = { value = 0.2, unit = "angstrom" }\n[phases]\nFe = "Fe.cif"\n'
+                        '[prepare]\ndensity = 2.0\nomega_range = [0.0, 90.0]\n[render]\ncut = 3.0\n')  # fmt: skip
+            kw = stage_kwargs(parse_args(["prepare", "map.npz", "--params", path]), "prepare")
+            self.assertEqual((kw["instrument"], kw["omega"], kw["dty"], kw["pars_file"], kw["phases"], kw["density"],
+                              kw["omega_range"]),
+                             ("ESRF_ID11_TDXRD", "diffrz", "diffty", path, {"Fe": os.path.join(tmp, "Fe.cif")}, 2.0,
+                              (0.0, 90.0)))  # fmt: skip
+            kw = stage_kwargs(parse_args(["prepare", "map.npz", "g.par", "--params", path, "--omega", "rot",
+                                          "--density", "3"]), "prepare")  # fmt: skip
+            self.assertEqual((kw["omega"], kw["pars_file"], kw["density"]), ("rot", "g.par", 3.0))
+            self.assertEqual(stage_kwargs(parse_args(["render", "p.h5", "--params", path]), "render")["cut"], 3.0)
+            with open(path, "a") as f:
+                f.write("[nonsense]\na = 1\n")
+            with self.assertRaises(SystemExit):
+                stage_kwargs(parse_args(["prepare", "map.npz", "--params", path]), "prepare")
 
 
 class TestRenderStages(unittest.TestCase):
     def test_prepare_render_assemble(self):
         """Two phases, rendered in two parts and assembled into an ImageD11 dataset with the provenance chain."""
         with tempfile.TemporaryDirectory() as tmp:
-            parfile = os.path.join(tmp, "geometry.par")
-            anri.io.imaged11.write_par(parfile, PARS)
+            parfile = nscope_params(tmp, PARS, {})  # the stages read TOML only
             map_file = two_phase_map(tmp)
-            prep = sim.stages.stage_prepare(map_file, parfile, os.path.join(tmp, "x_prepare.h5"), omega_step=2.0,
-                                    dty_step=8.0, margin=0.25, density=50.0, log=lambda m: None)  # fmt: skip
+            prep = sim.stages.stage_prepare(map_file, parfile, os.path.join(tmp, "x_prepare.h5"), **ROLES, omega_step=2.0,
+                                    dty_step=8.0, margin=0.25, density=50.0, **instrument(beam_fwhm=8.0),
+                                    log=lambda m: None)  # fmt: skip
             p = sim.stages.load_prepare(prep)
             self.assertEqual(p["names"], ["Fe", "Ni"])
             self.assertEqual(p["omega"].shape, (3, 90))  # radius 4.2 + 0.25 x 8: one row either side of y0
@@ -187,9 +219,13 @@ class TestRenderStages(unittest.TestCase):
             # the map prepared from the dataset it made, rendered again, matches that dataset's measured row
             dsfile = prov["resolved"]["dataset_file"]
             # (into a folder that does not exist yet: the stage makes it)
-            again = sim.stages.load_prepare(sim.stages.stage_prepare(map_file, None,
+            again = sim.stages.load_prepare(sim.stages.stage_prepare(map_file, prov["resolved"]["params_file"],
                                                                      os.path.join(tmp, "new", "y_prepare.h5"),
-                                                                     dataset=dsfile, density=50.0, log=lambda m: None))  # fmt: skip
+                                                                     **ROLES, scan_dataset=dsfile, density=50.0, y0=0.0,
+                                                                     **instrument(beam_fwhm=8.0), log=lambda m: None))  # fmt: skip
+            with self.assertRaisesRegex(ValueError, "give y0"):  # the scan_dataset's y0 is not read
+                sim.stages.stage_prepare(map_file, parfile, os.path.join(tmp, "z_prepare.h5"), **ROLES,
+                                         scan_dataset=dsfile, **instrument(beam_fwhm=8.0), log=lambda m: None)  # fmt: skip
             np.testing.assert_array_equal(again["omega"], p["omega"])
             ds = anri.io.imaged11.read_dataset(dsfile)
             obs, mod = dg.observed_row(ds, 1), dg.model_row(again, 1)
@@ -213,13 +249,13 @@ class TestGrainMap(unittest.TestCase):
         labels[:, 2:] = 1
         labels[0, 0] = -1
         with tempfile.TemporaryDirectory() as tmp:
-            parfile = os.path.join(tmp, "geometry.par")
-            anri.io.imaged11.write_par(parfile, PARS)
+            parfile = nscope_params(tmp, PARS, {})  # the stages read TOML only
             map_file = os.path.join(tmp, "grains.npz")
             np.savez(map_file, **grain_entries(labels, ubi, 2.0), voxel_size=2.0, lattice=lp, space_group=229,
                      phase="Fe")  # fmt: skip
-            prep = sim.stages.stage_prepare(map_file, parfile, os.path.join(tmp, "g_prepare.h5"), omega_step=2.0,
-                                            dty_step=8.0, margin=0.25, mu=0.01, log=lambda m: None)  # fmt: skip
+            prep = sim.stages.stage_prepare(map_file, parfile, os.path.join(tmp, "g_prepare.h5"), **ROLES, omega_step=2.0,
+                                            dty_step=8.0, margin=0.25, mu=0.01, **instrument(beam_fwhm=8.0),
+                                            log=lambda m: None)  # fmt: skip
             entries = sim.stages.load_prepare(prep)["phases"][0][0]
             self.assertEqual(sorted(entries), ["density", "grain", "grain_ubi", "optical_depth", "pos"])
             np.testing.assert_array_equal(entries["grain"], np.sort(labels[labels >= 0]))  # listed for absorption
@@ -227,8 +263,8 @@ class TestGrainMap(unittest.TestCase):
             out = sim.stages.stage_render(prep, rows="1:2", log=lambda m: None)
             self.assertGreater(anri.io.provenance.read_provenance(out)["results"]["pixels"], 0)
             # with the phase's CIF: its lattice is the reference, |F|^2 and mu its; the map's UBIs (the sample) are kept
-            kw = {"omega_step": 2.0, "dty_step": 8.0, "margin": 0.25, "log": lambda m: None}
-            prep = sim.stages.stage_prepare(map_file, parfile, os.path.join(tmp, "c_prepare.h5"), phases={"Fe": FE_CIF},
+            kw = {"omega_step": 2.0, "dty_step": 8.0, "margin": 0.25, **instrument(beam_fwhm=8.0), "log": lambda m: None}
+            prep = sim.stages.stage_prepare(map_file, parfile, os.path.join(tmp, "c_prepare.h5"), **ROLES, phases={"Fe": FE_CIF},
                                             **kw)  # fmt: skip
             with h5py.File(prep, "r") as h:
                 lattice, F2, ubi_kept = h["phases/Fe"].attrs["lattice"], h["phases/Fe/F2"][()], h["phases/Fe/grain_ubi"][()]
@@ -238,7 +274,7 @@ class TestGrainMap(unittest.TestCase):
             np.testing.assert_allclose(ubi_kept, ubi)
             self.assertIn("mu", anri.io.provenance.read_provenance(prep)["resolved"])
             with self.assertRaisesRegex(ValueError, "no entry"):  # every phase of the map needs one
-                sim.stages.stage_prepare(map_file, parfile, os.path.join(tmp, "n_prepare.h5"), phases={"Ni": FE_CIF},
+                sim.stages.stage_prepare(map_file, parfile, os.path.join(tmp, "n_prepare.h5"), **ROLES, phases={"Ni": FE_CIF},
                                          **kw)  # fmt: skip
 
 
@@ -247,11 +283,10 @@ class TestFramesPerCall(unittest.TestCase):
         """A scanning row rendered 7 frames at a time (90 frames: a short last call) matches it rendered at once (counts
         rounded, not drawn: a draw differs wherever the two renders differ by a pixel)."""
         with tempfile.TemporaryDirectory() as tmp:
-            parfile = os.path.join(tmp, "geometry.par")
-            anri.io.imaged11.write_par(parfile, PARS)
+            parfile = nscope_params(tmp, PARS, {})  # the stages read TOML only
             prep = sim.stages.stage_prepare(two_phase_map(tmp), parfile, os.path.join(tmp, "x_prepare.h5"),
-                                            omega_step=2.0, dty_step=8.0, margin=0.25, density=50.0,
-                                            log=lambda m: None)  # fmt: skip
+                                            **ROLES, omega_step=2.0, dty_step=8.0, margin=0.25, density=50.0,
+                                            **instrument(beam_fwhm=8.0), log=lambda m: None)  # fmt: skip
             scans = []
             for name, n in (("whole.h5", None), ("parts.h5", 7)):
                 f = sim.stages.stage_render(prep, os.path.join(tmp, name), rows="1:2", cut=0.0, frames_per_call=n,
@@ -281,17 +316,18 @@ class TestBoxBeam(unittest.TestCase):
         labels = np.zeros((6, 6, 4), int)
         labels[:, 3:] = 1
         with tempfile.TemporaryDirectory() as tmp:
-            parfile = os.path.join(tmp, "geometry.par")
-            anri.io.imaged11.write_par(parfile, PARS)
+            parfile = nscope_params(tmp, PARS, {})  # the stages read TOML only
             map_file = os.path.join(tmp, "dct.npz")
             np.savez(map_file, **grain_entries(labels, ubi, 2.0), voxel_size=2.0, lattice=lp, space_group=229,
                      phase="Fe")  # fmt: skip
-            prep = sim.stages.stage_prepare(map_file, parfile, os.path.join(tmp, "d_prepare.h5"), beam="box",
-                                            omega_step=1.0, density=1e3, log=lambda m: None)  # fmt: skip
+            size = (2 * np.hypot(5, 5) + 4, 6 + 6)  # the sample's diameter and height, plus two voxels each way
+            prep = sim.stages.stage_prepare(map_file, parfile, os.path.join(tmp, "d_prepare.h5"), **ROLES,
+                                            **instrument(profile="box", beam_size=size, beam_fwhm=2.0), omega_step=1.0,
+                                            density=1e3, log=lambda m: None)  # fmt: skip
             p = sim.stages.load_prepare(prep)
             self.assertEqual(p["omega"].shape, (1, 180))  # one rotation at y0
             self.assertTrue(p["geom"]["voxel_3d"])
-            self.assertEqual((p["geom"]["width_beam"], p["geom"]["width_beam_v"]), (2 * np.hypot(5, 5) + 4, 6 + 6))
+            self.assertEqual((p["geom"]["width_beam"], p["geom"]["width_beam_v"]), size)
             whole = sim.stages.stage_render(prep, os.path.join(tmp, "whole.h5"), splat=True, noise="round",
                                             log=lambda m: None)  # fmt: skip
             parts = sim.stages.stage_render(prep, splat=True, frames_per_call=50, noise="round", log=lambda m: None)
@@ -307,7 +343,7 @@ class TestBoxBeam(unittest.TestCase):
             from anri.simulate.__main__ import parse_args
 
             args = parse_args(shlex.split(sim.stages.run_command(out))[3:])
-            self.assertEqual((args.beam, args.splat, args.frames_per_call), ("box", True, 50))
+            self.assertEqual((args.profile, args.splat, args.frames_per_call), ("box", True, 50))
 
 
 class TestLayers(unittest.TestCase):
@@ -348,27 +384,27 @@ class TestLayers(unittest.TestCase):
     def test_layer_and_beam_z(self):
         from anri.fwd.render import grain_voxels
 
-        quiet = {"omega_step": 2.0, "dty_step": 4.0, "absorption": False, "log": lambda m: None}
+        quiet = {"omega_step": 2.0, "dty_step": 4.0, "absorption": False, "log": lambda m: None,
+                 **instrument(beam_fwhm=4.0)}  # fmt: skip
         with tempfile.TemporaryDirectory() as tmp:
-            parfile = os.path.join(tmp, "geometry.par")
-            anri.io.imaged11.write_par(parfile, PARS)
+            parfile = nscope_params(tmp, PARS, {})  # the stages read TOML only
             ph, path = self.phantom(tmp, cells=False)
             one = sim.stages.load_prepare(sim.stages.stage_prepare(
-                path, parfile, os.path.join(tmp, "a_prepare.h5"), layer=4, **quiet))  # fmt: skip
+                path, parfile, os.path.join(tmp, "a_prepare.h5"), **ROLES, layer=4, **quiet))  # fmt: skip
             e = grain_voxels(one["phases"][0][0])
             self.assertEqual(len(e["pos"]), ph["inside"][4].sum())
             np.testing.assert_array_equal(e["pos"][:, 2], 0.0)
             self.assertFalse(one["geom"]["voxel_3d"])
             low = sim.stages.load_prepare(sim.stages.stage_prepare(
-                path, parfile, os.path.join(tmp, "b_prepare.h5"), beam="box", beam_size=(30.0, 2.0), beam_z=-3.0,
-                beam_fwhm=0.5, **quiet))  # fmt: skip
+                path, parfile, os.path.join(tmp, "b_prepare.h5"), **ROLES, beam_z=-3.0,
+                **{**quiet, "profile": "box", "beam_size": (30.0, 2.0), "beam_fwhm": 0.5}))  # fmt: skip
             e = grain_voxels(low["phases"][0][0])  # the beam [-4, -2] +- 3 x 0.5 + 1 reaches layers 0-2, at -5, -3 and -1
             np.testing.assert_array_equal(np.unique(e["pos"][:, 2]), [-2.0, 0.0, 2.0])  # from the beam's centre
             self.assertEqual(len(e["pos"]), ph["inside"][0:3].sum())
             self.assertTrue(low["geom"]["voxel_3d"])
             self.assertEqual(low["prov"]["options"]["beam_z"], -3.0)
             with self.assertRaises(ValueError):
-                sim.stages.stage_prepare(path, parfile, os.path.join(tmp, "c_prepare.h5"), beam_z=0.0, **quiet)
+                sim.stages.stage_prepare(path, parfile, os.path.join(tmp, "c_prepare.h5"), **ROLES, beam_z=0.0, **quiet)
 
 
 class TestAbsorption(unittest.TestCase):
@@ -377,22 +413,21 @@ class TestAbsorption(unittest.TestCase):
         lowers the intensities, and the command line that remakes it keeps the option."""
         from anri.fwd.render import make_row, render_phases
 
-        quiet = {"omega_step": 2.0, "dty_step": 8.0, "margin": 0.25, "log": lambda m: None}
+        quiet = {"omega_step": 2.0, "dty_step": 8.0, "margin": 0.25, "log": lambda m: None, **instrument(beam_fwhm=8.0)}
         with tempfile.TemporaryDirectory() as tmp:
-            parfile = os.path.join(tmp, "geometry.par")
-            anri.io.imaged11.write_par(parfile, PARS)
+            parfile = nscope_params(tmp, PARS, {})  # the stages read TOML only
             map_file = two_phase_map(tmp)
             plain = sim.stages.load_prepare(sim.stages.stage_prepare(
-                map_file, parfile, os.path.join(tmp, "a_prepare.h5"), absorption=False, **quiet))  # fmt: skip
+                map_file, parfile, os.path.join(tmp, "a_prepare.h5"), **ROLES, absorption=False, **quiet))  # fmt: skip
             self.assertNotIn("optical_depth", plain["phases"][0][0])
             per = sim.stages.load_prepare(sim.stages.stage_prepare(
-                map_file, parfile, os.path.join(tmp, "b_prepare.h5"), mu={"Fe": 0.05, "Ni": 0.05}, **quiet))  # fmt: skip
+                map_file, parfile, os.path.join(tmp, "b_prepare.h5"), **ROLES, mu={"Fe": 0.05, "Ni": 0.05}, **quiet))  # fmt: skip
             self.assertEqual(per["prov"]["resolved"]["mu"], ["Fe=0.05", "Ni=0.05"])
             pos = np.concatenate([e["pos"] for e, _, _ in per["phases"]])
             np.save(os.path.join(tmp, "mu.npy"), anri.geom.paths.attenuation_map(pos, np.full(len(pos), 0.05),
                                                                                   np.ones(len(pos)), 2.0))  # fmt: skip
             given = sim.stages.load_prepare(sim.stages.stage_prepare(
-                map_file, parfile, os.path.join(tmp, "c_prepare.h5"), mu_map=os.path.join(tmp, "mu.npy"), **quiet))  # fmt: skip
+                map_file, parfile, os.path.join(tmp, "c_prepare.h5"), **ROLES, mu_map=os.path.join(tmp, "mu.npy"), **quiet))  # fmt: skip
             for (a, _, _), (b, _, _) in zip(per["phases"], given["phases"]):
                 np.testing.assert_array_equal(a["optical_depth"], b["optical_depth"])  # the same map, the same arithmetic
             self.assertGreater(per["phases"][0][0]["optical_depth"].max(), 0.1)
@@ -401,34 +436,79 @@ class TestAbsorption(unittest.TestCase):
                       for p in (plain, per)]  # fmt: skip
             self.assertLess(totals[1], 0.95 * totals[0])
             self.assertGreater(totals[1], np.exp(-0.05 * 2 * 12) * totals[0])  # paths under 2 x (8 / cos 2theta)
-            from anri.simulate.__main__ import _mu, parse_args
+            from anri.simulate.__main__ import parse_args
 
-            args = parse_args(["prepare", "m.h5", "p.par", "--mu", "Fe=0.05", "Ni=0.05", "--no-absorption"])
-            self.assertEqual((_mu(args.mu), args.no_absorption), ({"Fe": 0.05, "Ni": 0.05}, True))
+            args = parse_args(["prepare", *CLI_ROLES, "m.h5", "p.par", "--mu", "Fe=0.05,Ni=0.05", "--no-absorption"])
+            self.assertEqual((args.mu, args.absorption), ({"Fe": "0.05", "Ni": "0.05"}, False))
 
 
 class TestDetector(unittest.TestCase):
     def test_psf_wing_and_sensor(self):
         """prepare's --psf-wing and --sensor reach the renderer's geometry (and only when given)."""
         quiet = {"omega_step": 2.0, "dty_step": 8.0, "margin": 0.25, "absorption": False, "log": lambda m: None}
+        inst = instrument(beam_fwhm=8.0)
         with tempfile.TemporaryDirectory() as tmp:
-            parfile = os.path.join(tmp, "geometry.par")
-            anri.io.imaged11.write_par(parfile, PARS)
+            parfile = nscope_params(tmp, PARS, {})  # the stages read TOML only
             map_file = two_phase_map(tmp)
             plain = sim.stages.load_prepare(sim.stages.stage_prepare(
-                map_file, parfile, os.path.join(tmp, "a_prepare.h5"), **quiet))  # fmt: skip
+                map_file, parfile, os.path.join(tmp, "a_prepare.h5"), **quiet, **ROLES, **inst))  # fmt: skip
             self.assertNotIn("psf_mix", plain["geom"])
             self.assertNotIn("sensor", plain["geom"])
             cdte = sim.stages.load_prepare(sim.stages.stage_prepare(
-                map_file, parfile, os.path.join(tmp, "b_prepare.h5"), psf=0.29, psf_wing=(0.32, 1.28),
-                sensor=(111.0, 750.0), **quiet))  # fmt: skip
+                map_file, parfile, os.path.join(tmp, "b_prepare.h5"), **ROLES,
+                **{**inst, "psf": 0.29, "psf_wing": (0.32, 1.28), "sensor": (111.0, 750.0)}, **quiet))  # fmt: skip
             np.testing.assert_allclose(cdte["geom"]["psf_mix"], ((0.68, 0.29), (0.32, 1.28)))
             np.testing.assert_allclose(cdte["geom"]["sensor"], (1 / 111.0, 750.0))
         from anri.simulate.__main__ import parse_args
 
-        args = parse_args(["prepare", "m.h5", "p.par", "--psf", "0.29", "--psf-wing", "0.32", "1.28", "--sensor",
+        args = parse_args(["prepare", *CLI_ROLES, "m.h5", "p.par", "--psf", "0.29", "--psf-wing", "0.32", "1.28", "--sensor",
                            "111", "750"])  # fmt: skip
         self.assertEqual((args.psf, args.psf_wing, args.sensor), (0.29, [0.32, 1.28], [111.0, 750.0]))
+
+
+class TestParameterFile(unittest.TestCase):
+    def test_instrument_from_tables(self):
+        """The beam's spreads and the detector's response come from the parameter file; an option wins over it; a
+        value neither gives is refused, never assumed."""
+        from anri.io import params
+
+        det = params.detector_table(PARS, (2162, 2068), "set")
+        det["psf"] = {"core": params.quantity(0.29, "px"), "wing": params.quantity(1.28, "px"),
+                      "fraction": params.quantity(0.32, "1")}  # fmt: skip
+        det["sensor"] = params.quantity([111.0, 750.0], "um")
+        beam = {"wavelength": params.quantity(PARS["wavelength"], "angstrom"), "bandwidth": params.quantity(3e-4, "1"),
+                "convergence": params.quantity([1.5e-4, 1e-4], "rad"), "profile": "gaussian",
+                "fwhm": params.quantity(8.0, "um"), "polarisation": params.quantity(0.98, "1")}  # fmt: skip
+        tables = {"gonio": {"instrument": "ESRF_ID11_NSCOPE", "omega": "rot", "dty": "dty"}, "beam": beam,
+                  "detector": {"eiger": det}}  # fmt: skip
+        quiet = {"omega_step": 2.0, "dty_step": 8.0, "margin": 0.25, "absorption": False, "log": lambda m: None}
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "block.toml")
+            with open(path, "w") as f:
+                f.write(params.dumps_tables(tables))
+            map_file = two_phase_map(tmp)
+            r = anri.io.provenance.read_provenance(sim.stages.stage_prepare(
+                map_file, path, os.path.join(tmp, "a_prepare.h5"), **ROLES, **quiet))["resolved"]  # fmt: skip
+            self.assertEqual((r["bandwidth"], r["beam_fwhm"], r["profile"], r["psf"], r["y0"]),
+                             (3e-4, 8.0, "gaussian", 0.29, 0.0))  # fmt: skip
+            self.assertEqual(r["polarisation"], 0.98)  # [beam] polarisation
+            for k, v in (("convergence", [1.5e-4, 1e-4]), ("det_shape", [2162, 2068]), ("psf_wing", [0.32, 1.28]),
+                         ("sensor", [111.0, 750.0])):  # fmt: skip
+                self.assertEqual(list(r[k]), v, k)
+            r = anri.io.provenance.read_provenance(sim.stages.stage_prepare(
+                map_file, path, os.path.join(tmp, "b_prepare.h5"), **ROLES, bandwidth=1e-3, **quiet))["resolved"]  # fmt: skip
+            self.assertEqual(r["bandwidth"], 1e-3)  # the option wins
+            del beam["bandwidth"]
+            with open(path, "w") as f:
+                f.write(params.dumps_tables(tables))
+            with self.assertRaisesRegex(ValueError, "give bandwidth"):
+                sim.stages.stage_prepare(map_file, path, os.path.join(tmp, "c_prepare.h5"), **ROLES, **quiet)
+            beam["bandwidth"] = params.quantity(3e-4, "1")
+            del beam["polarisation"]  # never assumed either
+            with open(path, "w") as f:
+                f.write(params.dumps_tables(tables))
+            with self.assertRaisesRegex(ValueError, "give polarisation"):
+                sim.stages.stage_prepare(map_file, path, os.path.join(tmp, "d_prepare.h5"), **ROLES, **quiet)
 
 
 if __name__ == "__main__":

@@ -10,6 +10,7 @@ import numpy as np
 
 import anri.index as ix
 import anri.io
+from tests.gonio import ROLES, nscope_frame, nscope_params, nscope_pars
 
 A_FE = 2.8665
 PARS = {
@@ -64,7 +65,7 @@ def _write_raw(tmp, n_rows=2, n_fr=360):
             "cell_gamma": 90.0, "cell_lattice_[P,A,B,C,I,F,R]": 229}  # fmt: skip
     parfile = anri.io.imaged11.write_pars(os.path.join(tmp, "pars"), PARS, {"Fe": cell})
     geom = anri.io.imaged11.geom_from_pars(
-        PARS, 0.0, PARS["wavelength"] * 1e-4, 5e-5, 5e-5, sig_beam=0.5, voxel_size=1.0
+        *nscope_pars(PARS), 0.0, PARS["wavelength"] * 1e-4, 5e-5, 5e-5, sig_beam=0.5, voxel_size=1.0
     )
     tth, _ = ix.raw.pixel_tth_eta(geom, SHAPE)
     lam = rate(tth.reshape(SHAPE).astype(float))
@@ -117,7 +118,7 @@ class TestFitWithBackground(unittest.TestCase):
         pred = ix.search.predictions(rotations(16, 2), B, rings, geometry(), 0.2)
         rng = np.random.default_rng(5)
         pos = jnp.asarray(np.column_stack([rng.uniform(-4, 4, (32, 2)), np.zeros(32)]), jnp.float32)
-        scan = {"y0": 0.0, "dty0": -6.0, "ystep": 1.0, "n_rows": 13, "om0": 0.0}
+        scan = {"y0": 0.0, "dty0": -6.0, "frame": nscope_frame(), "ystep": 1.0, "n_rows": 13, "om0": 0.0}
         dims = (1.0, 1.0, 360, 180)
         n_cells = 2 * 360 * 180 * 13
         ring_j = jnp.asarray(rings["ring_j"])
@@ -150,7 +151,12 @@ class TestRawStage(unittest.TestCase):
         quiet = lambda m: None
         with tempfile.TemporaryDirectory() as tmp:
             frames, flux, tth, lam, sat_px = _write_raw(tmp)
-            out = ix.stages.stage_histogram(tmp, "fe", "raw", os.path.join(tmp, "h.h5"), rings=3, tth_tol=0.15,
+            cell = {"cell__a": A_FE, "cell__b": A_FE, "cell__c": A_FE, "cell_alpha": 90.0, "cell_beta": 90.0,
+                    "cell_gamma": 90.0, "cell_lattice_[P,A,B,C,I,F,R]": 229}  # fmt: skip
+            toml = nscope_params(os.path.join(tmp, "params"), PARS, {"Fe": cell},
+                                 dataset=os.path.join(tmp, "fe", "fe_raw", "fe_raw_dataset.h5"))  # fmt: skip
+            out = ix.stages.stage_histogram(tmp, "fe", "raw", os.path.join(tmp, "h.h5"), **ROLES, parfile=toml, rings=3,
+                                            tth_tol=0.15,
                                             data="raw", monitor="mon", saturation=65535, workers=2,
                                             log=quiet)  # fmt: skip
             d = ix.stages.load_histogram(out)

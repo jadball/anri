@@ -32,7 +32,7 @@ after changing the rings.
 | `--gridstep` | the number of voxels the fit can afford: rows summed in groups make voxels larger and the fit much cheaper | the log's `memory:` line |
 | `--saturation` | the detector's saturation count; saturated bins become lower bounds in the fit | ask the human |
 | `--phases`, `--phase` | each phase's CIF: its lattice, space group, structure factors and the attenuation the fit's absorption uses; `--phase` the one indexed (default: the first). A CIF in a non-standard setting is refused: transform it | ask the human for the phases and their CIFs |
-| `--pol-factor` | the beam's degree of horizontal polarisation, in the predicted intensities (default 1, a synchrotron) | ask the human for a lab source |
+| `--pol-factor` | the beam's degree of horizontal polarisation, in the predicted intensities (default the parameter file's `[beam] polarisation`; never assumed) | ask the human: near 1 for an undulator, 0 for a lab source |
 | `--intensity` | the predicted intensities' factors besides \|F\|²: `lorentz_polarisation` for real data; `polarisation` or `none` only for data simulated without them (a flat profile in \|sin η\| where the Lorentz factor would make it rise towards the rotation axis) | ask the human how simulated data were made |
 | `--data` | `sparse` (the segmented pixels) or `raw` (the raw frames from the DataSet's master file: exact counts, nothing cut, and the background measured from the frames). Raw needs the raw data on disk and reads every frame (minutes, `--workers` processes); the later stages fit with its background as a known offset and no censoring (`--censor` is ignored) | ask the human |
 | `--bg-knot` | raw: how far apart (deg 2θ) the background profile's splines are; the log says if the rings leave a knot interval without data (use fewer rings or a smaller knot), and `H_flank` is the background from the rings' flanks, to compare with `H_bg` | the log's background lines |
@@ -147,7 +147,8 @@ more than their width. Before indexing, fit every phase's lattice to the powder 
 writes:
 
 ```
-python -m anri.index powder <analysisroot> <sample> <dataset>     # -> <sample>_<dataset>_powder.h5
+python -m anri.index powder <analysisroot> <sample> <dataset> --instrument ESRF_ID11_NSCOPE --omega rot --dty dty
+                                                                  # -> <sample>_<dataset>_powder.h5
 python -m anri.index lattice <sample>_<dataset>_powder.h5         # -> ..._powder_lattice.h5, ..._powder_lattice_<phase>.cif
 ```
 
@@ -170,7 +171,8 @@ calibration's wavelength and distance: ratios (c/a, one phase to another) are be
 
 ## phases: a map of each phase without orientations (a check, not a stage of the indexer)
 
-`python -m anri.index phases <analysisroot> <sample> <dataset> --phases Ni=Ni.cif,Ni3Nb=Ni3Nb.cif`
+`python -m anri.index phases <analysisroot> <sample> <dataset> --instrument ESRF_ID11_NSCOPE --omega rot --dty dty --phases
+Ni=Ni.cif,Ni3Nb=Ni3Nb.cif`
 maps each phase's volume per voxel from its rings summed over eta and the turn, with no orientation (theory page:
 phases). Use it when the fit leaves light unexplained, to tell grains the indexer missed from another phase.
 
@@ -203,8 +205,10 @@ Every option of a stage is its function's (`anri.index.stages.stage_fit` and so 
 so `-h` shows each option's help and default, and `None` is given as `none` (e.g. `--price-rounds none`). Options
 can also come from a TOML parameter file, one table per stage (`[histogram]`, `[search]`, `[filter]`, `[fit]`,
 `[populations]`, `[powder]`, `[lattice]`), given with `--params run.toml`; the command line wins over the file, and the file
-over the defaults. A stage file records every option's value and its source (`default`, `file`, `command line` or
-`call`) and the parameter file's text; `python -m anri.index show <file>` prints them.
+over the defaults. A parameter file may build on others (`base = ["id11.toml", "eiger.toml"]`, merged in order,
+later wins; `anri.io.params.load`): the log names every value a later file overrides, so check it. A stage file
+records every option's value and its source (`default`, `file`, `command line` or `call`) and the merged parameter
+file, with where each value came from; `python -m anri.index show <file>` prints them.
 
 `python -m anri.index show --params <file>` (or `anri.index.stages.run_parameters(path)`) prints the parameter file
 that remakes a file and every stage before it, one table per stage, for `python -m anri.index run --params`. Prefer

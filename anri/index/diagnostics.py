@@ -415,10 +415,11 @@ def back_projection(d: dict, y0: float, nr: int | None = None, ddty: ArrayLike |
     np.ndarray
         [nr, nr] image in reconstruction order
     """
+    from .data import set_y0
     from .mask import reconstruct, shift_rows
 
     sc = d["scan"]
-    scan = {**sc, "y0": y0}
+    scan = set_y0(sc, d["gonio"], y0)
     dd = None if ddty is None else np.asarray(ddty, np.float32)
     if dd is not None:
         scan["ddty"] = dd

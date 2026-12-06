@@ -46,8 +46,8 @@ def get_centroid_box(
         :func:`anri.geom.beam.beam_basis`. Usually zero.
     frame
         The scan's frame (:func:`anri.geom.gonio.scan_frame`) at its dty reading, which a box beam does not scan: the
-        voxel is placed at a dty reading of zero. ``anri.geom.gonio.default_frame(wedge, chi, 0.0)`` puts the rotation
-        axis in the beam.
+        voxel is placed at a dty reading of zero. :func:`anri.geom.instrument.gonio_frame` at a y0 of 0 puts the
+        rotation axis in the beam.
     s_step_lab
         [3] Lab-frame step of one pixel along the slow direction, from :func:`anri.geom.detector.detector_basis_vectors_lab`.
     f_step_lab

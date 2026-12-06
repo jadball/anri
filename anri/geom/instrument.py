@@ -1,17 +1,19 @@
 """Instruments: a goniometer stack with its motors, read from a TOML file (:ref:`theory_frames`, :eq:`frm-gonio`).
 
-An instrument file (e.g. ``anri/geom/instruments/id11_tdxrd.toml``) has the keys ``name`` and ``description`` (free
+An instrument file (e.g. ``anri/geom/instruments/esrf_id11_tdxrd.toml``) has the keys ``name`` and ``description`` (free
 text) and ``[[stage]]``, once per stage from the floor up, with ``kind`` (``"rotation"`` or ``"translation"``), ``axis`` (a unit
-vector; a left-handed motor has a negated axis) and optionally ``motor`` (its name in the data files; a stage without
-one reads zero: a tilt fixed by calibration, such as NSCOPE's tilts of the rotation axis), ``pivot`` (a rotation's, in
-micrometres; default the origin), ``unit`` (the motor's: ``"deg"``, ``"um"``, ``"mm"`` ...; default degrees or
-micrometres) and ``optional = true`` (a data file may lack the motor; it then reads zero). Axes and pivots are in the
-lab frame with every stage at zero.
+vector; a left-handed motor has a negated axis) and either ``motor`` (its name in the data files) or, for a stage
+without one, ``name`` (e.g. ``"tilt_x"``: a stage without a motor reads zero, a tilt fixed by calibration such as
+NSCOPE's tilts of the rotation axis), and optionally ``pivot`` (a rotation's, in micrometres; default the origin),
+``unit`` (the motor's: ``"deg"``, ``"um"``, ``"mm"`` ...; default degrees or micrometres) and ``optional = true`` (a
+data file may lack the motor; it then reads zero). Axes and pivots are in the lab frame with every stage at zero.
 
-Stages have no names: a stage is its place in the stack. In Python an instrument is a dict of those keys, "stages" a
-list of dicts. A stage's coordinate is its reading, converted to degrees or micrometres, plus a calibration offset
-(:func:`readings`, then :func:`anri.geom.gonio.stack_motion` with :func:`stack`). An instrument does not say which
-motors a scan moves: the scan does.
+A stage is named by its motor, or by its ``name`` without one, and names are unique. In Python an instrument is a dict
+of those keys, "stages" a list of dicts, each with its "name". A stage's coordinate is its reading, converted to
+degrees or micrometres, plus a calibration offset, both by stage name (:func:`readings`; then
+:func:`anri.geom.gonio.stack_motion` with :func:`stack`, or :func:`frame` for a scan). An instrument does not say which
+stages a scan moves: the scan names them, the rotation it turns through each frame and the translation it steps
+between rows (scanning 3DXRD's ``omega`` and ``dty``; a tilt in a rocking or topotomography scan).
 """
 
 from __future__ import annotations
@@ -19,7 +21,11 @@ from __future__ import annotations
 import os
 import sys
 
+import jax.numpy as jnp
 import numpy as np
+from jax.typing import ArrayLike
+
+from anri.geom import gonio
 
 if sys.version_info >= (3, 11):
     import tomllib
@@ -27,7 +33,7 @@ else:  # Python 3.9, 3.10: the tomli package, which tomllib came from
     import tomli as tomllib
 
 _DIR = os.path.join(os.path.dirname(__file__), "instruments")
-INSTRUMENTS = {"NSCOPE": "id11_nscope.toml", "TDXRD": "id11_tdxrd.toml", "ID03": "id03.toml"}
+INSTRUMENTS = {"ESRF_ID11_NSCOPE": "esrf_id11_nscope.toml", "ESRF_ID11_TDXRD": "esrf_id11_tdxrd.toml", "ESRF_ID03": "esrf_id03.toml"}
 
 # A unit's size in anri's internal units: degrees for angles, micrometres for lengths
 _ANGLE = {"deg": 1.0, "degree": 1.0, "degrees": 1.0, "rad": float(np.degrees(1.0)), "mrad": float(np.degrees(1e-3))}
@@ -50,7 +56,7 @@ def load(name: str) -> dict:
     Parameters
     ----------
     name
-        A key of ``INSTRUMENTS`` (``"NSCOPE"``, ``"TDXRD"``, ``"ID03"``) or the path of an instrument file
+        A key of ``INSTRUMENTS`` (``"ESRF_ID11_NSCOPE"``, ``"ESRF_ID11_TDXRD"``, ``"ESRF_ID03"``) or the path of an instrument file
 
     Returns
     -------
@@ -75,12 +81,14 @@ def check(inst: dict) -> dict:
     Returns
     -------
     instrument: dict
-        A copy, each stage with "motor" (None for no motor), "kind", "axis", "pivot", "unit" and "optional" (bool)
+        A copy, each stage with "name" (its motor's, or its own without a motor), "motor" (None for no motor),
+        "kind", "axis", "pivot", "unit" and "optional" (bool)
     """
     stages = []
     for k, s in enumerate(inst["stages"]):
-        what = f"stage {k + 1} ({s.get('motor') or 'no motor'})"
-        extra = set(s) - {"motor", "kind", "axis", "pivot", "unit", "optional"}
+        motor, name = s.get("motor"), s.get("name")
+        what = f"stage {k + 1} ({motor or name or 'no motor'})"
+        extra = set(s) - {"name", "motor", "kind", "axis", "pivot", "unit", "optional"}
         if extra:
             msg = f"{what}: unknown keys {sorted(extra)}"
             raise ValueError(msg)
@@ -100,12 +108,15 @@ def check(inst: dict) -> dict:
         if len(pivot) != 3 or (not rotation and any(pivot)):
             msg = f"{what}: the pivot {pivot} is not 3 numbers, or is not 0 0 0 for a translation"
             raise ValueError(msg)
-        motor = s.get("motor")
-        stages.append({"motor": None if motor is None else str(motor), "kind": s["kind"], "axis": a.tolist(),
-                       "pivot": pivot, "unit": unit, "optional": bool(s.get("optional", False))})  # fmt: skip
-    motors = [s["motor"] for s in stages if s["motor"] is not None]
-    if len(set(motors)) != len(motors):
-        msg = f"motors repeat: {motors}"
+        if (motor is None) == (name is None):
+            msg = f"{what}: a stage has a motor, which names it, or else a name, not both"
+            raise ValueError(msg)
+        stages.append({"name": str(motor if motor is not None else name), "motor": None if motor is None else str(motor),
+                       "kind": s["kind"], "axis": a.tolist(), "pivot": pivot, "unit": unit,
+                       "optional": bool(s.get("optional", False))})  # fmt: skip
+    names = [s["name"] for s in stages]
+    if len(set(names)) != len(names):
+        msg = f"stage names repeat: {names}"
         raise ValueError(msg)
     return {**inst, "stages": stages}
 
@@ -137,26 +148,26 @@ def to_internal(value: float, unit: str, rotation: bool) -> float:
     return float(value) * table[unit]
 
 
-def readings(inst: dict, positions: dict, skip: tuple = ()) -> np.ndarray:
-    """Each stage's motor reading, in degrees or micrometres.
+def readings(inst: dict, positions: dict, skip: tuple = ()) -> dict:
+    """Each stage's motor reading, in degrees or micrometres, by stage name.
 
     Parameters
     ----------
     inst
         An instrument, from :func:`load`
     positions
-        Motor name to reading, in the motor's unit (as the instrument gives it). A stage with no motor reads zero, and
-        so does an optional one missing here.
+        Motor name to reading, in the motor's unit (as the instrument gives it). A stage with no motor is left out (it
+        reads zero), and so is an optional one missing here.
     skip
-        Motors whose readings are not needed (read as zero): those a scan moves
+        Motors whose readings are not needed (left out): those a scan moves
 
     Returns
     -------
-    q: np.ndarray
-        [n] float64 readings in degrees and micrometres
+    dict
+        Stage name to reading (float, degrees or micrometres): add the offsets for :func:`frame`'s coordinates
     """
-    q = np.zeros(len(inst["stages"]))
-    for k, s in enumerate(inst["stages"]):
+    out = {}
+    for s in inst["stages"]:
         m = s["motor"]
         if m is None or m in skip:
             continue
@@ -165,5 +176,144 @@ def readings(inst: dict, positions: dict, skip: tuple = ()) -> np.ndarray:
                 continue
             msg = f"no reading of the motor {m} of {inst.get('name', 'the instrument')}"
             raise KeyError(msg)
-        q[k] = to_internal(positions[m], s["unit"], s["kind"] == "rotation")
-    return q
+        out[s["name"]] = to_internal(positions[m], s["unit"], s["kind"] == "rotation")
+    return out
+
+
+def index(inst: dict, name: str) -> int:
+    """Return the place in the stack of the stage named ``name`` (its motor, or its own name without one)."""
+    names = [s["name"] for s in inst["stages"]]
+    if name not in names:
+        msg = f"{inst.get('name', 'the instrument')} has no stage {name!r}: its stages are {names}"
+        raise KeyError(msg)
+    return names.index(name)
+
+
+def frame(inst: dict, coords: dict, scanned: str, stepped: str | None = None) -> dict:
+    """Return a scan's frame (:eq:`frm-reduce`).
+
+    The rotation ``scanned`` turns through each frame; the translation ``stepped`` below it moves between rows, or
+    during them.
+
+    Both may move at once: an f2scan spins omega while dty moves slowly, so every frame integrates over its own range
+    of both readings. One frame serves the whole scan, as both readings enter :func:`anri.geom.gonio.scan_to_lab` per
+    point: the translation linearly, along a direction the scanned rotation does not turn.
+
+    Any technique: scanning 3DXRD turns omega and steps dty; a topotomography or rocking-curve step turns a tilt
+    (``stepped`` None), with omega's reading for that step in ``coords``: one frame per step.
+
+    Parameters
+    ----------
+    inst
+        An instrument, from :func:`load`
+    coords
+        Stage name to coordinate (degrees or micrometres; floats, or traced scalars a fit varies): each stage's
+        reading plus its offset, with the ``scanned`` and ``stepped`` stages at a reading of zero, so that they hold
+        their offsets (a dty stage's is ``-y0``). A stage not named is at zero; a name the instrument lacks is refused
+    scanned, stepped
+        The names of the rotation the scan turns and of the translation below it that moves the sample across the beam,
+        stepped between rows or moved slowly through them (None for a scan without one, as a box-beam, DCT or rocking
+        scan)
+
+    Returns
+    -------
+    frame: dict
+        As :func:`anri.geom.gonio.scan_frame`: a point is in the lab at ``scan_to_lab(v, frame, q, y)`` for the
+        readings q of ``scanned`` and y of ``stepped``
+    """
+    for name in coords:
+        index(inst, name)
+    q = jnp.stack([jnp.asarray(coords.get(s["name"], 0.0)) for s in inst["stages"]])
+    return gonio.scan_frame(stack(inst), q, index(inst, scanned), None if stepped is None else index(inst, stepped))
+
+
+def gonio_frame(desc: dict, y0: float | None = None) -> dict:
+    """Return the frame of a scanning 3DXRD scan described by ``desc``.
+
+    That is :func:`frame` of its instrument, its roles (``omega`` scanned, ``dty`` stepped) and offsets.
+
+    Parameters
+    ----------
+    desc
+        "instrument" (from :func:`load`), "omega" and "dty" (stage names; "dty" None for none), "offsets" (stage
+        name to offset, degrees or micrometres) and optionally "readings" (:func:`readings`, without the omega and dty
+        motors): how stage options and parameter files describe a scan's goniometer
+    y0
+        If given, the ``dty`` stage's offset is ``-y0`` (:ref:`theory_parameters`, "The stages of an instrument")
+
+    Returns
+    -------
+    frame: dict
+        As :func:`frame`
+    """
+    offs = dict(desc["offsets"])
+    if y0 is not None:
+        offs[desc["dty"]] = -y0
+    read = desc.get("readings", {})
+    coords = {k: read.get(k, 0.0) + offs.get(k, 0.0) for k in {*read, *offs}}
+    return frame(desc["instrument"], coords, desc["omega"], desc["dty"])
+
+
+def axis_offsets(inst: dict, direction: ArrayLike, omega: str, tilt: str | None = None, dty: str | None = None,
+                 offset: float = 0.0, max_error: float = 1e-9) -> dict:  # fmt: skip
+    r"""Offsets that put the ``omega`` stage's axis along a given direction, through a tilt below it (:eq:`frm-axis-tilt`).
+
+    Another program's rotation axis (:func:`anri.io.imaged11.import_pars`, :func:`anri.io.dct.read_parameters`) as
+    offsets of anri's stages, with every other stage reading zero.
+
+    Parameters
+    ----------
+    inst
+        An instrument, from :func:`load`; the ``tilt`` and ``omega`` stages have their pivots at the origin
+    direction
+        [3] The axis's direction in anri's lab with every stage at zero (:eq:`par-lab-import`)
+    omega, tilt
+        The names of the scanned stage and of the rotation below it that tilts it; ``tilt`` None for the one rotation
+        below ``omega`` about :math:`\pm\hat{n}_0 \times \hat{x}_l` (the wedge: about y on ID11 and ID03), refused if
+        there is not exactly one
+    dty
+        The name of a translation below every rotation, if the axis's offset ``offset`` is to be placed on it
+    offset
+        Micrometres: where the axis passes from the lab's origin, along :math:`\hat{n}_0 \times \hat{x}_l` with
+        :math:`\hat{n}_0` the ``omega`` stage's axis at zero, at a dty reading of zero (:eq:`par-lab-import`'s
+        :math:`\delta`)
+    max_error
+        The largest difference allowed between the components of the direction and of the axis along the tilt's
+        axis, which the tilt cannot change
+
+    Returns
+    -------
+    dict
+        Stage name to offset: the tilt's (degrees) and, with ``dty``, dty's (micrometres; it is ``-y0``)
+    """
+    stages = inst["stages"]
+    k_o = index(inst, omega)
+    if tilt is None:
+        across = np.cross(stages[k_o]["axis"], (1.0, 0.0, 0.0))
+        found = [s["name"] for s in stages[:k_o] if s["kind"] == "rotation"
+                 and abs(abs(np.asarray(s["axis"]) @ across) - np.linalg.norm(across)) < 1e-12]  # fmt: skip
+        if len(found) != 1:
+            msg = f"{inst.get('name')}: {len(found)} rotations below {omega} about +-{across.tolist()}: name the tilt"
+            raise ValueError(msg)
+        tilt = found[0]
+    k_t = index(inst, tilt)
+    if k_t >= k_o or stages[k_t]["kind"] != "rotation" or any(stages[k_t]["pivot"]) or any(stages[k_o]["pivot"]):
+        msg = f"{tilt} is not a rotation through the origin below {omega}"
+        raise ValueError(msg)
+    a_t, a_o = np.asarray(stages[k_t]["axis"]), np.asarray(stages[k_o]["axis"])
+    n = np.asarray(direction, np.float64).reshape(3)
+    n = n / np.linalg.norm(n)
+    if abs(a_t @ n - a_t @ a_o) > max_error:
+        msg = (f"the axis {n.tolist()} is not reached from {a_o.tolist()} by turning about {tilt}'s axis "
+               f"{a_t.tolist()}: their components along it are {a_t @ n:.3g} and {a_t @ a_o:.3g}")  # fmt: skip
+        raise ValueError(msg)
+    u, w = a_o - (a_t @ a_o) * a_t, n - (a_t @ n) * a_t
+    out = {tilt: float(np.degrees(np.arctan2(a_t @ np.cross(u, w), u @ w)))}
+    if dty is not None:
+        k_d = index(inst, dty)
+        if stages[k_d]["kind"] != "translation" or any(s["kind"] == "rotation" for s in stages[:k_d]):
+            msg = f"{dty} is not a translation below every rotation"
+            raise ValueError(msg)
+        e = np.cross(a_o, (1.0, 0.0, 0.0))
+        out[dty] = float(offset) * float(np.asarray(stages[k_d]["axis"]) @ e)
+    return out

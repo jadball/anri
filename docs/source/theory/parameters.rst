@@ -1,0 +1,804 @@
+.. _theory_parameters:
+
+Parameters
+==========
+
+Everything a result depends on, besides the data, is a parameter: the options of each stage, the instrument's stack
+and the calibration of each stage of it, the beam, each detector, and the phases. This page says how a parameter is
+written, how the files that hold them are combined, and which combinations of them no measurement can separate.
+
+The stages read a scan's geometry from an anri parameter file ("A scan's geometry", below), or still from ImageD11's
+parameter files (:mod:`anri.io.imaged11`), which this page replaces: ``python -m anri.io import`` converts them.
+
+A quantity
+----------
+
+**Everything is TOML**, and every value that has a unit says it. A quantity is written as its value and unit, and
+optionally its standard uncertainty and where it came from:
+
+.. code-block:: toml
+
+    distance = { value = 148784.06, unit = "um", su = 1.5, source = "fitted" }
+    tilts = { value = [-1.43e-3, -1.50e-3, 3.94e-3], unit = "rad", source = "fitted" }
+    bandwidth = { value = 3e-4, unit = "1", source = "measured" }   # relative FWHM of the wavelength
+
+Its value in anri's units (:doc:`conventions`) is
+
+.. math::
+    :label: par-quantity
+
+    x = v\, s_u, \qquad \sigma_x = \sigma_v\, s_u,
+
+with :math:`v` the value written, :math:`\sigma_v` its ``su`` and :math:`s_u` the size of the unit :math:`u` in anri's
+units (degrees and micrometres; a pixel is a pixel; a dimensionless quantity has ``unit = "1"``).
+
+**Definition:** a quantity.
+
+- **su** is the standard uncertainty: one standard deviation, in the value's unit. (Crystallographers have called it
+  the esd, the estimated standard deviation.) None means unknown, not zero.
+- **source** is one of ``"set"`` (given by a person), ``"nominal"`` (a design value, e.g. a lens's), ``"measured"``
+  (measured outside anri: say how in a comment), ``"fitted"`` (by an anri stage: the group names it, below) or
+  ``"imported"`` (from an ImageD11 file).
+- **Units of angles.** Every angle that a motor turns (the goniometer's stages and their offsets) is in degrees, the
+  unit of anri's public functions. The detector's tilts may be given in radians, as ImageD11 and FABLE give them, and
+  small spreads (divergence, orientation spreads) are in radians. Whatever the convention, the unit is written.
+
+**Energy or wavelength.** The beam's wavelength may be given as an energy (``unit = "keV"``), converted by
+
+.. math::
+    :label: par-energy
+
+    \lambda = \frac{hc}{E}, \qquad hc = 12.398419843320026\ \text{keV Å},
+
+with :math:`h`, :math:`c` and the elementary charge exact by the SI's definition (2019), so :math:`hc` is exact; the
+number is its value in float64.
+
+**Definition:** the SI's constants. **Proof:** ``tests/theory/test_parameters.py::test_hc`` (the float64 value of
+the exact :math:`hc`).
+
+Quantities fitted together
+--------------------------
+
+A fit returns a covariance of the quantities it freed. It is written as their standard uncertainties and their
+correlation matrix :math:`\matr{C}`, so that no number is stored twice:
+
+.. math::
+    :label: par-cov
+
+    \matr{\Sigma} = \matr{D}\,\matr{C}\,\matr{D}, \qquad \matr{D} = \operatorname{diag}(\sigma_1, \dots, \sigma_n).
+
+**Definition:** the covariance of a group.
+
+From a fit's covariance the written numbers are
+
+.. math::
+    :label: par-corr
+
+    \sigma_i = \sqrt{\Sigma_{ii}}, \qquad C_{ik} = \frac{\Sigma_{ik} + \Sigma_{ki}}{2\,\sigma_i\sigma_k}\ (i \ne k),
+    \qquad C_{ii} = 1,
+
+which satisfy :eq:`par-cov` for a symmetric :math:`\matr{\Sigma}`. A computed covariance is symmetric only to its
+rounding (an inverse, a product of matrices), and the quotient leaves the diagonal a few ulps from 1: the written
+correlation is exactly symmetric, with an exact unit diagonal, as a correlation is.
+
+**Proof:** ``tests/theory/test_parameters.py::test_correlation``, ``tests/theory/test_parameters.py::test_correlation_code``.
+
+**Code:** :func:`anri.io.params.correlation`.
+
+A change of units scales each quantity by a positive factor, :math:`\vec{x}' = \matr{S}\vec{x}` with :math:`\matr{S}`
+diagonal: then :math:`\vec{\sigma}' = \matr{S}\vec{\sigma}` and :math:`\matr{C}` is unchanged. An energy given for a
+wavelength is not linear: to first order :math:`\sigma_\lambda = \lambda\,\sigma_E / E`, and since
+:math:`d\lambda/dE < 0` the wavelength's row and column of :math:`\matr{C}` change sign:
+
+.. math::
+    :label: par-cov-units
+
+    \matr{\Sigma}' = \matr{J}\matr{\Sigma}\matr{J}^T, \qquad \matr{J} = \operatorname{diag}(j_1, \dots, j_n)
+    \quad\Longrightarrow\quad
+    \sigma'_i = |j_i|\,\sigma_i, \qquad C'_{ik} = \operatorname{sgn}(j_i)\operatorname{sgn}(j_k)\,C_{ik}.
+
+**Proof:** ``tests/theory/test_parameters.py::test_cov_units``.
+
+The quantities of one fit are a **group**: they are written together, in one table, with their correlation, the
+stage file that fitted them, and what it held fixed:
+
+.. code-block:: toml
+
+    [detector.eiger.pose]
+    group = { fitted = "si_0103_calib.h5", id = "4f1c...", held = ["beam.wavelength", "detector.eiger.pose.tilts"] }
+    distance = { value = 148784.06, unit = "um", su = 1.5, source = "fitted" }
+    centre = { value = [1121.071, 1065.974], unit = "px", su = [0.01, 0.01], source = "fitted" }
+    correlation = [[1.0, 0.31, -0.12], [0.31, 1.0, 0.05], [-0.12, 0.05, 1.0]]  # distance, centre's two numbers
+
+The correlation is over the group's free numbers, in the order they are written (a list's in its order); ``held``
+names, by full name, what the fit kept fixed: a quantity, or one number of a list (``detector.eiger.pose.centre[1]``),
+whose ``su`` is then 0 (a quantity held whole has none).
+
+**Anri's rule:** a group goes together. A file that overrides some quantities of a group set by a file below it, but
+not all, is refused: a value is only as good as the values it was fitted with.
+
+**What a calibration writes** (``python -m anri.calib params``): each table it freed as a group, all with the same
+``fitted`` and ``id``: the detector's pose (distance, centre and tilts, whole), and ``[beam]`` when it freed the
+wavelength. The correlation between two of its tables (the wavelength's with the distance, strong in a ring fit) is not
+written: the calibration file keeps the whole covariance. Started from an anri parameter file, it names that file as
+its base and writes nothing else, so the distortion, the mask and the offsets are the base's; started from ImageD11's,
+it writes the whole geometry: ``[gonio]`` (the instrument, its roles and offsets, with :math:`-y_0` on ``dty``),
+``[beam]`` and the detector. A free lattice scale is a new CIF (``[phases]``), written beside the file. A fit of the
+detector's response (``python -m anri.calib detector``) writes its point spread, the detector's ``psf``, as a group
+holding the beam's bandwidth and convergence and the sensor it was fitted with; without a covariance, its numbers
+have no ``su``.
+
+**Code:** :func:`anri.calib.stages.write_params`. On the command line one quantity of a
+group may be overridden; the group's correlation is then dropped, and the stage logs it.
+
+Files and tiers
+---------------
+
+A parameter file is TOML: one table per stage's options (``[histogram]``, ``[fit]``, ...: :mod:`anri.io.params`), the
+phases (``[phases]``: :mod:`anri.io.phases`), and the experiment: ``[gonio]`` (the instrument and the offset of each
+stage), ``[beam]``, ``[detector.<name>]`` and ``[optics.<name>]``. Values that hold for many scans are written once,
+in a file of their own, and a file names the files it builds on:
+
+.. code-block:: toml
+
+    # z45_block3.toml
+    base = ["id11.toml", "nscope.toml", "eiger.toml", "al_crl.toml", "al_crl_43kev.toml"]
+
+    [gonio.offsets]
+    dty = { value = -12.3, unit = "um", source = "fitted" }     # the offset is -y0: y0 = 12.3 um, this block only
+
+A file's values are those of its bases, in order, then its own; each base is resolved the same way first:
+
+.. math::
+    :label: par-merge
+
+    \mathcal{P}(F) = \mathcal{P}(B_1) \oplus \cdots \oplus \mathcal{P}(B_n) \oplus \mathcal{T}(F),
+    \qquad
+    (\mathcal{A} \oplus \mathcal{B})(q) = \begin{cases} \mathcal{B}(q) & q \in \mathcal{B} \\
+    \mathcal{A}(q) & \text{otherwise}, \end{cases}
+
+with :math:`\mathcal{T}(F)` the quantities written in :math:`F`, :math:`B_1 \dots B_n` its bases and :math:`q` a
+quantity's full name (``detector.eiger.pose.distance``). A stage takes the defaults, then :math:`\mathcal{P}` of its
+parameter file, then the command line: the order the stage options already follow.
+
+**Definition:** a file's parameters. **Proof:** ``tests/theory/test_parameters.py::test_merge_code``.
+
+**Code:** :func:`anri.io.params.load`, :func:`anri.io.params.read`.
+
+- Paths are relative to the file that names them. A file that is its own base, through any chain, is refused.
+- A quantity set by two files of a chain is allowed (the later wins), and the stage logs it, so that an accidental
+  override shows.
+- A stage records every value it used, and the file each came from, in its provenance; ``show --params`` writes them
+  back as one file that remakes the result.
+- **Tiers.** A beamline scientist may keep files for what rarely changes and copy them into an experiment: the
+  beamline, a station (its instrument), a detector (shape, pixels, mask, distortion, sensor, point spread), the
+  optics (a lens's description; at each energy, its number of lenses, its convergence and the measured focus). An
+  experiment adds what its calibrations fit, and each block what changes from block to block (y0, the beam centre
+  after the lenses moved). Every file lives in the experiment.
+- **Alternatives are variants.** Two values of a quantity that are not yet decided between (two calibrations, a range
+  explored) are two files, and each run says which it used.
+
+**Anri's rule:** the parameters of a scan are chosen, never inferred. Motor positions are not trusted between scans
+(few are absolutely encoded or driven in closed loop), so no stage decides from a time or a positioner which
+calibration holds for a scan: the parameter file says it.
+
+The stages of an instrument
+---------------------------
+
+Each stage of an instrument (:doc:`frames`, "Instruments") has a name: its motor's, or for a stage without a motor
+the ``name`` its instrument file gives it (e.g. ``tilt_x``). Its coordinate is its reading plus its offset,
+:math:`q = m + o` (the :math:`-m_0` of :eq:`frm-stage`), and a parameter file gives the offsets by stage name
+(``[gonio.offsets]``).
+
+A technique names the **roles** it needs: a scanning 3DXRD scan needs ``omega``, the rotation it turns, and ``dty``,
+the translation it steps between rows, below ``omega``; a box-beam scan needs ``omega`` only. A scan says which stage
+plays each role, as ImageD11's ``omegamotor`` and ``dtymotor`` do. The parameter file says it, with the instrument, in ``[gonio]``:
+
+.. code-block:: toml
+
+    # nscope.toml: a station, written once
+    [gonio]
+    instrument = "ESRF_ID11_NSCOPE"   # a built-in instrument, or the path of an instrument file
+    omega = "rot"           # the stage the scan turns
+    dty = "dty"             # the stage it steps across the beam
+
+The instrument file and ``[gonio]`` hold different things. The instrument file describes the machine: its stages,
+their axes and pivots, and its motors' units, for every experiment on it, with nothing fitted. ``[gonio]`` describes
+one scan on it: which instrument it is, which stage plays each role, and the offsets (``[gonio.offsets]``), which are
+calibrated and change from block to block.
+
+- ``instrument`` is a key of :data:`anri.geom.instrument.INSTRUMENTS` (``ESRF_ID11_NSCOPE``, ``ESRF_ID11_TDXRD``, ``ESRF_ID03``), or else
+  the path of an instrument file, relative to the parameter file that names it.
+- ``instrument``, ``omega`` and ``dty`` are the options of those names of every stage that takes them
+  (:func:`anri.io.params.stage_table`): the command line wins over them, and giving one in ``[gonio]`` and in a
+  stage's table is refused. A stage refuses to run without them: they are never inferred.
+
+y0, the dty at which the ``omega`` axis is in the
+beam, is **minus** the offset of the ``dty`` stage: the stage's coordinate is :math:`\text{dty} - y_0`, so its offset
+is :math:`o = -y_0`, and y0 = 12.3 µm is written ``dty = { value = -12.3, unit = "um" }``. There is no separate y0 key:
+one way to give it. It changes whenever the beam or the rotation axis moves (a lens moved in and out, a stage moved),
+so it is written per block.
+
+An importer gives another program's rotation axis as ``[gonio.axis]`` (its direction, and where it passes the beam);
+:func:`anri.io.params.gonio_offsets` writes it as ``[gonio.offsets]`` of an instrument's stages, by
+:eq:`frm-axis-tilt`: the angle of the tilt below ``omega`` that holds the direction, the offset on ``dty``, and the
+turn of the sample (:eq:`par-roll-stack`) on ``omega``.
+
+Several detectors
+-----------------
+
+Detectors are named tables, ``[detector.<name>]``, each with its own shape, pixels, o-matrix, mask, distortion,
+sensor and point spread, and its own pose (distance, beam centre, tilts: the group a calibration fits). The beam,
+its energy included, is one table, ``[beam]``, shared by every detector: one calibration's energy holds for all of
+them.
+
+- **A calibration writes what it freed.** One that fits the energy with one detector writes the energy and that
+  detector's pose as one group (``held`` names what it kept fixed). Recalibrating another detector, or the same one
+  after it moved, holds the energy and writes only that detector's pose.
+- **A scan says which detector recorded it**, or which ones if several recorded at once, and a stage takes the named
+  detector's table. With one detector the name may be left out.
+- **Fitting one energy to several detectors at once** is a joint fit, not a matter of files: the energy is shared
+  and each pose is its own, so the normal matrix has a block per detector coupled only through :math:`\lambda`, and
+  is solved by eliminating the poses (a Schur complement). It is not built: the energy is fitted with one detector and
+  held for the others. Two detectors at different distances do not separate :math:`\lambda` from the distances by
+  themselves: each ring's :math:`\tan 2\theta` gives :math:`\lambda / d` against its detector's distance (``Powder
+  rings`` in :doc:`calibration`), so the joint fit gains only where the poses are otherwise known.
+- **Importers** name the detector they make: DCT's parameters may hold several (one table each), a PONI file or an
+  ImageD11 file one (the name is given). ImageD11 knows one detector, so an export writes one file per detector.
+
+A scan's geometry
+-----------------
+
+A stage's geometry file (its ``parfile``) is an anri parameter file (``.toml``) or ImageD11's (``pars.json`` or a
+``.par``). From an anri file the geometry is its experiment tables, and nothing else:
+
+- the wavelength, from ``[beam]``;
+- the detector's table: its pose, pixel size and o-matrix, its distortion (``spatial``) and its mask (``mask``); with
+  several detectors the stage is told which (an anri file of one detector needs no name);
+- the offset of every stage of the instrument, from ``[gonio.offsets]``, in degrees for a rotation and micrometres for
+  a translation; a stage the instrument does not have is refused. The ``dty`` stage's offset is :math:`-y_0`.
+
+**The parameter file is the record.** Nothing of a scan's geometry comes from a DataSet then: not its distortion
+files, its mask, nor its y0. A DataSet is rewritten as an analysis goes on, and a result should not change with it.
+A file that gives no offset on ``dty`` has no y0 yet: the stage that needs one takes it as an option (the fit's
+``y0``, a number or ``"pairs"``). ImageD11's files are converted as below (:eq:`par-imaged11`), their wedge and chi
+into the instrument's offsets, with the DataSet's distortion files, mask and y0: there the DataSet is the record.
+
+A parameter file that has a ``[beam]`` or ``[detector]`` table is the ``parfile`` of every stage that takes one
+(:func:`anri.io.params.stage_table`), and a stage file stores the merged file it read (the attribute ``geometry_file`` of its
+``provenance``), so that the geometry a result used is in the result.
+
+**Code:** :func:`anri.io.params.load_geometry`, :func:`anri.io.params.scan_gonio`, :func:`anri.io.params.lab_pars`.
+
+The beam and the detector's response
+------------------------------------
+
+What the instrument does to a spot, besides where it puts it, is written in the experiment tables too, never in a
+stage's defaults:
+
+.. code-block:: toml
+
+    [beam]
+    wavelength = { value = 0.17712, unit = "angstrom", source = "fitted" }
+    bandwidth = { value = 3e-4, unit = "1", source = "measured" }               # FWHM of d(lambda) / lambda
+    convergence = { value = [8e-5, 8e-5], unit = "rad", source = "nominal" }    # sd of the beam's direction (h, v)
+    profile = "gaussian"                                                        # a focused beam; "box": slits (DCT)
+    fwhm = { value = 0.5, unit = "um", source = "measured" }                    # the profile's Gaussian blur
+    polarisation = { value = 0.99, unit = "1", source = "nominal" }             # degree of horizontal polarisation
+
+    [detector.eiger]
+    shape = [2162, 2068]
+    sensor = { value = [111.0, 750.0], unit = "um", source = "nominal" }         # absorption length, thickness
+    threshold = { value = 27.0, unit = "keV", source = "imported" }             # the counting threshold
+
+    [detector.eiger.psf]                                                        # the point spread
+    core = { value = 0.29, unit = "px" }
+    wing = { value = 1.28, unit = "px" }
+    fraction = { value = 0.32, unit = "1" }
+
+**Definition:** the beam's spreads and the detector's response.
+
+- ``bandwidth`` is the FWHM of :math:`\Delta\lambda/\lambda`, the monochromator's. ``convergence`` is the standard
+  deviation of the incoming beam's direction along :math:`\hat{e}_h` and :math:`\hat{e}_v` (:doc:`frames`, "The beam
+  frame"), set by the focusing optics (:doc:`peak_shape`), or without optics by the source's size seen from the
+  sample.
+- ``profile`` is the beam's shape at the sample: ``"gaussian"``, a focused beam scanned across the sample in rows of
+  dty, or ``"box"``, a flat top of ``size`` (horizontal, vertical) cut by slits, lighting the sample in one rotation
+  (DCT, 3DXRD). ``fwhm`` is the FWHM of the profile's Gaussian blur: across dty, the whole of a focused beam, or the
+  edges of a box. One key means one thing for both.
+- ``polarisation`` is the beam's degree of linear polarisation in the horizontal plane (the plane normal to
+  :math:`\hat{z}_l`, below): 1 for a beam polarised wholly horizontally, 0 for an unpolarised one, as the
+  polarisation factor takes it (:eq:`int-pol`). An undulator's beam is close to 1, not exactly 1.
+- ``threshold`` is a photon-counting detector's counting threshold: a photon depositing less energy in a pixel is not
+  counted there. ``upper_threshold``, where the detector also counts below a second threshold (an Eiger2 in
+  difference mode), is that one. Set at the beamline per experiment, usually half the photon energy; against the
+  sensor's fluorescence lines it decides the point spread's wing (AGENTS.md, "The instrument"), so it is recorded
+  with it. ``python -m anri.io import`` reads them from a Bliss master file (Lima's ``camera_settings``).
+- ``shape`` is the detector's (slow, fast) pixels. ``sensor`` is its absorption length and thickness: a spot is
+  smeared outward along its ray by where its photons stop. ``psf`` is its point spread: a Gaussian core of sd ``core``
+  pixels and, with ``wing`` and ``fraction`` (both or neither), a wider Gaussian of sd ``wing`` holding that fraction
+  of the counts. ``python -m anri.calib detector`` fits ``psf`` (:func:`anri.calib.stages.stage_detector`), and
+  ``python -m anri.calib params`` writes it as a group of the detector's table.
+- **None is assumed.** A stage that needs one of these takes it from its parameter file, or from its option of the
+  same meaning (the command line wins, as for every option), and refuses to run without it, naming the key. They
+  differ between experiments and are not settled for ID11 (AGENTS.md, "The instrument"): a default would be a guess
+  that no result records as one. ImageD11's files hold none of them, so with those the options give them.
+- **What depends on the energy** goes with the energy: the sensor's absorption length, and the point spread's wing
+  (the detector's thresholds against its fluorescence lines). A file of them per energy is one more tier.
+
+**Code:** :func:`anri.io.params.response`, :func:`anri.io.params.given`.
+
+**Several optics in one experiment.** The optics set the convergence and the beam's profile, and changing them may
+move the beam on the detector and change the energy, so each setting has its own file, and a calibration done with
+it builds on it. A block names the calibration of the optics it was measured with:
+
+.. code-block:: toml
+
+    # al_crl.toml                                   # si_lens.toml
+    [beam]                                          [beam]
+    convergence = { value = [8e-5, 8e-5], ... }     convergence = { value = [1.5e-4, 1.5e-4], ... }
+    fwhm = { value = 2.0, unit = "um", ... }        fwhm = { value = 0.25, unit = "um", ... }
+
+    # calib_al.toml: base = ["tdxrd.toml", "eiger.toml", "al_crl.toml"], and the pose and wavelength fitted with them
+    # calib_si.toml: base = ["tdxrd.toml", "eiger.toml", "si_lens.toml"], and its own
+    # z12_block3.toml
+    base = ["calib_al.toml"]
+    [gonio.offsets]
+    diffty = { value = -12.3, unit = "um", source = "fitted" }
+
+No stage decides which optics a scan used (Anri's rule, above): its block's file says it.
+
+What no measurement separates
+-----------------------------
+
+Some sets of parameters change every prediction in the same way: the data cannot tell them apart. Each is fixed by a
+convention, and a fit never frees all of one set (it refuses with the set's name). The exact ones:
+
+.. list-table::
+    :header-rows: 1
+    :widths: 22 44 34
+
+    * - Set
+      - What trades with what
+      - Fixed by
+    * - A rigid motion of everything
+      - The beam, the goniometer and every detector moved together (below, :eq:`par-roll`)
+      - The lab: :eq:`par-lab`
+    * - The origins' shift
+      - A constant lab shift of every scattering origin, and the distance and beam centre (:eq:`cal-origin-gauge`);
+        for a single rotation, y0 and the beam centre
+      - The origins on the beam
+    * - Wavelength and lattice
+      - Their ratio only (:doc:`calibration`, "What the scan separates")
+      - Free one only: the wavelength on a calibrant, the lattice scale on any other sample
+    * - Stages above ω
+      - Their motion, and the sample's orientations and positions (:eq:`frm-gauge`), with ω's own offset
+      - Applied from their readings, never fitted
+    * - Pivots, in one scan
+      - A pivot below ω, and the distance, y0 and the voxels' heights (:eq:`frm-pivot`)
+      - Given, never fitted
+
+And some quantities that the data determine only weakly, or not at all from some measurements: the detector's
+tilt_x from rings (:doc:`calibration`, "Powder rings"), the distance against the wavelength from rings (through
+:math:`\theta^2` only, same section), and the roll of dty against the rotation axis (below).
+
+The lab and the beam
+^^^^^^^^^^^^^^^^^^^^
+
+Moving the beam, the goniometer, every detector and the sample by one rigid motion changes no prediction: every
+distance and angle between them is kept. Of its six degrees of freedom, the lab frame (:doc:`frames`) fixes all six:
+
+.. math::
+    :label: par-lab
+
+    \hat{k} = \hat{x}_l, \qquad
+    \text{the beam through the origin}, \qquad
+    \text{the origin on the } \omega \text{ axis}, \qquad
+    \hat{a}_\omega - (\hat{a}_\omega \cdot \hat{x}_l)\,\hat{x}_l = r\,\hat{n}_0, \quad r > 0,
+
+two rotations and two translations across the beam by the first two, the translation along it by the third, and the
+rotation about it by the fourth: the ω axis's part across the beam lies along :math:`\hat{n}_0`, the instrument's own
+ω axis with every stage at zero (its instrument file's), which is across the beam. On ID11 and ID03
+:math:`\hat{n}_0 = \hat{z}_l`, so the axis lies in the plane of the beam and :math:`\hat{z}_l`, and
+:math:`\hat{a}_\omega \cdot \hat{y}_l = 0`; a left-handed motor has :math:`\hat{n}_0 = -\hat{z}_l`; a goniometer whose
+axis is horizontal (ESRF's old ID06) has :math:`\hat{n}_0 = \hat{y}_l`, and :math:`\hat{z}_l` stays up.
+
+**Definition:** the lab frame, fixed by the beam and the ω axis.
+
+**So a beam that moves is a change of the others.** The data see only where the beam is relative to the rest. A beam
+moved across itself (a lens moved in and out) is, in the lab of :eq:`par-lab`, a change of y0 and of each detector's
+beam centre; a beam turned is a change of the axis's tilts and of each detector's tilts and centre. Anri does not model
+the beam's pose: a block whose beam moved gets its own y0 and beam centres, in a file that overrides only those.
+
+**The rotation about the beam.** Let :math:`\matr{Q} = \matr{R}_x(\alpha)` turn the whole experiment about the beam.
+It keeps the beam, :math:`\matr{Q}\hat{k} = \hat{k}`, and turns a detector into the same detector with its tilt_x
+changed, since :eq:`frm-det` applies :math:`\matr{R}_x` last, about the beam:
+
+.. math::
+    :label: par-roll
+
+    \matr{Q}\,\vec{v}_{\text{det}}(s, f;\ t_x) = \vec{v}_{\text{det}}(s, f;\ t_x + \alpha),
+
+so a peak's ω (:eq:`dif-ewald`, which involves :math:`\vec{g}` only through :math:`|\hat{k}/\lambda + \vec{g}|`) and
+its pixel (:eq:`dif-raytrace`, the meeting of a ray and a plane, which a rotation of both keeps) are unchanged when the
+goniometer and the detector turn by :math:`\matr{Q}` together.
+
+**Proof:** ``tests/theory/test_parameters.py::test_roll``.
+
+On the ID11 and ID03 stacks (:doc:`frames`, "Instruments") the stages below ω are dty (along :math:`\hat{y}_l`), a
+tilt :math:`w` about :math:`\hat{y}_l` and a tilt :math:`c` about :math:`\hat{x}_l`. Turned by :math:`\matr{Q}`, the
+stack is the same stack with no tilt about :math:`\hat{x}_l`, a turn of the sample about the ω axis, and dty along
+:math:`\matr{Q}\hat{y}_l`:
+
+.. math::
+    :label: par-roll-stack
+
+    \matr{Q}\left(\text{dty}\,\hat{y}_l + \matr{R}_y(w)\matr{R}_x(c)\matr{R}_z(\omega)\,\vec{v}\right)
+    = \text{dty}\,\matr{Q}\hat{y}_l + \matr{R}_y(w')\,\matr{R}_z(\omega)\,\matr{R}_z(\phi)\,\vec{v},
+    \qquad
+    \tan\alpha = -\frac{\tan c}{\cos w}, \qquad \sin w' = \sin w \cos c,
+
+for some :math:`\phi`: the turn :math:`\matr{R}_z(\phi)` is a constant motion of the sample frame, absorbed by the
+sample's orientations and positions (:eq:`frm-gauge`).
+
+**Proof:** ``tests/theory/test_parameters.py::test_roll_stack`` (:math:`\matr{Q}\matr{R}_y(w)\matr{R}_x(c)` maps
+:math:`\hat{z}` to :math:`\matr{R}_y(w')\hat{z}`, so :math:`\matr{R}_y(w')^T\matr{Q}\matr{R}_y(w)\matr{R}_x(c)` is a
+proper rotation that keeps :math:`\hat{z}`, a turn about it).
+
+**Anri's choice:** the goniometer's tilt about :math:`\hat{x}_l` is zero, by :eq:`par-lab`, and is never fitted. On
+the ID11 and ID03 stacks it is the stage without a motor between the tilt about :math:`\hat{y}_l` and ω.
+
+**A horizontal axis.** :eq:`par-roll` holds for any :math:`\alpha`, so the rotation about the beam can bring the
+axis's part across the beam onto any direction across it: :eq:`par-lab` chooses :math:`\hat{n}_0`. For an axis along
+:math:`\hat{y}_l` the stack's tilts are about :math:`\hat{z}_l` (towards the beam) and :math:`\hat{x}_l`, and the tilt
+about :math:`\hat{x}_l` is again the one fixed at zero; neither the detector's tilt_x nor a tilt of the stack takes a
+90° value, and :math:`\hat{z}_l` stays up, so the polarisation plane (below) is right. ImageD11 has no
+:math:`\hat{n}_0`: its axis is :math:`\hat{z}` at zero, and a horizontal axis is written either as chi = 90° or by
+turning the detector's tilt_x by 90° (the detector's o-matrix) and calling the lab's horizontal axis z. Both are the
+same geometry turned about the beam (:eq:`par-roll`), and both import to the same anri parameters
+(:eq:`par-imaged11-chi`, with the instrument's :math:`\hat{n}_0`).
+
+What :math:`\matr{Q}` leaves behind is not a gauge: it is real geometry that the data barely see.
+
+- **The roll of dty.** With the tilt about :math:`\hat{x}_l` at zero, dty runs along :math:`\matr{Q}\hat{y}_l`, not
+  :math:`\hat{y}_l`: the angle between dty and the plane normal to the axis. Anri takes dty along :math:`\hat{y}_l`
+  (its instrument files say so), which is wrong by
+  :math:`\text{dty}\,(\matr{Q}\hat{y}_l - \hat{y}_l) = \text{dty}\,(0,\ \cos\alpha - 1,\ \sin\alpha)`: the lit layer
+  (:eq:`frm-layer`) tilts about the beam by :math:`\alpha`. For :math:`\alpha = 1` mrad and dty = 500 µm, the origins
+  are 0.5 µm off vertically (a spot moves by about as much, 0.007 pixels of 75 µm), and 0.25 nm horizontally.
+- **The beam's own frame.** Polarisation, divergence and the beam's profile are defined along
+  :math:`\hat{e}_h, \hat{e}_v` (:doc:`frames`, "The beam frame"), fixed by :math:`\hat{z}_l`, so they do not turn with
+  :math:`\matr{Q}`. Turning them by :math:`\alpha` changes the polarisation factor (:eq:`int-pol`) at the rate
+
+  .. math::
+      :label: par-roll-pol
+
+      \frac{\partial P}{\partial \alpha} = -2p\,(\hat{k}_{\text{out}} \cdot \hat{e}_h)(\hat{k}_{\text{out}} \cdot
+      \hat{e}_v), \qquad \left|\frac{\partial P}{\partial \alpha}\right| \le p \sin^2 2\theta,
+
+  **Proof:** ``tests/theory/test_parameters.py::test_roll_polarisation``.
+
+  at most :math:`1.2 \times 10^{-4}` for :math:`\alpha = 1` mrad at :math:`2\theta = 20°`: far below counting noise.
+
+So the polarisation plane is taken as the plane normal to :math:`\hat{z}_l`, which :eq:`par-lab` fixes by the ω axis,
+and the roll of dty as zero. Both are assumptions, and these are their sizes.
+
+ImageD11's parameters
+---------------------
+
+ImageD11's ``.par`` files are read and written by a conversion only, never by a stage: ``import`` makes an anri
+parameter file from one, ``export`` writes one from an anri parameter file, for ImageD11's own tools.
+
+**Anri's rule:** an ImageD11 file's lengths have no unit, and the conversion is told it. Its distance and pixel sizes
+scale together (a ray's direction depends only on their ratios), so ImageD11 never needs one, and nothing in the file
+says which it is. Anri does: a ray leaves a voxel whose size, dty and attenuation length are in micrometres
+(:doc:`conventions`). So ``import`` and ``export`` take the length unit as a required argument, with no default, and
+never work it out from a value's size (a pixel of 0.9 is as likely µm as mm). Where the import is also given an anri
+detector file, whose pixel size states its unit, the two must agree, or it refuses. dty and y0 are in the unit of the
+dty motor, which the instrument file states.
+
+The quantities, with :math:`s_\ell` the size of the length unit given, in micrometres:
+
+.. math::
+    :label: par-imaged11
+
+    L = s_\ell\,\text{distance}, \qquad (p_y, p_z) = s_\ell\,(\text{y\_size}, \text{z\_size}), \qquad
+    (y_c, z_c) = (\text{y\_center}, \text{z\_center}), \qquad (t_x, t_y, t_z) = (\text{tilt\_x}, \text{tilt\_y},
+    \text{tilt\_z}),
+    \\
+    \matr{O} = \begin{pmatrix} o_{11} & o_{12} \\ o_{21} & o_{22} \end{pmatrix}, \qquad
+    \lambda = \text{wavelength}, \qquad
+    w = -\text{wedge}, \qquad c = \text{chi},
+
+with the beam centre in pixels, the tilts in radians, :math:`\lambda` in the unit of the cells it will be used with
+(Å unless the import is told otherwise: ImageD11's cells, as every CIF, are in Å), and :math:`w`, :math:`c` in degrees, the tilts of the ω axis about :math:`\hat{y}_l` and :math:`\hat{x}_l` of
+:eq:`frm-stack`: ImageD11's wedge turns the other way (:doc:`frames`).
+
+**Definition:** ImageD11's parameters in anri's. ``tests/reference/test_imaged11.py`` checks the stack against
+ImageD11's own (``test_omega_solns_id11_chi_wedge``).
+
+**Chi.** Anri's lab has no tilt of the axis about the beam (:eq:`par-lab`), so an ImageD11 chi is turned away by
+:eq:`par-roll-stack`: the tilt about :math:`\hat{y}_l` becomes :math:`w'`, the detector's tilt_x gains
+:math:`\alpha`, and the tilt about :math:`\hat{x}_l` is zero,
+
+.. math::
+    :label: par-imaged11-chi
+
+    \sin w' = \sin w \cos c, \qquad \tan\alpha = -\frac{\tan c}{\cos w}, \qquad t_x' = t_x + \alpha,
+
+with the sample turned by the :math:`\phi` of :eq:`par-roll-stack`: a grain map made with ImageD11's chi is turned by
+it too. It is exact but for the roll of dty and the polarisation plane (above), which ImageD11 does not model either.
+
+**Proof:** ``tests/theory/test_parameters.py::test_roll_stack`` (the identity), and
+``tests/theory/test_parameters.py::test_imaged11_round_trip``, ``tests/theory/test_parameters.py::test_imaged11_code``.
+
+**Code:** :func:`anri.io.imaged11.import_pars`, :func:`anri.io.imaged11.export_pars`.
+
+The commands are ``python -m anri.io import`` and ``python -m anri.io export``. ``import`` takes a ``pars.json`` or a
+``.par``, the length unit, the detector's name and the instrument with its roles, and writes the experiment's tables:
+``[gonio]`` with the offsets of :eq:`par-imaged11-chi` (:func:`anri.io.params.gonio_offsets`), ``[beam]``, the detector,
+and ``[phases]`` from the ``pars.json``'s ``.par`` files. Given a DataSet, it also writes the DataSet's distortion
+files, mask and detector shape into the detector's table and its y0 as the ``dty`` stage's offset; a pyFAI corner file
+needs its :math:`o` (below), stated. ``export`` writes the geometry back as a ``.par`` with ImageD11's wedge from the
+offsets' ω axis (:func:`anri.io.imaged11.axis_wedge`).
+
+**Code:** :func:`anri.io.imaged11.import_files`, :func:`anri.io.imaged11.export_file`.
+
+- **The detector** is named by the import (``[detector.<name>]``), and **the rotation axis** is the instrument's
+  :math:`\hat{n}_0` (:eq:`par-lab`): ImageD11's axis is :math:`\hat{z}` at zero, so with :math:`\hat{n}_0 \ne
+  \hat{z}_l` the whole geometry is first turned about the beam by the angle from :math:`\hat{z}_l` to
+  :math:`\hat{n}_0` (:eq:`par-roll`; the detector's tilt_x takes it), which brings a horizontal axis written by
+  turning the detector onto anri's. An axis pointing the opposite way across the beam from :math:`\hat{n}_0` is
+  refused: it is a different instrument, or a left-handed motor not said so.
+- **Left out on import:** ``t_x``, ``t_y``, ``t_z`` (a grain's position, where a calibrant sat: :eq:`cal-translation`,
+  not the instrument's; anri's calibration holds them at zero for a ring fit, as ImageD11's ``silicon_calib``
+  notebook does, and fits them per grain), the fit's settings (``*_vary``, ``fit_tolerance``, ``no_bins``, ``min_bin_prob``,
+  ``weight_hist_intensities``) and the cell (phases are CIFs). ``omegasign`` other than 1 is refused.
+- **Export** writes the inverse: lengths divided by :math:`s_\ell`, wedge :math:`= -w`, chi :math:`= 0`, ``t_x``,
+  ``t_y``, ``t_z`` :math:`= 0` and ``omegasign`` :math:`= 1`. Exporting an import gives the file back when its chi is
+  zero; otherwise its chi is in the detector's tilt_x and the wedge, the same geometry. Importing an export gives the
+  anri parameters back exactly.
+
+Other programs' geometry
+------------------------
+
+DCT and pyFAI place a detector by vectors: a point and the directions of its pixel axes in their own lab. Each
+import turns their lab into anri's (:eq:`par-lab`), then reads anri's detector parameters off the vectors.
+
+A detector placed by vectors
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+By :eq:`frm-det`, a pixel's steps along slow and fast, and pixel (0, 0), are
+
+.. math::
+    :label: par-det-basis
+
+    \vec{S}_s = p_z \matr{R}\,(0, o_{21}, o_{11})^T, \qquad \vec{S}_f = p_y \matr{R}\,(0, o_{22}, o_{12})^T, \qquad
+    \vec{d}_0 = L\hat{x}_l - z_c\vec{S}_s - y_c\vec{S}_f, \qquad
+    \matr{R}\hat{x}_l = -\det\matr{O}\;\hat{S}_s \times \hat{S}_f,
+
+with :math:`\matr{R} = \matr{R}_x(t_x)\matr{R}_y(t_y)\matr{R}_z(t_z)`. So :math:`p_z`, :math:`p_y` are the steps'
+lengths; for each of the eight o-matrices, :math:`\matr{R}` is the rotation taking :math:`\hat{x}_l`,
+:math:`(0, o_{21}, o_{11})`, :math:`(0, o_{22}, o_{12})` to :math:`-\det\matr{O}\,\hat{S}_s \times \hat{S}_f`,
+:math:`\hat{S}_s`, :math:`\hat{S}_f`; the tilts are :math:`t_y = \arcsin R_{13}`, :math:`t_z = \operatorname{atan2}
+(-R_{12}, R_{11})`, :math:`t_x = \operatorname{atan2}(-R_{23}, R_{33})` (for :math:`|t_y| < 90°`); and
+:math:`(z_c, y_c, L)` solves the linear system :math:`z_c\vec{S}_s + y_c\vec{S}_f - L\hat{x}_l = -\vec{d}_0`.
+Of the eight o-matrices, which all fit, the one whose :math:`\matr{R}` turns least (largest trace) is taken: the
+others are the same detector with its pixel axes renamed and tilted by 90° or 180°. Steps that are not orthogonal
+(a shear, which :eq:`frm-det` cannot hold) are refused unless the shear moves no pixel by more than a given fraction
+of a pixel; then each step is turned by half the excess angle, in their plane.
+
+**Proof:** ``tests/theory/test_parameters.py::test_det_basis``, ``tests/theory/test_parameters.py::test_det_basis_code``.
+
+**Code:** :func:`anri.geom.detector.detector_from_basis`.
+
+Another program's lab
+^^^^^^^^^^^^^^^^^^^^^
+
+A program whose beam runs along :math:`\hat{b}` through the point :math:`\vec{p}`, with its rotation axis along
+:math:`\hat{a}` through :math:`\vec{r}` (all in its frame), is turned into anri's lab by
+
+.. math::
+    :label: par-lab-import
+
+    \vec{v}_l = \matr{M}(\vec{v} - \vec{c}), \qquad
+    \matr{M} = \begin{pmatrix} \hat{x}_l^T \\ (\hat{n}_0 \times \hat{x}_l)^T \\ \hat{n}_0^T \end{pmatrix}^T
+    \begin{pmatrix} \hat{b}^T \\ (\hat{e} \times \hat{b})^T \\ \hat{e}^T \end{pmatrix}, \qquad
+    \hat{e} = \frac{\hat{a} - (\hat{a} \cdot \hat{b})\hat{b}}{|\hat{a} - (\hat{a} \cdot \hat{b})\hat{b}|},
+
+with :math:`\vec{c}` the point of the beam nearest the axis. :math:`\matr{M}` is a proper rotation taking
+:math:`\hat{b}` to :math:`\hat{x}_l` and :math:`\hat{e}` to :math:`\hat{n}_0`: the conditions of :eq:`par-lab`. If
+the beam misses the axis, the axis passes at :math:`\delta\,(\hat{n}_0 \times \hat{x}_l)` from the origin, with
+:math:`\delta = (\hat{n}_0 \times \hat{x}_l) \cdot \matr{M}(\vec{r} - \vec{c})`: the import reports it (it is minus
+the y0 of a dty along that direction, :ref:`theory_parameters`'s stages). An axis along the beam is refused.
+
+**Proof:** ``tests/theory/test_parameters.py::test_lab_import``, ``tests/theory/test_parameters.py::test_lab_import_code``.
+
+**Code:** :func:`anri.geom.gonio.lab_rotation`.
+
+DCT
+^^^
+
+DCT's parameters (``parameters.mat``, or its HDF5 copy) hold ``labgeo``: the beam ``beamdir`` through DCT's origin,
+the axis ``rotdir`` through ``rotpos``, and the length unit ``labunit`` (mm); and ``detgeo``, one entry per detector:
+the pixel sizes ``pixelsizeu``, ``pixelsizev``, the unit vectors ``detdiru``, ``detdirv`` along the image's columns
+(u) and rows (v), and the reference pixel ``(detrefu, detrefv)`` (1-based) at ``detrefpos``. A pixel
+:math:`(u, v)` is at :math:`\vec{d}_{\text{ref}} + (u - u_{\text{ref}})p_u\hat{d}_u + (v - v_{\text{ref}})p_v\hat{d}_v`
+(DCT's ``gtGeoDet2Lab``), and u runs along the fast axis, so anri's pixel :math:`(s, f)` is
+:math:`(u, v) = (f + 1, s + 1)`:
+
+.. math::
+    :label: par-dct
+
+    \vec{S}_s = s_\ell\,p_v\hat{d}_v, \qquad \vec{S}_f = s_\ell\,p_u\hat{d}_u, \qquad
+    \vec{d}_0 = s_\ell\left(\vec{d}_{\text{ref}} + (1 - u_{\text{ref}})p_u\hat{d}_u
+    + (1 - v_{\text{ref}})p_v\hat{d}_v\right), \qquad \lambda = \frac{hc}{E},
+
+in DCT's frame, then turned into anri's lab by :eq:`par-lab-import` and read by :eq:`par-det-basis`; :math:`E` is
+``acq.energy`` (keV) and :math:`s_\ell` the size of ``labunit`` in µm. DCT's beam passes through its origin. DCT's own
+export to ImageD11 (``geometry_from_dct``) makes the same choice of pixels (y_center = :math:`u_{\text{ref}} - 1`).
+
+**Definition:** DCT's detector geometry, from its source (``gtGeoDet2Lab``, ``gtGeoDetDefaultParameters``).
+**Proof:** ``tests/theory/test_parameters.py::test_dct_code``.
+
+**Code:** :func:`anri.io.dct.read_parameters`.
+
+pyFAI
+^^^^^
+
+A PONI file gives, in metres, the distance :math:`L`, the point of normal incidence :math:`(\text{poni}_1,
+\text{poni}_2)`, the pixel sizes :math:`p_1` (slow) and :math:`p_2` (fast), three rotations in radians and an
+orientation (1 to 4; 3 if not given). pyFAI's pixel :math:`(d_1, d_2)` (raw slow, fast) is at
+
+.. math::
+    :label: par-pyfai
+
+    \vec{t} = \matr{R}_3\matr{R}_2\matr{R}_1
+    \begin{pmatrix} (d_1' + \tfrac12)p_1 - \text{poni}_1 \\ (d_2' + \tfrac12)p_2 - \text{poni}_2 \\ L \end{pmatrix},
+    \qquad \vec{v}_l = (t_3, -t_2, t_1),
+    \\
+    \matr{R}_1 = \begin{pmatrix} 1 & 0 & 0 \\ 0 & \cos r_1 & \sin r_1 \\ 0 & -\sin r_1 & \cos r_1 \end{pmatrix},
+    \quad
+    \matr{R}_2 = \begin{pmatrix} \cos r_2 & 0 & -\sin r_2 \\ 0 & 1 & 0 \\ \sin r_2 & 0 & \cos r_2 \end{pmatrix},
+    \quad
+    \matr{R}_3 = \begin{pmatrix} \cos r_3 & -\sin r_3 & 0 \\ \sin r_3 & \cos r_3 & 0 \\ 0 & 0 & 1 \end{pmatrix},
+
+with :math:`d_i' = N_i - 1 - d_i` along an axis that the orientation flips (1: both, 2: slow, 4: fast, 3: neither)
+and :math:`d_i' = d_i` otherwise. pyFAI's :math:`t_3` is along the beam and :math:`t_1` up; :math:`\vec{v}_l` maps
+them to anri's lab (beam through the sample, so the lab is pyFAI's turned, :eq:`par-lab` with
+:math:`\hat{n}_0 = \hat{z}_l`: pyFAI has no rotation axis, and powder rings do not see it). The detector is then
+read by :eq:`par-det-basis` (untilted, orientation 3: :math:`(z_c, y_c) = (\text{poni}_1/p_1 - \frac12,
+\text{poni}_2/p_2 - \frac12)`, the pixel whose centre is the point of normal incidence), and :math:`\lambda` from
+metres to Å.
+
+**Definition:** pyFAI's geometry, from its source (``pyFAI.geometry.core``, ``pyFAI.detectors``).
+**Proof:** ``tests/theory/test_parameters.py::test_pyfai_code``.
+``tests/reference/test_pyfai.py`` checks the import against pyFAI's own pixel positions and its own export to
+ImageD11.
+
+**Code:** :func:`anri.io.pyfai.read_poni`.
+
+Distortion files
+^^^^^^^^^^^^^^^^
+
+A detector's table names its distortion file, and says what kind it is; the file is never copied into the TOML:
+
+.. code-block:: toml
+
+    [detector.eiger.spatial]
+    kind = "nexus"              # "nexus", "edf" or "spline"
+    file = "newSpatial.h5"      # for "edf": file = ["e2dx.edf", "e2dy.edf"], dx along fast, dy along slow
+    centre_offset = 0.0         # "nexus" only: where an undistorted pixel d's corners centre, less d, in pixels
+
+The path is relative to the TOML file that names it. Each kind is read into anri's maps (:eq:`det-spatial`): raw
+pixel :math:`(s, f)` is at :math:`(s + \Delta s, f + \Delta f)` on the ideal detector, zero where undistorted, with
+the beam centre in the same pixels (:eq:`frm-det`).
+
+- **edf**: two images, :math:`\Delta f` and :math:`\Delta s`, read as they are: ImageD11's ``e2dx``, ``e2dy``.
+- **nexus**: pyFAI's NexusDetector file (HDF5), each pixel's four corners :math:`\vec{c}_k` in metres (:math:`z`,
+  then :math:`t_1`, :math:`t_2` of :eq:`par-pyfai`), with the pixel sizes :math:`p_1`, :math:`p_2`.
+- **spline**: Fit2D's spatial distortion file: two bicubic B-splines, :math:`D_X` (along fast) and :math:`D_Y` (along
+  slow), of Fit2D's pixel coordinates :math:`(x, y)` = (fast, slow), in which pixel :math:`d` spans
+  :math:`[d, d + 1]`; a pixel's corrected position is its centre plus the splines there.
+
+.. math::
+    :label: par-spatial
+
+    \text{nexus:}\quad \Delta s = \frac{\bar{c}_1}{p_1} - o - s, \quad \Delta f = \frac{\bar{c}_2}{p_2} - o - f;
+    \qquad
+    \text{spline:}\quad \Delta s = D_Y(f + \tfrac12, s + \tfrac12), \quad \Delta f = D_X(f + \tfrac12, s + \tfrac12),
+
+with :math:`\bar{c}` the mean of a pixel's corners and :math:`o` the file's ``centre_offset``: :math:`\frac12` in
+pyFAI's convention (an undistorted pixel :math:`d` has corners at :math:`dp` and :math:`(d + 1)p`), 0 in the files
+that put pixel centres at the integers (below). A spline's centre :math:`d + \frac12` plus its displacement is, less
+the constant :math:`\frac12`, anri's position: pyFAI evaluates it there (``Detector.calc_cartesian_positions``).
+
+**Definition:** the distortion files' maps, from pyFAI's and Fit2D's conventions. **Proof:**
+``tests/theory/test_parameters.py::test_half_pixel``, ``tests/theory/test_parameters.py::test_spatial_code``.
+
+**Code:** :func:`anri.io.spatial.read`, :func:`anri.io.imaged11.read_spatial` (a DataSet's files),
+:func:`anri.io.pyfai.read_poni` (a PONI file's pointer).
+
+**The half pixel is in the file.** Nothing in a corner file says where its pixel centres are, and ID11 has files of
+both kinds. J. Kieffer's grid fit of the Eiger2 CdTe 4M (``Eiger2CdTe_4M_ID11.h5``) follows pyFAI: the last pixel,
+(2161, 2067), has its corners at 2161.22 and 2162.22 pixels along slow and 2067.21 and 2068.21 along fast, pixel
+edges plus a distortion of about 0.2 (:math:`o = \frac12`). J. Wright's module fit (the EigerPowderSpatial notebooks,
+Zenodo 10.5281/zenodo.6344000) moves each module of 512 × 513 pixels rigidly, in coordinates whose pixel centres are
+the integers (the peaks' centres of mass), and writes the corners of ``newSpatial.h5`` at that motion of :math:`s \pm
+\frac12`, :math:`f \pm \frac12`: their mean is the moved centre (:math:`o = 0`). ID11's datasets use files of this
+second kind. The same notebooks write ``e2dx.edf`` and ``e2dy.edf`` as the moved centre less :math:`(s, f)`: anri's
+maps, with no half pixel.
+
+So :math:`o` is stated with the pointer, with no default, and never worked out from the file, as the length unit of
+ImageD11's files is not. It is cross-checked: :math:`\bar{c}/p - d` averages near :math:`o` over the detector (a fit's
+distortion is a fraction of a pixel on average), and a file more than a quarter of a pixel from it is refused. A
+distortion map and a beam centre are one group: a centre is used only with the map it was fitted with. Mixing two
+readings of one file shifts every pixel by :math:`(\frac12, \frac12)`, as a beam centre wrong by half a pixel: at
+75 µm pixels and :math:`L = 150` mm, :math:`2.5 \times 10^{-4}` rad in a ray's direction, more than the strains
+measured.
+
+**What the other programs read.**
+
+- ImageD11 reads every corner file with :math:`o = 0` (``get_e2dx_from_h5``): right for ID11's files, half a pixel
+  large for pyFAI's. :func:`anri.io.imaged11.read_spatial`, which reads a DataSet's files as ImageD11 does, reads
+  ``detectorh5`` the same way, without the cross-check: a centre ImageD11 fitted with such a file is consistent with
+  it either way.
+- ImageD11 evaluates a spline at :math:`(f, s)`, not :math:`(f + \frac12, s + \frac12)` (``make_pixel_lut``), so its
+  maps are the spline half a pixel off: wrong by about :math:`\frac12` times the distortion's gradient, a small
+  fraction of a pixel for a smooth spline. :func:`anri.io.imaged11.read_spatial` reads splines by
+  :eq:`par-spatial`, as pyFAI and Fit2D do. (ImageD11 also takes the spline's slow size from its x range, which is
+  wrong for a detector that is not square.)
+- pyFAI reads every corner file with :math:`o = \frac12`, so a PONI fitted with a file of :math:`o = 0` has its
+  point of normal incidence half a pixel low to match. Where pyFAI puts pixel :math:`d`, :math:`\bar{c}/p`, anri
+  puts it at :math:`\bar{c}/p - o`, so the import of a PONI file naming a corner file is told the file's :math:`o`,
+  which it writes in the pointer, and takes the beam centre :math:`\text{poni}/p - o` (for an untilted detector;
+  generally :eq:`par-pyfai` with :math:`d' + o` for :math:`d' + \frac12`): every pixel is where pyFAI puts it, and
+  the map's cross-check holds. A spline, or no distortion, is :math:`o = \frac12`.
+
+**Distortion, then the flip.** In anri the order is fixed: a distortion map belongs to the raw pixels, as the sensor
+reads them out (:eq:`det-spatial`), and the o-matrix of :eq:`frm-det` acts on the corrected position. A map written in
+flipped pixels must be flipped back twice over: its index (which raw pixel it belongs to) and the sign of its
+displacement along a flipped axis. pyFAI does not keep one order. For a detector of orientation 2 with explicit
+corners (pyFAI 2026.9.0), the corners it stores already hold flipped positions, and its ``calc_cartesian_positions``
+looks them up by the flipped index as well: the flip is applied twice, so the raw pixel :math:`d` comes out at
+:math:`d + \frac12` (unflipped), and a distortion given for raw pixel 1 of 4 lands on raw pixel 2, its mirror, both in
+memory and after the file is saved and read back. For a spline, pyFAI evaluates it at the flipped pixel. So a PONI
+file's distortion is read for orientation 3 (no flip) only, and the others are refused rather than pick which of
+pyFAI's readings was meant.
+
+.. _par-mask:
+
+Masks
+^^^^^
+
+A detector's table names its mask, an image of the detector's shape that fabio reads (EDF, CBF, ...), non-zero where a
+pixel is masked, as ImageD11's segmenter reads it:
+
+.. code-block:: toml
+
+    [detector.eiger]
+    mask = { file = "mask.edf", sha256 = "9c1e..." }     # or mask = "mask.edf"
+
+The path is relative to the TOML file that names it, and the file is never copied into the TOML. A stage's own
+``detector_mask`` option wins over it.
+
+**Files by content.** A distortion file or a mask is recorded by its content as well as its path: its SHA-256
+(``sha256``, a list for ``edf``'s two files, in the order of ``file``). A file that gives one is checked when it is
+read, and a different file at that path is refused; one that gives none has it computed then. A stage needs every
+file its geometry names; a parameter file read away from its data (to look at it) keeps the hashes it gives. Either
+way the merged
+parameter file that every stage stores (``geometry_file`` in its ``provenance``) holds the hash of each file it used,
+as phases' and instruments' files are recorded. ``python -m anri.io import`` writes them.
+
+**Code:** :func:`anri.io.params.check_files`.
+
+What is left out
+----------------
+
+- **The beam's pose** is not a parameter (above): a beam that moves is a new y0 and new beam centres.
+- **Uncertainties are recorded, not used**: no stage yet propagates them, or uses them as a prior.
+- **The roll of dty** against the rotation axis is taken as zero, and the polarisation plane as normal to
+  :math:`\hat{z}_l` (above).
+- **A lens's convergence** is written as a value in ``[beam]``; ``[optics.<name>]`` tables that work it out from a
+  lens's description are left for later.
+

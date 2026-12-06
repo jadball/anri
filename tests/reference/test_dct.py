@@ -23,19 +23,18 @@ class TestDCT(unittest.TestCase):
         r = np.random.default_rng(0)
         for station, endstation, readings in (
             (
-                "TDXRD",
+                "ESRF_ID11_TDXRD",
                 "tdxrd",
                 {"diffry": 1.7, "samry": -1.53, "samrx": 0.8, "samtx": 5.33, "samty": 8.07, "samtz": -0.2},
             ),
-            ("NSCOPE", "nscope", {"ntx": 0.12, "nty": -0.3, "ntz": 1.1}),
+            ("ESRF_ID11_NSCOPE", "nscope", {"ntx": 0.12, "nty": -0.3, "ntz": 1.1}),
         ):
             ours, theirs = instrument.load(station), dct.instrument(DEFINITIONS, "esrf_id11", endstation)
             pos = {s["motor"]: 0.0 for s in ours["stages"] if s["motor"]}
             pos.update(readings)
-            omega = "diffrz" if station == "TDXRD" else "rot"
+            omega = "diffrz" if station == "ESRF_ID11_TDXRD" else "rot"
             f_ours, f_theirs = (
-                gonio.scan_frame(instrument.stack(i), instrument.readings(i, p, skip=(omega,)),
-                                 [s["motor"] for s in i["stages"]].index(omega), None)
+                instrument.frame(i, instrument.readings(i, p, skip=(omega,)), omega)
                 for i, p in ((ours, pos), (theirs, {k: v for k, v in pos.items() if k in readings}))
             )  # fmt: skip
             for _ in range(3):

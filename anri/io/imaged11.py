@@ -9,6 +9,7 @@ ImageD11 itself is only imported by the functions that need it.
 
 from __future__ import annotations
 
+import math
 import os
 from collections.abc import Iterable, Iterator
 from typing import TYPE_CHECKING
@@ -19,6 +20,8 @@ import numpy as np
 from jax.typing import ArrayLike
 
 import anri.geom
+from anri.maths import rotation
+from anri.maths.utils import float64
 
 if TYPE_CHECKING:
     from ImageD11.sinograms.tensor_map import TensorMap
@@ -84,30 +87,38 @@ def detector_from_pars(pars: dict) -> dict:
     }
 
 
-def gonio_from_pars(pars: dict, y0: float) -> dict:
-    """Goniometer geometry from ImageD11 parameters.
+def gonio_from_pars(pars: dict, inst: dict, omega: str, dty: str) -> tuple[dict, dict]:
+    """Return a scan's goniometer from ImageD11 parameters, as offsets of an instrument's stages (:eq:`par-imaged11-chi`).
+
+    ImageD11's wedge and chi tilt its rotation axis; anri's lab puts that axis in the plane of the beam and the
+    instrument's axis (:eq:`par-lab`), so chi becomes a turn of the detector about the beam (its tilt_x), and the axis
+    a tilt of the instrument's wedge stage (:func:`anri.geom.instrument.axis_offsets`) and a turn of the sample, the
+    ``omega`` stage's offset (:func:`anri.io.params.gonio_offsets`). Lengths are read as micrometres.
 
     Parameters
     ----------
     pars
-        ImageD11 parameters: ``wedge`` and ``chi`` (degrees, default 0) and ``omegasign`` (default 1).
-        ImageD11's wedge has the opposite sign to anri's, so the returned ``wedge`` is ``-pars["wedge"]``.
-    y0
-        dty at which the rotation axis is in the beam
+        ImageD11 parameters (``wedge``, ``chi``, ``omegasign`` and the detector's)
+    inst
+        The instrument (:func:`anri.geom.instrument.load`): chosen, never read from the files
+    omega, dty
+        The names of its stages the scan turns and steps
 
     Returns
     -------
-    gonio: dict
-        "wedge", "chi" (degrees, anri convention) and "y0"
+    gonio, pars: dict, dict
+        The scan's description for :func:`anri.geom.instrument.gonio_frame` ("instrument", "omega", "dty",
+        "offsets"; no dty offset: y0 is the DataSet's), and the parameters with the detector turned (tilt_x) and wedge
+        and chi zero, for :func:`geom_from_pars`
     """
-    if float(pars.get("omegasign", 1.0)) != 1.0:
-        msg = "omegasign != 1 is not supported"
-        raise ValueError(msg)
-    return {
-        "wedge": -float(pars.get("wedge", 0.0)),  # ImageD11's wedge is a left-handed rotation; anri's is right-handed
-        "chi": float(pars.get("chi", 0.0)),
-        "y0": y0,
-    }
+    from anri.io import params
+
+    axis = inst["stages"][anri.geom.instrument.index(inst, omega)]["axis"]
+    tables = import_pars(pars, "um", "d", axis=axis)
+    offs = params.gonio_offsets(tables["gonio"], inst, omega)
+    gonio = {"instrument": inst, "omega": omega, "dty": dty, "offsets": {k: v["value"] for k, v in offs.items()}}
+    tilt_x = params.detector_pars(tables["detector"]["d"])["tilt_x"]
+    return gonio, {**pars, "tilt_x": tilt_x, "wedge": 0.0, "chi": 0.0}
 
 
 def beam_from_pars(pars: dict, k_in_lab: ArrayLike | None = None) -> dict:
@@ -132,6 +143,7 @@ def beam_from_pars(pars: dict, k_in_lab: ArrayLike | None = None) -> dict:
 
 def geom_from_pars(
     pars: dict,
+    gonio: dict,
     y0: float,
     sig_wavelength: float,
     sig_ky: float,
@@ -151,16 +163,18 @@ def geom_from_pars(
 ) -> dict:
     """Build the geometry dict for :func:`anri.fwd.render.render_row` from ImageD11 parameters.
 
-    Combines :func:`beam_from_pars`, :func:`gonio_from_pars` and :func:`detector_from_pars` with the spreads
-    the renderer needs.
+    Combines :func:`beam_from_pars`, the scan's frame (:func:`anri.geom.instrument.gonio_frame`) and
+    :func:`detector_from_pars` with the spreads the renderer needs.
 
     Parameters
     ----------
     pars
-        ImageD11 parameters: detector geometry (``y_center`` ... ``o22``), ``wavelength``, ``wedge``, ``chi``.
-        ImageD11's wedge has the opposite sign to anri's, so the returned geometry has ``-wedge``.
+        ImageD11 parameters as :func:`gonio_from_pars` returns them: detector geometry (``y_center`` ... ``o22``) and
+        ``wavelength``; ``wedge`` and ``chi`` zero (they are in ``gonio``), or refused
+    gonio
+        The scan's goniometer, from :func:`gonio_from_pars`
     y0
-        dty at which the rotation axis is in the beam
+        dty at which the rotation axis is in the beam: the dty stage's offset is ``-y0``
     sig_wavelength, sig_ky, sig_kz
         Standard deviations of the wavelength (angstrom) and of the beam divergence (radians)
     sig_beam, width_beam
@@ -192,12 +206,16 @@ def geom_from_pars(
         (attenuation coefficient, thickness) of a thick sensor, in the lab's length units (1 / um, um), e.g.
         (1 / 111, 750) for 750 um of CdTe at 43.6 keV: each spot is smeared outward by where its photons stop
     """
+    if float(pars.get("wedge", 0.0)) != 0.0 or float(pars.get("chi", 0.0)) != 0.0:
+        msg = "wedge and chi go in the goniometer: read the parameters through gonio_from_pars"
+        raise ValueError(msg)
     if sig_beam <= 0 or (voxel_3d and sig_beam_v <= 0):
         msg = "the beam's Gaussian widths must be > 0 (a small one gives a sharp-edged flat top)"
         raise ValueError(msg)
     return {
         **beam_from_pars(pars, k_in_lab),
-        **gonio_from_pars(pars, y0),
+        "y0": y0,
+        "frame": anri.geom.instrument.gonio_frame(gonio, y0),
         **detector_from_pars(pars),
         "sig_wavelength": sig_wavelength,
         "sig_ky": sig_ky,
@@ -248,6 +266,241 @@ def read_par(path: str) -> dict:
                 except ValueError:
                     out[parts[0]] = parts[1]
     return out
+
+
+def import_pars(pars: dict, length_unit: str, detector: str, axis: tuple = (0.0, 0.0, 1.0),
+                wavelength_unit: str = "angstrom") -> dict:  # fmt: skip
+    r"""Convert ImageD11's parameters to anri's tables (:eq:`par-imaged11`, :eq:`par-imaged11-chi`).
+
+    ImageD11's chi is turned away about the beam, into the detector's tilt_x and the axis's tilt towards the beam,
+    then the whole geometry is turned about the beam to bring ImageD11's z onto the instrument's axis (:eq:`par-roll`).
+    The grain position (``t_x``, ``t_y``, ``t_z``), the fit's settings and the cell are left out.
+
+    Parameters
+    ----------
+    pars
+        From :func:`read_par`
+    length_unit
+        The unit of the file's lengths (``"um"``, ``"mm"`` ...): never worked out from their sizes
+    detector
+        The name of the detector table to make
+    axis
+        [3] The instrument's rotation axis with every stage at zero, across the beam (:math:`\hat{n}_0` of
+        :eq:`par-lab`); one more than 90 degrees from ImageD11's z is refused
+    wavelength_unit
+        The unit of the file's wavelength: that of the cells it is used with
+
+    Returns
+    -------
+    dict
+        Tables ``beam`` (wavelength), ``gonio`` (``axis``: its ``direction`` in anri's lab and the ``sample_turn``
+        about it, the :math:`\phi` of :eq:`par-roll-stack`) and ``detector`` ({detector: its table})
+    """
+    from anri.io import params
+
+    if float(pars.get("omegasign", 1.0)) != 1.0:
+        msg = "omegasign other than 1 is refused: say the motor's sense in the instrument file instead"
+        raise ValueError(msg)
+    n0 = np.asarray(axis, np.float64).reshape(3)
+    if abs(n0[0]) > 1e-12 or abs(np.linalg.norm(n0) - 1.0) > 1e-12:
+        msg = f"the instrument's axis {n0.tolist()} must be a unit vector across the beam"
+        raise ValueError(msg)
+    gamma = math.atan2(-n0[1], n0[2])
+    if abs(gamma) > math.pi / 2 + 1e-12:
+        msg = f"the instrument's axis {n0.tolist()} points the opposite way from ImageD11's z"
+        raise ValueError(msg)
+    w, c = math.radians(-float(pars.get("wedge", 0.0))), math.radians(float(pars.get("chi", 0.0)))
+    n = (math.sin(w) * math.cos(c), -math.sin(c), math.cos(w) * math.cos(c))
+    r = math.hypot(n[1], n[2])
+    alpha, w2 = math.atan2(n[1], n[2]), math.atan2(n[0], r)
+    with float64():  # par-roll-stack's M = R_y(w')^T Q R_y(w) R_x(c), a turn about z
+        deg = [math.degrees(x) for x in (-w2, alpha, w, c)]
+        turn = np.asarray(rotation.rot_y(deg[0]) @ rotation.rot_x(deg[1]) @ rotation.rot_y(deg[2]) @ rotation.rot_x(deg[3]))
+    scale = float(params.value_in({"value": 1.0, "unit": length_unit}, "um"))
+    det = {k: float(pars[k]) for k in (*_GEOMETRY_KEYS, *_ORIENTATION_KEYS)}
+    for k in ("distance", "y_size", "z_size"):
+        det[k] *= scale
+    det["tilt_x"] += alpha + gamma
+    return {
+        "beam": {"wavelength": params.quantity(float(pars["wavelength"]), wavelength_unit, "imported")},
+        "gonio": {"axis": {"direction": params.quantity([n[0], -r * math.sin(gamma), r * math.cos(gamma)], "1",
+                                                        "imported"),
+                           "sample_turn": params.quantity(math.degrees(math.atan2(turn[1, 0], turn[0, 0])), "deg",
+                                                          "imported")}},
+        "detector": {detector: params.detector_table(det, None, "imported")},
+    }  # fmt: skip
+
+
+def axis_wedge(direction: ArrayLike, tol: float = 1e-12) -> float:
+    """Return ImageD11's wedge (degrees, chi 0) of a rotation axis in anri's lab (:eq:`par-imaged11-chi`).
+
+    The axis must lie in the plane of the beam and z, pointing up (its y within ``tol`` of its length); another is
+    refused: ImageD11's wedge cannot hold it.
+    """
+    d = [float(v) for v in np.asarray(direction, np.float64).reshape(3)]
+    if abs(d[1]) > tol * math.hypot(*d) or d[2] <= 0:
+        msg = f"the axis {d} is not in the plane of the beam and z, pointing up: ImageD11's wedge cannot hold it"
+        raise ValueError(msg)
+    return -math.degrees(math.atan2(d[0], d[2]))
+
+
+def export_pars(tables: dict, detector: str, length_unit: str, wavelength_unit: str = "angstrom") -> dict:
+    """Convert anri's tables to ImageD11's parameters for one detector (the inverse of :func:`import_pars`, chi 0).
+
+    ImageD11 knows one detector: write one file per detector. The axis must lie in the plane of the beam and z
+    (ImageD11's wedge); another is refused.
+
+    Parameters
+    ----------
+    tables
+        With ``beam``, ``gonio.axis.direction`` (default z) and ``detector``
+    detector
+        The detector table to write
+    length_unit, wavelength_unit
+        The units to write the lengths and the wavelength in
+
+    Returns
+    -------
+    dict
+        ImageD11's parameters, for :func:`write_par`
+    """
+    from anri.io import params
+
+    pars = params.detector_pars(tables["detector"][detector])
+    scale = float(params.value_in({"value": 1.0, "unit": length_unit}, "um"))
+    for k in ("distance", "y_size", "z_size"):
+        pars[k] /= scale
+    d = tables.get("gonio", {}).get("axis", {}).get("direction", {"value": [0.0, 0.0, 1.0]})["value"]
+    pars |= {"wedge": axis_wedge(d), "chi": 0.0, "t_x": 0.0, "t_y": 0.0, "t_z": 0.0,
+             "omegasign": 1.0, "wavelength": params.wavelength(tables["beam"]["wavelength"], wavelength_unit)}  # fmt: skip
+    return pars
+
+
+def import_files(parfile: str, length_unit: str, detector: str, instrument: str, omega: str, dty: str,
+                 dataset: str | None = None, centre_offset: float | None = None,
+                 wavelength_unit: str = "angstrom") -> dict:  # fmt: skip
+    """Convert ImageD11's files to an anri parameter file's tables (``python -m anri.io import``).
+
+    The geometry by :func:`import_pars` (its wedge and chi as the instrument's offsets, :func:`anri.io.params.gonio_offsets`),
+    the phases a ``pars.json`` names as ``[phases]`` (their ``.par`` files), and, given a DataSet, its detector's
+    shape, distortion files and mask, and its y0 as the ``dty`` stage's offset.
+
+    Parameters
+    ----------
+    parfile
+        ``pars.json`` or a ``.par``
+    length_unit
+        The unit of the file's lengths: never worked out from their sizes
+    detector
+        The name of the detector table to make
+    instrument, omega, dty
+        The instrument (a key of :data:`anri.geom.instrument.INSTRUMENTS` or a path) and the stages the scan turns
+        and steps
+    dataset
+        An ImageD11 DataSet (``_dataset.h5``), or None
+    centre_offset
+        For a DataSet whose distortion is a corner file (``detectorh5``): where an undistorted pixel's corners centre,
+        less the pixel, in pixels (0 for ID11's files, 0.5 for pyFAI's; :eq:`par-spatial`); never worked out
+    wavelength_unit
+        The unit of the file's wavelength
+
+    Returns
+    -------
+    dict
+        Tables ``gonio`` (instrument, roles, offsets), ``beam``, ``detector`` and, from a ``pars.json``, ``phases``;
+        paths absolute
+    """
+    from anri.geom import instrument as instrument_mod
+    from anri.io import params
+    from anri.io import phases as io_phases
+
+    inst = instrument_mod.load(instrument)
+    axis = inst["stages"][instrument_mod.index(inst, omega)]["axis"]
+    t = import_pars(read_geometry(parfile), length_unit, detector, axis=axis, wavelength_unit=wavelength_unit)
+    offsets = params.gonio_offsets(t["gonio"], inst, omega)
+    name = instrument if instrument in instrument_mod.INSTRUMENTS else os.path.abspath(instrument)
+    tables: dict = {"gonio": {"instrument": name, "omega": omega, "dty": dty, "offsets": offsets}, "beam": t["beam"],
+                    "detector": t["detector"]}  # fmt: skip
+    if parfile.endswith(".json"):
+        table = io_phases.from_pars(parfile)
+        if table:
+            tables["phases"] = table
+    if dataset is None:
+        return tables
+    ds = read_dataset(dataset)
+    det = tables["detector"][detector]
+    if ds["sparsefile"] and os.path.exists(ds["sparsefile"]):
+        with h5py.File(ds["sparsefile"], "r") as h:
+            a = h[next(iter(h.keys()))].attrs
+            if "shape0" in a and "shape1" in a:
+                det = {"shape": [int(a["shape0"]), int(a["shape1"])], **det}
+    if ds["detectorh5"]:
+        if centre_offset is None:
+            msg = (f"{dataset} names a corner file {ds['detectorh5']}: give centre_offset, where its undistorted "
+                   "pixels' corners centre (0 for ID11's files, 0.5 for pyFAI's): never worked out from the file")  # fmt: skip
+            raise ValueError(msg)
+        det["spatial"] = {"kind": "nexus", "file": ds["detectorh5"], "centre_offset": float(centre_offset)}
+    elif ds["e2dxfile"] and ds["e2dyfile"]:
+        det["spatial"] = {"kind": "edf", "file": [ds["e2dxfile"], ds["e2dyfile"]]}
+    elif ds["splinefile"]:
+        det["spatial"] = {"kind": "spline", "file": ds["splinefile"]}
+    if ds["maskfile"]:
+        det["mask"] = ds["maskfile"]
+    if ds["masterfile"] and ds["scans"] and ds["detector"] and os.path.exists(ds["masterfile"]):
+        from anri.io import bliss
+
+        for k, v in bliss.thresholds(ds["masterfile"], ds["scans"][0], ds["detector"]).items():
+            if v is not None:  # the detector's counting thresholds, as Lima recorded them
+                det[k] = params.quantity(v, "keV", "imported")
+    tables["detector"][detector] = det
+    if ds["y0"] is not None:  # in micrometres (read_dataset): the dty stage's offset is -y0
+        offsets[dty] = params.quantity(-float(ds["y0"]), "um", "imported")
+    return params.check_files(tables)  # the distortion files and mask by content
+
+
+def export_file(path: str, folder: str, length_unit: str, detector: str | None = None,
+                wavelength_unit: str = "angstrom") -> str:  # fmt: skip
+    """Write ImageD11's files from an anri parameter file (``python -m anri.io export``): ``pars.json`` and its ``.par``.
+
+    The detector and beam by :func:`export_pars`, with the wedge of the ``omega`` stage's axis at the file's offsets
+    (:func:`axis_wedge`; chi 0), and one ``.par`` per phase of ``[phases]`` at its lattice. ImageD11 has no place for
+    y0 (the DataSet's), nor for a turn of the sample about the axis (an offset on ``omega``): they are left out.
+
+    Parameters
+    ----------
+    path
+        The parameter file
+    folder
+        Where to write (:func:`write_pars`)
+    length_unit, wavelength_unit
+        The units to write the lengths and the wavelength in
+    detector
+        The detector to write (None: the only one)
+
+    Returns
+    -------
+    str
+        The ``pars.json`` written
+    """
+    from anri.geom import instrument as instrument_mod
+    from anri.io import params
+    from anri.io import phases as io_phases
+
+    tables = params.load(path)["tables"]
+    name, _ = params.detector(tables, detector)
+    g = tables.get("gonio") or {}
+    if g.get("offsets") and "instrument" not in g:
+        msg = f"{path} gives offsets but no instrument: [gonio] instrument, omega and dty"
+        raise KeyError(msg)
+    if "instrument" in g:
+        gonio = params.scan_gonio(tables, instrument_mod.load(g["instrument"]), g["omega"], g.get("dty"))
+        with float64():
+            direction = np.asarray(instrument_mod.gonio_frame(gonio)["R_L"], np.float64)[:, 2]
+        tables = {**tables, "gonio": {"axis": {"direction": params.quantity(direction, "1")}}}
+    pars = export_pars(tables, name, length_unit, wavelength_unit)
+    loaded = io_phases.load(tables["phases"]) if tables.get("phases") else {}
+    cells = {k: cell_from_lattice(v["lattice"], v["space_group"]) for k, v in loaded.items()}
+    return write_pars(folder, pars, cells)
 
 
 def lattice_from_cell(cell: dict) -> tuple[np.ndarray, int]:
@@ -467,12 +720,14 @@ _PYFAI_DETECTORS = {"pilatus": "Pilatus_CdTe_2M", "p3": "Pilatus_CdTe_2M", "eige
 
 
 def read_spatial(ds: dict) -> tuple[np.ndarray, np.ndarray] | None:
-    """Read a DataSet's detector distortion maps, as ImageD11 corrects its peaks with them.
+    """Read a DataSet's detector distortion maps, as ImageD11 corrects its peaks with them (:eq:`par-spatial`).
 
-    ImageD11's order: a pyFAI detector file ("detectorh5": dx, dy from the mean of each pixel's corners, as
-    ``ImageD11.blobcorrector.get_e2dx_from_h5``), else EDF maps ("e2dxfile", "e2dyfile", read with fabio). A pixel at
-    (row, col) is at (row + dy[row, col], col + dx[row, col]), in pixels: dx along the fast axis, dy along the slow.
-    Spline files are not supported.
+    ImageD11's order: a pyFAI detector file ("detectorh5"), else EDF maps ("e2dxfile", "e2dyfile"), else a Fit2D
+    spline ("splinefile"), each read by :func:`anri.io.spatial.read`. ImageD11 reads every corner file with its pixel
+    centres at the integers (``centre_offset`` 0: ID11's files; half a pixel large for a file in pyFAI's convention,
+    with which a centre fitted in ImageD11 is consistent), so this does too, without the cross-check. A spline is
+    read as Fit2D and pyFAI read it, at the pixels' centres, not half a pixel off as ImageD11 does. A pixel at (row,
+    col) is at (row + dy[row, col], col + dx[row, col]), in pixels: dx along the fast axis, dy along the slow.
 
     Parameters
     ----------
@@ -484,29 +739,20 @@ def read_spatial(ds: dict) -> tuple[np.ndarray, np.ndarray] | None:
     tuple or None
         (dx, dy) [n_slow, n_fast] float32, or None if the DataSet names no correction
     """
+    from anri.io import spatial
+
     if ds.get("detectorh5"):
         det = str(ds.get("detector", "")).lower()
         key = next((v for k, v in _PYFAI_DETECTORS.items() if k in det), None)
         if key is None:
             msg = f"{ds['detectorh5']}: unknown detector {ds.get('detector')!r} (known: {list(_PYFAI_DETECTORS)})"
             raise ValueError(msg)
-        with h5py.File(ds["detectorh5"], "r") as h:
-            ps = h[f"entry_0000/pyFAI/{key}/pixel_size"][()]
-            d = h[f"entry_0000/pyFAI/{key}/pixel_corners"][()]  # [n_slow, n_fast, 4 corners, (z, y, x)]
-        s, f = np.mgrid[0 : d.shape[0], 0 : d.shape[1]]
-        dy = d[:, :, :, 1].mean(2) / np.mean(ps) - s
-        dx = d[:, :, :, 2].mean(2) / np.mean(ps) - f
-        return dx.astype(np.float32), dy.astype(np.float32)
+        table = {"kind": "nexus", "file": ds["detectorh5"], "centre_offset": 0.0, "group": f"entry_0000/pyFAI/{key}"}
+        return spatial.read(table, check=False)
     if ds.get("e2dxfile") and ds.get("e2dyfile"):
-        import fabio
-
-        return (
-            np.asarray(fabio.open(ds["e2dxfile"]).data, np.float32),
-            np.asarray(fabio.open(ds["e2dyfile"]).data, np.float32),
-        )
+        return spatial.read({"kind": "edf", "file": [ds["e2dxfile"], ds["e2dyfile"]]})
     if ds.get("splinefile"):
-        msg = f"{ds['splinefile']}: spline distortion files are not supported; make e2dx/e2dy maps from it"
-        raise ValueError(msg)
+        return spatial.read({"kind": "spline", "file": ds["splinefile"]})
     return None
 
 
@@ -997,7 +1243,8 @@ def entries_from_tensormap(tmap: TensorMap, phase_id: int = 0, z_layer: int = 0)
     Returns
     -------
     entries: dict
-        "ubi" [N, 3, 3], "pos" [N, 3] and "density" [N]; "sig_rot" [N] and "labels" [N] (grains) if the map has them
+        "ubi" [N, 3, 3], "pos" [N, 3] and "density" [N]; "sig_rot" [N] and "grain_labels" [N] (the map's grain labels; not a grain map's
+        ``labels`` volume, :func:`anri.fwd.render.grain_entries`) if the map has them
     """
     from ImageD11.sinograms.tensor_map import TensorMap
 
@@ -1026,7 +1273,7 @@ def entries_from_tensormap(tmap: TensorMap, phase_id: int = 0, z_layer: int = 0)
     if "sig_rot" in tmap.maps:
         out["sig_rot"] = TensorMap.map_order_to_recon_order(tmap["sig_rot"], z_layer)[ri, rj].astype(float)
     if "labels" in tmap.maps:
-        out["labels"] = TensorMap.map_order_to_recon_order(tmap["labels"], z_layer)[ri, rj].astype(np.int64)
+        out["grain_labels"] = TensorMap.map_order_to_recon_order(tmap["labels"], z_layer)[ri, rj].astype(np.int64)
     return out
 
 

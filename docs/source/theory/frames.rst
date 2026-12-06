@@ -132,6 +132,8 @@ Lab frame and the goniometer
 The lab frame :math:`(\hat{x}_l, \hat{y}_l, \hat{z}_l)` has :math:`\hat{x}_l` along the beam, :math:`\hat{z}_l` up,
 along the untilted ω axis, and :math:`\hat{y}_l` completing a right-handed set: to the left, looking downstream. Its
 origin is where the ω axis crosses the beam (FABLE section 2: the beam is the reference beam of infinitesimal size).
+With the axis tilted, :math:`\hat{z}_l` is the ω axis's direction across the beam, so that the axis has no tilt about
+the beam: no measurement can tell a rotation of everything about the beam (:eq:`par-lab`, :eq:`par-roll`).
 
 .. figure:: figures/frames_lab.svg
     :width: 100%
@@ -229,8 +231,10 @@ axis :math:`\hat{a}` and pivot :math:`\vec{p}`, take any rotation :math:`\matr{P
     \hat{d} = \matr{R}_1 \cdots \matr{R}_{d-1}\, \hat{a}_d,
 
 with two constant rigid motions, :math:`L = M_1 \cdots M_{s-1}\, T(\vec{p})\, \matr{P}` below the scanned stage and
-:math:`A = \matr{P}^T T(-\vec{p})\, M_{s+1} \cdots M_n` above it (:math:`T(\vec{p})` the translation by
-:math:`\vec{p}`), each evaluated with the dty reading at zero (:math:`q_d = -y_0`). A direction is turned by
+:math:`A = \matr{R}_z(o_s)\, \matr{P}^T T(-\vec{p})\, M_{s+1} \cdots M_n` above it (:math:`T(\vec{p})` the
+translation by :math:`\vec{p}`), each evaluated with the dty reading at zero (:math:`q_d = -y_0`), and
+:math:`q_s` the scanned stage's reading, its offset :math:`o_s` in :math:`A`: the stage's coordinate is
+:math:`q_s + o_s`, and :math:`\matr{R}_z(q_s + o_s) = \matr{R}_z(q_s)\matr{R}_z(o_s)`. A direction is turned by
 :math:`\matr{R}_L \matr{R}_z(q_s) \matr{R}_A`. It follows from two steps. The dty stage moves to the front:
 :math:`M_d(q_d) = T((\text{dty} - y_0)\hat{a}_d) = T(\text{dty}\,\hat{a}_d)\, M_d(-y_0)`, and by :eq:`frm-carry` the
 stages below carry the translation to :math:`T(\text{dty}\,\hat{d})` in front of them. The scanned stage is
@@ -246,7 +250,7 @@ stages below, between and above of any rigid motion, and any axis and pivot of t
 **Code:** :func:`anri.geom.gonio.scan_frame` (:math:`L`, :math:`\hat{d}` and :math:`A` from a stack),
 :func:`anri.geom.gonio.scan_to_lab`, :func:`anri.geom.gonio.scan_to_sample`.
 
-So whatever the stack, a scan has the shape of the default stack below: a fixed motion of the sample frame
+So whatever the stack, a scan has the shape of the tilted-axis stack below: a fixed motion of the sample frame
 (:math:`A`), a turn about :math:`\hat{z}` (the frame of the turntable's top, in which the scanned axis is
 :math:`\hat{z}`), a fixed tilt and offset (:math:`L`), and dty along a fixed direction. Every computation along a scan
 (solving for ω, the dty that lights a voxel, the paths through the sample) is written in that shape once, and the
@@ -254,7 +258,7 @@ stack enters only through :math:`L`, :math:`\hat{d}` and :math:`A`. A stage that
 between its steps (ω in a topotomography scan, which scans a tilt at each ω) changes :math:`A` or :math:`L` from step to
 step.
 
-**Anri's default stack** has four stages, from the floor up: dty, a translation along :math:`\hat{y}_l` with zero
+**The tilted-axis stack** has four stages, from the floor up: dty, a translation along :math:`\hat{y}_l` with zero
 offset :math:`y_0`; wedge, a rotation about :math:`\hat{y}_l`; chi, a rotation about :math:`\hat{x}_l`; and ω, a
 rotation about :math:`\hat{z}_l`, all with their pivots at the origin. By :eq:`frm-gonio`,
 
@@ -268,13 +272,15 @@ with :math:`\matr{W}`, :math:`\matr{C}`, :math:`\matr{R}` right-handed rotations
 :math:`\vec{g}_{\text{lab}} = \matr{W}\matr{C}\matr{R}(\omega)\,\vec{g}_s`. The inverse is
 :math:`\vec{v}_s = \matr{R}^T\matr{C}^T\matr{W}^T (\vec{v}_{\text{lab}} - (0, \text{dty} - y_0, 0))`. It is
 :eq:`frm-reduce` with ω scanned, :math:`\matr{P} = \matr{I}`, :math:`\matr{R}_L = \matr{W}\matr{C}`,
-:math:`\vec{t}_L = -y_0\hat{y}_l`, :math:`\hat{d} = \hat{y}_l` and :math:`A` the identity.
+:math:`\vec{t}_L = -y_0\hat{y}_l`, :math:`\hat{d} = \hat{y}_l` and :math:`A` the identity (no offset of ω).
 
 **Proof:** ``tests/theory/test_frames.py::test_stack_reduces`` (:eq:`frm-gonio` with these four stages, and its
-:eq:`frm-reduce`), ``tests/theory/test_frames.py::test_stack_inverse``, ``tests/theory/test_frames.py::test_stack_code``.
+:eq:`frm-reduce`), ``tests/theory/test_frames.py::test_stack_inverse``; the instruments' frames against it,
+``tests/theory/test_frames.py::test_instruments_code``.
 
-**Code:** :func:`anri.geom.gonio.sample_to_lab`, :func:`anri.geom.gonio.lab_to_sample` (:eq:`frm-gonio`'s code,
-with the four stages of ``anri.geom.gonio.DEFAULT_STACK``).
+Anri has no default stack: a scan's frame comes from its instrument (below), chosen for each scan and never inferred.
+The tilted-axis stack is the shape every ID11 and ID03 instrument reduces to in a scanning 3DXRD scan, and the one
+ImageD11's parameter files describe (:doc:`parameters`).
 
 .. figure:: figures/frames_gonio.svg
     :width: 100%
@@ -288,7 +294,7 @@ with the four stages of ``anri.geom.gonio.DEFAULT_STACK``).
 ω is positive anticlockwise seen from above, as FABLE's equation 2.1. Where Anri differs from FABLE, ImageD11 and DCT:
 
 - **Tilts below ω.** FABLE's general goniometer puts its extra rotations above ω (:math:`\Gamma = \Omega X \Theta`, its
-  equation 2.2): ω turns the tilted stages. In Anri's default stack, wedge and chi sit below ω and tilt its axis.
+  equation 2.2): ω turns the tilted stages. In the tilted-axis stack, and on the ID11 and ID03 instruments, the tilts sit below ω and tilt its axis.
   :eq:`frm-gonio` allows stages on either side; those above ω are a constant motion of the sample frame
   (:eq:`frm-gauge`).
 - **Wedge's sign.** ImageD11 signs wedge the other way; Anri's wedge is a positive rotation about :math:`y`, so
@@ -305,11 +311,18 @@ with the four stages of ``anri.geom.gonio.DEFAULT_STACK``).
   as instruments by :func:`anri.io.dct.instrument`.
 
 **Instruments.** An instrument is a stack with its motors: for each stage, from the floor up, its kind, axis, pivot
-and motor (its name and unit in the data files), or no motor. Stages have no names: a stage is its place in the stack.
+and motor (its name and unit in the data files), or no motor. A stage is named by its motor, or, without one, by a
+``name`` of its own (e.g. ``tilt_x``): parameter files give each stage's offset by its name, and a scan says which
+stages play the roles its technique needs (``omega`` and ``dty`` for scanning 3DXRD, :doc:`parameters`).
 A reading is converted to degrees or micrometres when it is read, and a stage with no motor reads zero. Its coordinate
 is the reading plus a calibration offset (the :math:`-m_0` of :eq:`frm-stage`), one per stage. An instrument does not
-say which motors a scan moves: the scan does. A scanning 3DXRD scan turns one rotation (ω) and steps one translation
-below it between rows (dty; its offset is :math:`-y_0`); a box-beam or DCT scan has no dty. The ID11 stations, from the floor up (all motors right-handed; translations along :math:`\hat{x}_l`, :math:`\hat{y}_l`,
+say which motors a scan moves: the scan does, by naming the stages that play its technique's roles. A scanning 3DXRD
+scan turns one rotation (ω) through each frame and moves one translation below it across the beam (dty; its offset is
+:math:`-y_0`): stepped between rows, or moved slowly while ω spins (an f2scan), so that each frame integrates over its
+own range of both readings. One frame of :eq:`frm-reduce` serves the whole scan either way, as both readings enter it
+point by point, dty linearly along :math:`\hat{d}`, which ω does not turn. A box-beam or DCT scan has no dty. A scan
+that moves another stage between its steps (a tilt in topotomography or a rocking curve, at each ω) has one frame per
+step, with that stage's reading among the coordinates. The ID11 stations, from the floor up (all motors right-handed; translations along :math:`\hat{x}_l`, :math:`\hat{y}_l`,
 :math:`\hat{z}_l` as named; pivots at the origin):
 
 - **NSCOPE:** dty (y, µm), a tilt about y and one about x (no motors), rot (ω, about z), px, py, pz (µm, not always
@@ -328,7 +341,7 @@ below it between rows (dty; its offset is :math:`-y_0`); a box-beam or DCT scan 
 
 For a scanning 3DXRD scan (ω and dty: rot and dty on NSCOPE, diffrz and diffty on TDXRD, omega and diffty on ID03),
 with every other motor at zero, each is :eq:`frm-stack`: the stages that read zero are the identity, and those
-left are the default stack's, with :math:`-y_0` on dty and the offsets of the tilts below ω about :math:`\pm\hat{y}_l`
+left are the tilted-axis stack's, with :math:`-y_0` on dty and the offsets of the tilts below ω about :math:`\pm\hat{y}_l`
 and :math:`\pm\hat{x}_l` at wedge and chi, each signed by its axis, as :math:`\matr{R}(-\hat{a}, q) = \matr{R}(\hat{a},
 -q)` (ID03's mu holds minus wedge). Old files name their ω and dty motors (ImageD11's ``omegamotor`` and
 ``dtymotor``), which identify the instrument.
@@ -337,7 +350,36 @@ and :math:`\pm\hat{x}_l` at wedge and chi, each signed by its axis, as :math:`\m
 ``tests/theory/test_frames.py::test_instruments`` (each reduces to :eq:`frm-stack`),
 ``tests/theory/test_frames.py::test_instruments_code``.
 
-**Code:** :func:`anri.geom.instrument.load`, :func:`anri.geom.instrument.readings`, :func:`anri.geom.instrument.stack`.
+**Code:** :func:`anri.geom.instrument.load`, :func:`anri.geom.instrument.readings` (by stage name),
+:func:`anri.geom.instrument.stack`, :func:`anri.geom.instrument.frame` (:eq:`frm-reduce` for the stages playing
+ω and dty, from coordinates, readings plus offsets, by stage name), :func:`anri.geom.instrument.gonio_frame` (a scan's
+frame from its instrument, roles and offsets, with :math:`-y_0` on dty).
+
+**An axis as offsets.** Another program gives the ω axis as a direction :math:`\hat{n}` in anri's lab
+(:eq:`par-lab-import`), with every stage at zero, and the dty at which it crosses the beam. On a stack whose stages
+other than one tilt :math:`t` below ω read zero, with :math:`t` about :math:`\hat{a}_t` and ω about
+:math:`\hat{a}_\omega` (both at zero, pivots at the origin), the tilt's coordinate is the angle about
+:math:`\hat{a}_t` from :math:`\hat{a}_\omega` to :math:`\hat{n}`,
+
+.. math::
+    :label: frm-axis-tilt
+
+    q_t = \operatorname{atan2}\big(\hat{a}_t \cdot (\vec{u} \times \vec{w}),\ \vec{u} \cdot \vec{w}\big),
+    \qquad
+    \vec{u} = \hat{a}_\omega - (\hat{a}_t \cdot \hat{a}_\omega)\hat{a}_t, \quad
+    \vec{w} = \hat{n} - (\hat{a}_t \cdot \hat{n})\hat{a}_t,
+
+which reaches :math:`\hat{n}` only if :math:`\hat{a}_t \cdot \hat{n} = \hat{a}_t \cdot \hat{a}_\omega`
+(otherwise refused: the tilt about :math:`\hat{x}_l` is zero, :eq:`par-lab`, so on ID11 :math:`\hat{n}` must lie in
+the plane of :math:`\hat{x}_l` and :math:`\hat{z}_l`). A dty stage along :math:`\hat{a}_d` below every rotation, where ω's axis passes
+at :math:`\delta\,\hat{e}` from the lab's origin at a dty reading of zero (:math:`\hat{e} = \hat{n}_0 \times \hat{x}_l`, :eq:`par-lab-import`)
+has the offset :math:`o_d = \delta\, \hat{a}_d \cdot \hat{e}`, which is :math:`-y_0` (:doc:`parameters`, "The stages
+of an instrument"). Where the tilt is not named, it is the one rotation below ω about :math:`\pm(\hat{a}_\omega
+\times \hat{x}_l)` (the wedge: about :math:`\hat{y}_l` on ID11 and ID03); none, or more than one, is refused.
+
+**Proof:** ``tests/theory/test_frames.py::test_axis_tilt``, ``tests/theory/test_frames.py::test_axis_tilt_code``.
+
+**Code:** :func:`anri.geom.instrument.axis_offsets`.
 
 **The beam frame.** For a beam along :math:`\hat{k}` (not vertical, possibly tilted from :math:`\hat{x}_l`), the
 directions across it are horizontal, :math:`\hat{e}_h = \hat{z} \times \hat{k} / |\hat{z} \times \hat{k}|`, and
@@ -412,7 +454,7 @@ above the plane at :math:`q_s` is, by :eq:`frm-reduce`,
     \big| \hat{\nu} \cdot \vec{v}_{\text{lab}} \big| \le |\vec{w}| \sin\tau,
 
 with :math:`\cos\tau = n_z` the angle :math:`\tau` between the scanned axis and the plane's normal (wedge and chi for
-the default stack). The *layer* of a scan is the plane :math:`u_z = h` of the turntable's top, through the point where
+the tilted-axis stack). The *layer* of a scan is the plane :math:`u_z = h` of the turntable's top, through the point where
 the scanned axis crosses the lit plane, and a 2D reconstruction puts its voxels there, at :math:`\vec{w}` in the plane.
 
 - **With the axis normal to the lit plane** (:math:`\tau = 0`), the layer is lit at every :math:`q_s`: a scan is

@@ -16,9 +16,9 @@ import sympy as sp
 
 from anri.fwd.peak import get_cov_in, make_propagator, propagate_cov
 from anri.fwd.render import _peak_cov, _window_cells, make_row
-from anri.geom.gonio import default_frame
 from anri.maths.rotation import rmat_from_axis_angle, skew
 from anri.maths.utils import bin_fractions, float64, truncated_moments
+from tests.gonio import nscope_frame
 from tests.theory.common import (
     EPS,
     agree,
@@ -207,7 +207,7 @@ def _omega_variance(eta: sp.Expr, th: sp.Expr, om: sp.Expr, S: sp.MatrixBase, sl
 def _geom() -> dict:
     """Beam along x, a detector of 75 um pixels normal to it at 150 mm."""
     px = 75.0
-    return {"wavelength": 0.3, "k_in_lab": jnp.array([1.0, 0.0, 0.0]), "wedge": 0.0, "chi": 0.0, "y0": 0.0,
+    return {"wavelength": 0.3, "k_in_lab": jnp.array([1.0, 0.0, 0.0]), "y0": 0.0, "frame": nscope_frame(),
             "s_step_lab": jnp.array([0.0, 0.0, -px]), "f_step_lab": jnp.array([0.0, -px, 0.0]),
             "det_origin_lab": jnp.array([150e3, 1000 * px, 1000 * px]), "voxel_3d": False,
             "sig_wavelength": 0.0, "sig_ky": 0.0, "sig_kz": 0.0}  # fmt: skip
@@ -229,7 +229,7 @@ def test_omega_variance_code():
         for hkl in ([1.0, 1.0, 0.0], [2.0, 0.0, 0.0], [2.0, 1.0, 1.0]):
             for etasign in (1.0, -1.0):
                 k_in, k_out, om, valid = hkl_to_k_omega(ubi, jnp.asarray(hkl), etasign, 0.3, geom["k_in_lab"], 0.0,
-                                                        0.0, default_frame(0.0, 0.0, 0.0))  # fmt: skip
+                                                        0.0, nscope_frame(0.0, 0.0, 0.0))  # fmt: skip
                 assert bool(valid)
                 tth, eta = k_out_to_tth_eta(k_out, k_in)
                 A = r.normal(size=(3, 3)) * 1e-3
@@ -256,7 +256,7 @@ def test_peak_cov_rotation_code():
 
     c = _centroid_case()
     S_det, F_det, d0 = c["det"]
-    geom = {"wavelength": c["lam"], "k_in_lab": c["k"], "wedge": c["wedge"], "chi": c["chi"], "y0": c["y0"],
+    geom = {"wavelength": c["lam"], "k_in_lab": c["k"], "y0": c["y0"],
             "s_step_lab": S_det, "f_step_lab": F_det, "det_origin_lab": d0, "voxel_3d": False,
             "sig_wavelength": 0.0, "sig_ky": 0.0, "sig_kz": 0.0}  # fmt: skip
     A = rng(26).normal(size=(3, 3)) * 1e-3
@@ -270,7 +270,9 @@ def test_peak_cov_rotation_code():
             want = np.array([C[0, 0], C[1, 1], C[2, 2], C[0, 1], C[0, 2], C[1, 2]])  # _COV_ELEMS
             with float64():
                 got = np.asarray(_peak_cov(jnp.asarray(c["ubi"]), jnp.asarray(c["pos"]), jnp.asarray(hkl, float), es,
-                                           1.3, {k: jnp.asarray(v) for k, v in geom.items()}, jnp.asarray(sig)))  # fmt: skip
+                                           1.3, {**{k: jnp.asarray(v) for k, v in geom.items()},
+                                                 "frame": nscope_frame(c["wedge"], c["chi"], c["y0"])},
+                                           jnp.asarray(sig)))  # fmt: skip
             # forward mode differentiates the rounded chain: each derivative errs by N eps of |J|, N the chain's
             # length (~200 operations from inv3 to raytrace_to_det: N = 256), and J S J^T by twice that
             Ja = np.abs(J)

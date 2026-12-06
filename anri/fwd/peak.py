@@ -51,7 +51,7 @@ def hkl_to_k_omega(
         Vertical beam divergence: small tilt of the beam (radians) along the vertical across it, see
         :func:`anri.geom.beam.beam_basis`. Usually zero.
     frame:
-        The scan's frame (:func:`anri.geom.gonio.scan_frame`, :func:`anri.geom.gonio.default_frame`): omega is solved
+        The scan's frame (:func:`anri.geom.gonio.scan_frame`, :func:`anri.geom.instrument.frame`): omega is solved
         in the frame of the turntable's top, ``R_A @ g`` against ``R_L.T @ k_in`` (:eq:`dif-scan-frame`)
 
     Returns
@@ -120,7 +120,7 @@ def get_centroid(
         Horizontal and vertical beam divergence: small tilts of the beam (radians) across it, see
         :func:`anri.geom.beam.beam_basis`. They change the diffraction, not where the voxel is. Usually zero.
     frame
-        The scan's frame (:func:`anri.geom.gonio.scan_frame`, :func:`anri.geom.gonio.default_frame`)
+        The scan's frame (:func:`anri.geom.gonio.scan_frame`, :func:`anri.geom.instrument.frame`)
     dty
         The dty reading (same units as origin_sample)
     s_step_lab, f_step_lab, det_origin_lab

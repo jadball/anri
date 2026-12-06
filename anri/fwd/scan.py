@@ -49,7 +49,7 @@ def get_centroid_scan(
         Vertical beam divergence: small tilt of the beam (radians) along the vertical across it, see
         :func:`anri.geom.beam.beam_basis`. Usually zero.
     frame
-        The scan's frame (:func:`anri.geom.gonio.scan_frame`, :func:`anri.geom.gonio.default_frame`)
+        The scan's frame (:func:`anri.geom.gonio.scan_frame`, :func:`anri.geom.instrument.frame`)
     s_step_lab
         [3] Lab-frame step of one pixel along the slow direction, from :func:`anri.geom.detector.detector_basis_vectors_lab`.
     f_step_lab

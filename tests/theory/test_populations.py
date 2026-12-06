@@ -4,6 +4,7 @@ radius, the disc mask, the reconstruction's filter and the directions a voxel is
 import numpy as np
 import sympy as sp
 
+from tests.gonio import nscope_frame
 from tests.theory.common import (
     EPS,
     agree,
@@ -297,6 +298,6 @@ def test_seen_code():
         inside = (dty >= lo) & (dty <= hi)
         if full:
             inside = inside[: n_o // 2] | inside[n_o // 2 :]
-        got = seen(jnp.asarray(om), jnp.asarray(pos), y0, dty0, ystep, n_k, full)
+        got = seen(jnp.asarray(om), jnp.asarray(pos), nscope_frame(0.0, 0.0, y0), dty0, ystep, n_k, full)
         # the counts exactly (XLA may divide by multiplying with the reciprocal: the fraction is the count / k to an ulp)
         np.testing.assert_array_equal(np.round(np.asarray(got, float) * len(inside)), inside.sum(0))

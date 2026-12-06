@@ -22,10 +22,13 @@ from anri.io.provenance import (
     chain,
     check_out,
     command_line,
+    read_attrs,
+    read_gonio,
     read_provenance,
     recorder,
     stage_path,
     upstream,
+    write_gonio,
     write_log,
     write_provenance,
     write_results,
@@ -61,7 +64,7 @@ def load_inputs(fit_file: str, peaks: str | None = None, min_occ: float = 0.01) 
         "peaks" (:func:`anri.io.imaged11.read_peaks`) and "peaks_file"; the map as :func:`anri.calib.fit.match` takes
         it: "ubi" [G, 3, 3], "grid_o", "grid_w" (occupancies below min_occ x the largest left out) and "step" (the
         voxel size); "lattice" (the reference: the indexed phase's, from its CIF) and its "B"; "pars" (the starting
-        parameters, :func:`anri.calib.fit.base_pars`); "histogram" and "fit" (the resolved provenance of those stages)
+        parameters, :func:`anri.calib.fit.base_pars`, with the histogram stage's goniometer, "gonio"); "histogram" and "fit" (the resolved provenance of those stages)
     """
     import anri.io.imaged11 as io
     from anri.crystal.lattice import lpars_to_B
@@ -76,9 +79,13 @@ def load_inputs(fit_file: str, peaks: str | None = None, min_occ: float = 0.01) 
                "apart, let each round's matching keep part of the geometry's error: the calibration then converges "
                "very slowly")  # fmt: skip
         raise ValueError(msg)
-    hr = read_provenance(upstream(fit_file, "histogram"))["resolved"]
+    hist_file = upstream(fit_file, "histogram")
+    hr = read_provenance(hist_file)["resolved"]
     fr = prov["resolved"]
-    ds = io.read_dataset(hr["dataset_file"])
+    ds = io.read_dataset(hr["dataset_file"])  # the scan; its distortion is the histogram's parameter file's
+    from anri.io import params as io_params
+
+    spatial = io_params.detector_files(io_params.load_geometry(hr["parfile"]))["spatial"]
     pks_file = peaks or ds["pksfile"]
     if not pks_file:
         msg = f"{hr['dataset_file']} names no peaks table: give it with peaks"
@@ -87,12 +94,15 @@ def load_inputs(fit_file: str, peaks: str | None = None, min_occ: float = 0.01) 
     B = np.asarray(lpars_to_B(lpars))
     with h5py.File(fit_file, "r") as h:
         U, f, cand = h["U"][()], h["f"][()], h["cand"][()]
+    with h5py.File(hist_file, "r") as h:  # the parameters the map was indexed with, wedge and chi in the goniometer
+        geometry = read_attrs(h["geometry"])
+    gonio = read_gonio(hist_file)
     grid_o = np.where(select_occupancy(f, min_occ), cand, -1).astype(np.int32)
     n_used = max(int(np.max((grid_o >= 0).sum(1))), 1)  # each voxel's kept entries first, the empty columns dropped
     order = np.argsort(grid_o < 0, axis=1, kind="stable")[:, :n_used]
     grid_o, f = np.take_along_axis(grid_o, order, 1), np.take_along_axis(f, order, 1)
     return {
-        "peaks": io.read_peaks(pks_file, ds["omega"], ds["dty"], io.read_spatial(ds)),
+        "peaks": io.read_peaks(pks_file, ds["omega"], ds["dty"], spatial),
         "peaks_file": pks_file,
         "ubi": np.linalg.inv(U @ B),
         "grid_o": grid_o,
@@ -100,7 +110,8 @@ def load_inputs(fit_file: str, peaks: str | None = None, min_occ: float = 0.01) 
         "step": float(fr["voxel_size"]),
         "lattice": lpars,
         "B": B,
-        "pars": fit.base_pars(io.read_geometry(hr["parfile"]), float(fr["y0"])),
+        "pars": fit.base_pars(geometry, gonio, float(fr["y0"])),
+        "gonio": gonio,
         "histogram": hr,
         "fit": fr,
     }
@@ -113,7 +124,7 @@ def stage_fit(
 ) -> str:  # fmt: skip
     """Calibrate the geometry on a scan of an indexed sample.
 
-    The starting geometry and the phase are those the map was indexed with (the histogram stage's ``pars.json`` and
+    The starting geometry and the phase are those the map was indexed with (the histogram stage's parameter file and
     phase). The reference lattice is the phase's, from its CIF: a calibrant's certified lattice is a CIF of its own
     (:func:`anri.io.phases.write_cif`), indexed with.
     Its orientations and occupancies place each peak's scattering origin; each orientation is refitted with the
@@ -160,6 +171,8 @@ def stage_fit(
         The file written: the fitted geometry ("geometry", attributes as in an ImageD11 ``.par``), the covariance of
         the free parameters, each orientation's UBI and the strain left with its lattice free, and the matched peaks
     """
+    import anri.io.imaged11 as io
+
     from . import fit
 
     log, lines = recorder(log)
@@ -207,9 +220,11 @@ def stage_fit(
     with h5py.File(out, "w") as h:
         write_provenance(h, "calib", fit_file, options, resolved, command)
         g = h.create_group("geometry")
-        for k, v in fit.imaged11_pars(res["pars"]).items():
+        wedge = io.axis_wedge(res["pars"]["frame"]["R_L"][:, 2])  # the axis's tilt, chi 0: in the detector's tilt_x
+        for k, v in fit.imaged11_pars(res["pars"], wedge, 0.0).items():
             g.attrs[k] = v
         g.attrs["lattice_scale"] = res["pars"]["lattice"]
+        write_gonio(h, d["gonio"])
         h["free"] = np.array(free, dtype="S")
         h["cov"], h["sig"], h["ubi"] = res["cov"], res["sig"], res["ubi"]
         h["strain"], h["n_peaks"] = E, st["n_peaks"]
@@ -232,9 +247,204 @@ def stage_fit(
     return out
 
 
+def stage_rotation(
+    source: str, out: str | None = None, *, parfile: str | None = None, instrument: str | None = None,
+    omega: str | None = None, dty: str | None = None, phases: str | dict | None = None, phase: str | None = None,
+    peaks: str | None = None, exclude: str | None = None, free: tuple = FREE, heights: bool = True,
+    frac: float = 0.985, ds_max: float | None = None, ds_tol: float = 0.01, gen_rings: tuple = (0, 1),
+    score_rings: tuple | None = None, index_tols: tuple = (0.01, 0.02, 0.03, 0.04), index_fracs: tuple = (0.9, 0.75),
+    cosine_tol: float = 0.25, max_grains: int = 1000, tols: tuple = (0.05, 0.025, 0.01), n_iter: int = 10,
+    clip: float = 4.0, extra_rounds: int = 6, min_peaks: int = 20, command: str | None = None, log: Callable = print,
+) -> str:  # fmt: skip
+    """Calibrate the geometry on a single rotation: one crystal in a focused beam, or many grains in a box beam.
+
+    (:ref:`theory_calibration`, "A single rotation"; the scope of ImageD11's TDXRD calibration notebook.) The peaks
+    (ImageD11's, merged per label, corrected with the parameter file's distortion) are indexed as the notebook does:
+    the strongest of each ring (``ImageD11.peakselect.select_ring_peaks_by_intensity``) by ``ImageD11.indexing.do_index``
+    (needs ImageD11). Each grain, at the reference lattice, then has its rotation and centre fitted with the geometry
+    (:func:`anri.calib.fit.calibrate_grains`), and its lattice freed with the geometry fixed for the strain left.
+    Wedge and chi stay the parameter file's.
+
+    Parameters
+    ----------
+    source
+        The single rotation's ImageD11 DataSet (``..._dataset.h5``): the scan only
+    out
+        Output file (default ``<sample>_<dataset>_rotation.h5`` in the working directory)
+    parfile
+        The starting geometry: an anri parameter file (``.toml``), with ``[phases]``. Required
+    instrument, omega, dty
+        The station's instrument and the stages the scan turns and steps (default: the parameter file's ``[gonio]``)
+    phases, phase
+        The phases (default the parameter file's ``[phases]``) and the one indexed (default the first): its CIF is
+        the reference lattice (a calibrant's certified one)
+    peaks
+        ImageD11 peaks table (default: the DataSet's)
+    exclude
+        A ``.npy`` of ImageD11 2D peak indices (rows of the table's ``pks2d``) whose merged peaks are left out, e.g.
+        those with a saturated pixel
+    free
+        Free parameters (:data:`anri.calib.fit.GEOMETRY`): a calibrant frees "wavelength", any other sample "lattice"
+    heights
+        Free the grains' heights, their mean at the beam's (a box beam); False holds each at 0 (one crystal in a beam
+        narrower than it, e.g. a silicon cube in a focused beam)
+    frac, ds_max, ds_tol
+        The strong peaks for indexing: the fraction of each ring's normalised intensity kept, the largest d* (1 /
+        angstrom; default the peaks'), and the d* tolerance assigning peaks to rings (as the notebook's
+        ``select_ring_peaks_by_intensity``)
+    gen_rings, score_rings, index_tols, index_fracs, cosine_tol, max_grains
+        ``ImageD11.indexing.do_index``'s rings generating orientations and scoring them (default: the generating
+        ones and the next two), hkl tolerances, fractions of the expected peaks a grain needs, angle tolerance
+        (degrees) and grains per pair of rings at most
+    tols, n_iter, clip, extra_rounds
+        As :func:`stage_fit`: each round's (h, k, l) tolerance (for the grains' matching, :func:`anri.calib.fit.match_grains`)
+    min_peaks
+        Peaks a grain needs for its strain left
+    command, log
+        The command line, if run from one (recorded), and progress messages
+
+    Returns
+    -------
+    str
+        The file written: as :func:`stage_fit`'s (``geometry``, ``free``, ``cov``, ``ubi``, ``strain``, ``matched``),
+        with each grain's centre ``t``
+    """
+    import ImageD11.columnfile
+    import ImageD11.indexing
+    import ImageD11.peakselect
+
+    import anri.io.imaged11 as io
+    import anri.io.params as io_params
+    import anri.io.phases as io_phases
+    from anri.crystal.lattice import lpars_to_B
+
+    from . import fit
+
+    log, lines = recorder(log)
+    options = {"source": source, "parfile": parfile, "instrument": instrument, "omega": omega, "dty": dty,
+               "phases": phases, "phase": phase, "peaks": peaks, "exclude": exclude, "free": list(free),
+               "heights": heights, "frac": frac, "ds_max": ds_max, "ds_tol": ds_tol, "gen_rings": list(gen_rings),
+               "score_rings": None if score_rings is None else list(score_rings), "index_tols": list(index_tols),
+               "index_fracs": list(index_fracs), "cosine_tol": cosine_tol, "max_grains": max_grains,
+               "tols": list(tols), "n_iter": n_iter, "clip": clip, "extra_rounds": extra_rounds,
+               "min_peaks": min_peaks}  # fmt: skip
+    if not parfile:
+        msg = "give parfile: an anri parameter file with the starting geometry (python -m anri.io import converts ImageD11's)"
+        raise ValueError(msg)
+    parfile = os.path.abspath(parfile)
+    tables, _ = io_params.read(parfile)
+    gonio_t = tables.get("gonio") or {}
+    instrument, omega, dty = (instrument or gonio_t.get("instrument"), omega or gonio_t.get("omega"),
+                              dty or gonio_t.get("dty"))  # fmt: skip
+    if instrument is None or omega is None or dty is None:
+        msg = "give instrument, omega and dty (or [gonio] in the parameter file): never inferred"
+        raise ValueError(msg)
+    g = io_params.load_geometry(parfile, instrument, omega, dty, log=log)
+    ds = io.read_dataset(source)
+    if ds["omega"].shape[0] != 1:
+        msg = f"{source} has {ds['omega'].shape[0]} dty rows: a single rotation has one (a scan: python -m anri.calib fit)"
+        raise ValueError(msg)
+    pks_file = peaks or ds["pksfile"]
+    if not pks_file:
+        msg = f"{source} names no peaks table: give peaks"
+        raise ValueError(msg)
+    table = io_phases.parse(phases if phases is not None else g["phases"])
+    if table is None:
+        msg = f"no phases: name each phase's CIF in {parfile}'s [phases], or give phases"
+        raise ValueError(msg)
+    loaded = io_phases.load(table, log)
+    phase = phase or next(iter(loaded))
+    lpars, sg = np.asarray(loaded[phase]["lattice"], float), int(loaded[phase]["space_group"])
+    B = np.asarray(lpars_to_B(lpars))
+    out = out or os.path.basename(source)[: -len("_dataset.h5")] + "_rotation.h5"
+    check_out(out, [source, pks_file, parfile, *([exclude] if exclude else [])])
+
+    spatial = io_params.detector_files(g)["spatial"]
+    pk = io.read_peaks(pks_file, ds["omega"], ds["dty"], spatial)
+    if exclude:
+        with h5py.File(pks_file, "r") as h:
+            glabel = h["pks2d/glabel"][()]
+        drop = np.isin(np.unique(glabel), glabel[np.load(exclude)])  # the merged peaks are the sorted labels (one row)
+        pk = {k: v[~drop] for k, v in pk.items()}
+        log(f"{drop.sum()} merged peaks left out ({exclude})")
+    log(f"{len(pk['sc'])} peaks from {pks_file}; phase {phase} {np.round(lpars, 6).tolist()}, space group {sg}")
+
+    # the notebook's indexing: the strongest peaks of each ring, ImageD11's indexer
+    ipars = {**g["pars"], **io.cell_from_lattice(list(lpars), sg)}
+    cf = ImageD11.columnfile.colfile_from_dict({"sc": pk["sc"], "fc": pk["fc"], "omega": pk["omega"],
+                                                "sum_intensity": pk["intensity"], "Number_of_pixels": pk["npix"]})  # fmt: skip
+    for k, v in ipars.items():
+        cf.parameters.parameters[k] = v
+    cf.updateGeometry()
+    strong = ImageD11.peakselect.select_ring_peaks_by_intensity(cf, dstol=ds_tol, dsmax=ds_max, frac=frac)
+    foridx = tuple(score_rings) if score_rings is not None else tuple(range(max(gen_rings) + 3))
+    found, _ = ImageD11.indexing.do_index(strong, dstol=ds_tol, hkl_tols=tuple(index_tols), fracs=tuple(index_fracs),
+                                          cosine_tol=np.cos(np.radians(90 - cosine_tol)), max_grains=max_grains,
+                                          forgen=tuple(gen_rings), foridx=foridx)  # fmt: skip
+    if not found:
+        msg = f"no grains indexed from {strong.nrows} strong peaks: check the geometry (python -m anri.calib rings), frac and the rings"
+        raise ValueError(msg)
+    _, U = fit.lattice_strain(np.asarray([gr.ubi for gr in found]), B)  # each orientation, at the reference lattice
+    ubi = np.linalg.inv(U @ B)
+    log(f"indexed {len(found)} grains from {strong.nrows} strong peaks")
+
+    pars0 = fit.base_pars(g["pars"], g["gonio"], 0.0)
+    t0 = np.zeros((len(ubi), 3))
+    log("start (" + parfile + "): " + ", ".join(f"{k} {pars0[k]:.7g}" for k in free))
+    res = fit.calibrate_grains(pk, ubi, t0, pars0, tuple(free), tuple(tols), n_iter, clip, extra_rounds, heights,
+                               log=log)  # fmt: skip
+    st = fit.strain_left(pk, res["matched"], res["ubi"], B, res["pars"], res["sig"], min_peaks, n_iter, log=log)
+    E = st["strain"]
+    parts = fit.split_strain(E, st["n_peaks"])
+    ok = parts["fitted"]
+    err = np.sqrt(np.diag(res["cov"]))
+    log("fitted: " + ", ".join(f"{k} {res['pars'][k]:.8g} +- {e:.2g}" for k, e in zip(free, err)))
+    if res["moved"].max() > 1:
+        log(f"WARNING: the last round still moved {free[int(np.argmax(res['moved']))]} by {res['moved'].max():.1f} "
+            "sigma: the errors above are too small; raise extra_rounds")  # fmt: skip
+    if ok.any():
+        mean_dev = parts["mean_deviatoric"]
+        log(f"strain left with free lattices ({ok.sum()} grains, peak-weighted mean, 1e-5): hydrostatic "
+            f"{parts['mean_hydrostatic'] * 1e5:+.1f}; deviatoric "
+            + ", ".join(f"{c} {mean_dev[i, j] * 1e5:+.1f}" for c, (i, j) in zip(COMPONENTS, IJ))
+            + f"; chi2 x {st['chi2_ratio']:.3f}")  # fmt: skip
+
+    resolved = {"dataset_file": os.path.abspath(source), "peaks_file": pks_file, "parfile": parfile,
+                "phase": phase, "phase_file": loaded[phase]["file"], "space_group": sg, "lattice": lpars.tolist(),
+                "instrument": instrument, "omega": omega, "dty": dty, "n_grains": len(ubi),
+                "n_strong": int(strong.nrows), **{f"start_{k}": pars0[k] for k in fit.GEOMETRY}}  # fmt: skip
+    m = res["matched"]
+    with h5py.File(out, "w") as h:
+        write_provenance(h, "rotation", None, options, resolved, command)
+        gg = h.create_group("geometry")
+        wedge = io.axis_wedge(res["pars"]["frame"]["R_L"][:, 2])  # the axis's tilt, chi 0: in the detector's tilt_x
+        for k, v in fit.imaged11_pars(res["pars"], wedge, 0.0).items():
+            gg.attrs[k] = v
+        gg.attrs["lattice_scale"] = res["pars"]["lattice"]
+        write_gonio(h, g["gonio"])
+        h["free"] = np.array(free, dtype="S")
+        h["cov"], h["sig"], h["ubi"], h["t"] = res["cov"], res["sig"], res["ubi"], res["t"]
+        h["strain"], h["n_peaks"] = E, st["n_peaks"]
+        for k, v in m.items():
+            h.create_dataset(f"matched/{k}", data=np.asarray(v), compression="lzf" if np.asarray(v).size > 1000 else None)
+        for k in ("sc", "fc", "omega", "dty", "row", "intensity"):
+            h[f"matched/{k}"] = pk[k][m["index"]]
+    results = {**{k: res["pars"][k] for k in free}, **{f"{k}_err": float(e) for k, e in zip(free, err)},
+               "grains": len(ubi), "peaks_matched": len(m["index"]), "sigma_sc_px": float(res["sig"][0]),
+               "sigma_fc_px": float(res["sig"][1]), "sigma_omega_deg": float(res["sig"][2]),
+               "last_round_moved_sigma": float(res["moved"].max())}  # fmt: skip
+    if ok.any():
+        results["strain_left_hydrostatic"] = parts["mean_hydrostatic"]
+        results["strain_left_deviatoric_max"] = float(np.abs(parts["mean_deviatoric"]).max())
+    write_results(out, results)
+    log(f"-> {out}")
+    write_log(out, lines)
+    return out
+
+
 def stage_rings(
     source: str, out: str | None = None, *, parfile: str | None = None, phases: str | dict | None = None,
-    phase: str | None = None, detector_mask: str | None = None, spatial: tuple | None = None, scans: int | None = None, threshold: float = 0.0,
+    phase: str | None = None, detector_mask: str | None = None, scans: int | None = None, threshold: float = 0.0,
     free: tuple = ("distance", "y_center", "z_center", "tilt_y", "tilt_z"), tols: tuple = (0.2, 0.1),
     n_iter: int = 30, n_eta: int = 360, clip: float = 4.0, merge: float = 1e-4, search: bool = True,
     max_shift: float = 200.0, span: tuple = (0.7, 1.4), command: str | None = None,
@@ -255,16 +465,17 @@ def stage_rings(
         Output file (default: ``<sample>_<dataset>_rings.h5``, or the image's name with ``_rings.h5``, in the working
         directory)
     parfile
-        ``pars.json`` (or a ``.par``) with the starting geometry (default: the DataSet's; needed for an image)
+        The starting geometry: an anri parameter file (``.toml``, with its detector's distortion and mask, and its
+        ``[phases]``). Required, for an image as for a DataSet, whose geometry is not read (``python -m anri.io
+        import`` converts ImageD11's files)
     phases
         The phases, name to CIF (:mod:`anri.io.phases`: a dict, ``NAME=PATH,NAME=PATH`` or a parameter file's
-        ``[phases]``); a ``.par`` for a phase without one. Default: pars.json's phases
+        ``[phases]``); a ``.par`` for a phase without one. Default: the parameter file's ``[phases]``
     phase
         The phase whose rings are fitted (default: the first)
     detector_mask
-        Detector mask, non-zero for masked pixels (default: the DataSet's maskfile; none: every pixel measured)
-    spatial
-        (e2dx, e2dy) distortion files for an image (a DataSet's own are used for its pixels)
+        Detector mask, non-zero for masked pixels (default: the parameter file's; none: every pixel measured). The
+        distortion is the parameter file's detector's
     scans
         Sum only this many of the DataSet's scans, spread evenly (default: all)
     threshold
@@ -293,6 +504,7 @@ def stage_rings(
         searches' curves ("search"; :func:`anri.calib.diagnostics.read_rings` reads them all)
     """
     import anri.io.imaged11 as io
+    import anri.io.params as io_params
     import anri.io.phases as io_phases
 
     from . import fit, rings
@@ -301,38 +513,32 @@ def stage_rings(
     table = io_phases.parse(phases)
     options = {"source": source, "parfile": parfile, "phases": table if table is not None else phases, "phase": phase,
                "detector_mask": detector_mask,
-               "spatial": list(spatial) if spatial else None, "scans": scans, "threshold": threshold,
+               "scans": scans, "threshold": threshold,
                "free": list(free), "tols": list(tols), "n_iter": n_iter, "n_eta": n_eta, "clip": clip,
                "merge": merge, "search": search, "max_shift": max_shift, "span": list(span)}  # fmt: skip
     is_ds = source.endswith("_dataset.h5")
     inputs = [source]
+    if not parfile:
+        msg = "give parfile: an anri parameter file with the starting geometry (python -m anri.io import converts ImageD11's)"
+        raise ValueError(msg)
+    files = io_params.detector_files(io_params.load_geometry(parfile))  # the parameter file's distortion and mask
+    mask_file = detector_mask or files["mask"]
+    dmaps, spatial_src = files["spatial"], files["spatial_source"]
     if is_ds:
         ds = io.read_dataset(source)
-        parfile = parfile or ds["parfile"]
-        mask_file = detector_mask or ds["maskfile"]
         with h5py.File(ds["sparsefile"], "r") as h:
             groups = list(h.keys())
             a = h[groups[0]].attrs
             shape = (int(a["shape0"]), int(a["shape1"])) if "shape0" in a and "shape1" in a else None
         if scans:
             groups = [groups[i] for i in np.unique(np.linspace(0, len(groups) - 1, scans).round().astype(int))]
-        dmaps = io.read_spatial(ds)
-        spatial_src = ds["detectorh5"] or (f"{ds['e2dxfile']}, {ds['e2dyfile']}" if dmaps is not None else "")
         inputs.append(ds["sparsefile"])
         default_out = os.path.basename(source)[: -len("_dataset.h5")] + "_rings.h5"
     else:
         import fabio
 
-        if not parfile:
-            msg = "an image needs parfile (pars.json, or a .par, with the starting geometry)"
-            raise ValueError(msg)
-        mask_file = detector_mask
         image = np.asarray(fabio.open(source).data, np.float64)
         shape = image.shape
-        dmaps = None
-        if spatial:
-            dmaps = tuple(np.asarray(fabio.open(f).data, np.float32) for f in spatial)
-        spatial_src = ", ".join(spatial) if spatial else ""
         default_out = os.path.splitext(os.path.basename(source))[0] + "_rings.h5"
     good = io.read_mask(mask_file) if mask_file else None
     shape = shape or (good.shape if good is not None else None)
@@ -341,13 +547,12 @@ def stage_rings(
         raise ValueError(msg)
     out = out or default_out
     parfile = os.path.abspath(parfile)
-    geo = io.read_geometry(parfile)
+    g = io_params.load_geometry(parfile, log=log)
+    geo = g["pars"]
+    table = table if table is not None else io_phases.parse(g["phases"])
     if table is None:
-        if not parfile.endswith(".json"):
-            msg = f"no phases: give them (a table of CIFs), or a pars.json that names them, not {parfile}"
-            raise ValueError(msg)
-        table = io_phases.from_pars(parfile)
-        log(f"phases: none given, those of {parfile} (no CIFs)")
+        msg = f"no phases: name each phase's CIF in {parfile}'s [phases], or give phases"
+        raise ValueError(msg)
     loaded = io_phases.load(table, log)
     phase = phase or next(iter(loaded))
     if phase not in loaded:
@@ -355,7 +560,7 @@ def stage_rings(
         raise ValueError(msg)
     lpars, sg = loaded[phase]["lattice"], loaded[phase]["space_group"]
     check_out(out, [*inputs, parfile, mask_file, *(p["file"] for p in loaded.values())])
-    pars0 = fit.base_pars(geo, 0.0)
+    pars0 = fit.base_pars(geo)  # the rings are seen from the lab: no goniometer
     log(f"pars {parfile}; rings of phase {phase}")
     log("start: " + ", ".join(f"{k} {pars0[k]:.7g}" for k in (*free, "wavelength")))
 
@@ -399,7 +604,7 @@ def stage_rings(
         write_provenance(h, "rings", None, options, resolved, command)
         io_phases.write(h, loaded)
         g = h.create_group("geometry")
-        for k, v in fit.imaged11_pars(res["pars"]).items():
+        for k, v in fit.imaged11_pars(res["pars"], geo.get("wedge", 0.0), geo.get("chi", 0.0)).items():
             g.attrs[k] = v
         g.attrs["lattice_scale"] = 1.0
         h["free"] = np.array(free, dtype="S")
@@ -425,8 +630,8 @@ def stage_rings(
 
 def stage_detector(
     source: str, out: str | None = None, *, parfile: str | None = None, scans: int = 2, min_counts: float = 300.0,
-    max_spots: int = 400, window: int = 11, sensor: tuple | None = None, bandwidth: float = 1e-3,
-    voxel: float | None = None, thickness: float = 0.0, convergence: tuple = (8e-5, 8e-5), free_radial: bool = True,
+    max_spots: int = 400, window: int = 11, sensor: tuple | None = None, bandwidth: float | None = None,
+    voxel: float | None = None, thickness: float = 0.0, convergence: tuple | None = None, free_radial: bool = True,
     split_tth: float | None = None,
     seed: int = 0, command: str | None = None, log: Callable = print,
 ) -> str:  # fmt: skip
@@ -436,7 +641,7 @@ def stage_detector(
     a window of its frame, around the blurs known from the instrument (:mod:`anri.calib.detector`). An undeformed
     crystal (e.g. a Si wafer piece) is best; on a deformed sample, ``free_radial`` gives each spot its own radial
     spread, so only a tail heavier than a Gaussian is taken as the detector's. A response measured once per detector
-    and energy goes to the renderer (``python -m anri.simulate prepare --psf ... --psf-wing ...``).
+    and energy goes into the detector's table (``psf``: :func:`write_params`), which the renderer reads.
 
     Parameters
     ----------
@@ -445,23 +650,24 @@ def stage_detector(
     out
         Output file (default: ``<sample>_<dataset>_detector.h5`` in the working directory)
     parfile
-        Geometry (``.par`` or ``pars.json``; default: the DataSet's)
+        Geometry: an anri parameter file (``.toml``, with its detector's distortion and mask). Required: a DataSet's
+        geometry is not read (``python -m anri.io import`` converts ImageD11's files)
     scans
         Number of the DataSet's scans to take spots from, spread over its interior
     min_counts, max_spots, window
         A spot's least total counts (sparse pixels), how many to fit at most (chosen at random, ``seed``) and its
         window's side (pixels, odd): wide enough for the wing, about 4 wing sd either side
     sensor
-        (absorption length, thickness) of the detector's sensor, um (the par file's units), e.g. (111, 750) for CdTe
-        at 43.6 keV; None: no depth kernel
+        (absorption length, thickness) of the detector's sensor, um, e.g. (111, 750) for CdTe at 43.6 keV. Default:
+        the parameter file's detector ``sensor``, else no depth kernel (logged)
     bandwidth
-        FWHM of d(lambda) / lambda
+        FWHM of d(lambda) / lambda (default: the parameter file's ``[beam] bandwidth``; one is needed)
     voxel
         Width across the beam of the volume a spot comes from, um (default: the DataSet's dty step; give it for a
         single rotation, e.g. the focused beam's width)
     convergence
-        (horizontal, vertical) standard deviation of the beam's direction, rad (default: the Al CRLs', as
-        :data:`anri.simulate.stages.OPTICS`; the Si nanolenses' is 1.5e-4): about 0.2 px across the ring at 180 mm
+        (horizontal, vertical) standard deviation of the beam's direction, rad, set by the focusing optics (default:
+        the parameter file's ``[beam] convergence``; one is needed): about 0.2 px across the ring at 180 mm for Al CRLs
     thickness
         Its length along the beam, um: a radial box of about thickness x tan(2theta) (e.g. a 100 um cube rotating in a
         beam through its centre: 100 to 141 um, 112 on average). 0: none (a voxel of a scanning map)
@@ -481,28 +687,41 @@ def stage_detector(
         models ("windows": :func:`anri.calib.diagnostics.detector_profile` reads them)
     """
     import anri.io.imaged11 as io
+    import anri.io.params as io_params
 
     from . import detector
 
     log, lines = recorder(log)
     options = {"source": source, "parfile": parfile, "scans": scans, "min_counts": min_counts,
                "max_spots": max_spots, "window": window, "sensor": list(sensor) if sensor else None,
-               "bandwidth": bandwidth, "voxel": voxel, "thickness": thickness, "convergence": list(convergence),
+               "bandwidth": bandwidth, "voxel": voxel, "thickness": thickness,
+               "convergence": None if convergence is None else list(convergence),
                "free_radial": free_radial,
                "split_tth": split_tth,
                "seed": seed}  # fmt: skip
     ds = io.read_dataset(source)
-    parfile = os.path.abspath(parfile or ds["parfile"])
+    if not parfile:
+        msg = "give parfile: an anri parameter file with the geometry (python -m anri.io import converts ImageD11's)"
+        raise ValueError(msg)
+    parfile = os.path.abspath(parfile)
     out = out or os.path.basename(source)[: -len("_dataset.h5")] + "_detector.h5"
     check_out(out, [source, ds["sparsefile"], ds["masterfile"], parfile])
-    pars = io.read_geometry(parfile)
+    g = io_params.load_geometry(parfile, log=log)
+    pars = g["pars"]
+    resp = g["response"]  # the beam's spreads and the sensor: given, else the parameter file's, never assumed
+    bandwidth = io_params.given("bandwidth", bandwidth, resp, log)
+    convergence = io_params.given("convergence", None if convergence is None else tuple(convergence), resp, log)
+    sensor = sensor if sensor is not None else resp.get("sensor")
+    if sensor is None:
+        log("detector: a thin sensor, no depth kernel (give sensor, or the detector's sensor)")
     if voxel is None:
         if len(ds["ybincens"]) < 2:
             msg = "one rotation (a single dty row): give voxel, the beam's width across"
             raise ValueError(msg)
         voxel = float(np.median(np.diff(ds["ybincens"])))
-    spatial = io.read_spatial(ds)
-    good_mask = io.read_mask(ds["maskfile"]) if ds["maskfile"] else None
+    files = io_params.detector_files(g)  # the parameter file's distortion and mask
+    spatial = files["spatial"]
+    good_mask = io.read_mask(files["mask"]) if files["mask"] else None
     names = ds["scans"]
     picks = [names[i] for i in np.unique(np.linspace(0, len(names) - 1, scans + 2)[1:-1].round().astype(int))]
     found = []
@@ -537,12 +756,14 @@ def stage_detector(
     fits = detector.fit_response(counts, good, terms, free_radial,
                                  {"low": terms["tth"] < split, "high": terms["tth"] >= split}, log=log)  # fmt: skip
     a = fits["all"]
-    log(f"for the renderer: --psf {a['core']:.3f} --psf-wing {a['fraction']:.3f} {a['wing']:.3f}"
-        + (f" --sensor {sensor[0]:g} {sensor[1]:g}" if sensor else ""))  # fmt: skip
+    log(f"point spread: core {a['core']:.3f} px, wing {a['wing']:.3f} px holding {a['fraction']:.3f} of the counts "
+        "(python -m anri.calib params writes it as the detector's psf)")  # fmt: skip
     resolved = {"dataset_file": os.path.abspath(source), "sparsefile": ds["sparsefile"],
                 "masterfile": ds["masterfile"], "parfile": parfile, "scans": picks, "voxel": voxel,
-                "split_tth": split, "detector_mask": ds["maskfile"],
-                "spatial_correction": ds["detectorh5"] or ds["e2dxfile"]}  # fmt: skip
+                "split_tth": split, "detector_mask": files["mask"], "bandwidth": bandwidth,
+                "convergence": list(convergence), "sensor": None if sensor is None else list(sensor),
+                "detector": g["detector"],
+                "spatial_correction": files["spatial_source"]}  # fmt: skip
     with h5py.File(out, "w") as hf:
         write_provenance(hf, "detector", None, options, resolved, command)
         for name in ("all", "low", "high"):
@@ -578,10 +799,7 @@ def write_pars(calib_file: str, folder: str) -> str:
     names the calibration file, so that the indexer's histogram stage, given it, records the calibration as its
     source (:func:`anri.io.imaged11.write_pars`). Returns the path of ``pars.json``.
     """
-    import tempfile
-
     import anri.io.imaged11 as io
-    import anri.io.phases as io_phases
 
     r = read_provenance(calib_file)["resolved"]
     with h5py.File(calib_file, "r") as h:
@@ -590,21 +808,185 @@ def write_pars(calib_file: str, folder: str) -> str:
     a = np.asarray(r["lattice"], float) * np.r_[scale, scale, scale, 1.0, 1.0, 1.0]
     name = r["phase"]
     path = io.write_pars(folder, geometry, {name: io.cell_from_lattice(a, int(r["space_group"]))}, source=calib_file)
-    # the phase as read: the calibration's own provenance (rings), else its histogram stage's (fit)
+    _write_cif(calib_file, name, a, folder)
+    return path
+
+
+def _write_cif(calib_file: str, name: str, lattice: np.ndarray, folder: str) -> str | None:
+    """Write the phase's CIF at a calibrated lattice in folder, if the phase came from a CIF; return its path or None.
+
+    The phase as read: the calibration's own provenance (rings), else its histogram stage's (fit).
+    """
+    import tempfile
+
+    import anri.io.phases as io_phases
+
+    read: dict = {}
     for f in chain(calib_file):
         with h5py.File(f, "r") as h:
             read = io_phases.read(h)
         if name in read:
             break
     ph = read.get(name)
-    if ph is not None and ph["kind"] == "cif":
-        with tempfile.TemporaryDirectory() as tmp:
-            src = os.path.join(tmp, f"{name}.cif")
-            with open(src, "w") as f:
-                f.write(ph["text"])
-            io_phases.write_cif(src, os.path.join(folder, f"{name}.cif"), a,
-                                f"written by anri from {ph['file']} (sha256 {ph['sha256']}), lattice scaled by "
-                                f"{os.path.abspath(calib_file)}")  # fmt: skip
+    if ph is None or ph["kind"] != "cif":
+        return None
+    out = os.path.join(folder, f"{name}.cif")
+    with tempfile.TemporaryDirectory() as tmp:
+        src = os.path.join(tmp, f"{name}.cif")
+        with open(src, "w") as f:
+            f.write(ph["text"])
+        io_phases.write_cif(src, out, lattice,
+                            f"written by anri from {ph['file']} (sha256 {ph['sha256']}), lattice scaled by "
+                            f"{os.path.abspath(calib_file)}")  # fmt: skip
+    return out
+
+
+# a free parameter of the fit, as (table, quantity, index into its value or None) of a parameter file
+_FREE_AT = {"distance": ("pose", "distance", None), "z_center": ("pose", "centre", 0), "y_center": ("pose", "centre", 1),
+            "tilt_x": ("pose", "tilts", 0), "tilt_y": ("pose", "tilts", 1), "tilt_z": ("pose", "tilts", 2),
+            "wavelength": ("beam", "wavelength", None)}  # fmt: skip
+
+
+def write_params(calib_file: str, path: str, detector: str | None = None) -> str:
+    """Write a calibration (:func:`stage_fit`, :func:`stage_rings` or :func:`stage_detector`) as an anri parameter file.
+
+    (:ref:`theory_parameters`, "What a calibration writes".)
+
+    Each table it freed is a group (the detector's pose, whole; ``[beam]`` if it freed the wavelength), with the
+    ``su`` of its free numbers, their correlation, and what the fit held. Started from an anri parameter file, the file
+    names it as its base and writes nothing else; started from ImageD11's, it writes the whole geometry (``[gonio]``
+    for a :func:`stage_fit`, with the histogram's instrument, roles and offsets and -y0 on ``dty``). A free lattice
+    scale is written as a CIF beside it (:func:`write_pars`), named in ``[phases]``.
+
+    Parameters
+    ----------
+    calib_file
+        The calibration
+    path
+        The parameter file to write (``.toml``); refused if it exists
+    detector
+        The detector's name: by default the start's (an anri parameter file's), needed for ImageD11's
+
+    Returns
+    -------
+    str
+        path
+    """
+    import json
+
+    import anri.io.imaged11 as io
+    from anri.geom import instrument as instrument_mod
+    from anri.io import params
+
+    if os.path.exists(path):
+        msg = f"{path} exists: not overwritten"
+        raise FileExistsError(msg)
+    prov = read_provenance(calib_file)
+    r = prov["resolved"]
+    if prov["stage"] == "detector":
+        return _write_response(calib_file, path, detector)
+    with h5py.File(calib_file, "r") as h:
+        geometry = {k: (v.item() if hasattr(v, "item") else v) for k, v in h["geometry"].attrs.items()}
+        free = [x.decode() for x in h["free"][()]]
+        cov = np.asarray(h["cov"][()], np.float64)
+    start = str(r["parfile"])
+    anri_start = start.endswith(".toml")
+    if anri_start:
+        detector = detector or params.load_geometry(start)["detector"]
+    if detector is None:
+        msg = f"the calibration started from ImageD11's {start}: give the detector's name"
+        raise ValueError(msg)
+    # the detector in anri's lab: a ring fit keeps ImageD11's chi (in its tilt_x here), a scan's fit has none
+    imported = io.import_pars(geometry, "um", detector)
+    det = imported["detector"][detector]
+    tables: dict = {}
+    if not anri_start:
+        tables = {"beam": imported["beam"], "detector": {detector: det}}
+        if prov["stage"] == "calib":  # the scan's goniometer, from its histogram stage
+            hist = next(f for f in chain(calib_file) if read_provenance(f)["stage"] == "histogram")
+            o = read_provenance(hist)["options"]
+            gonio = read_gonio(calib_file)
+            inst = gonio["instrument"]
+            offsets = {k: params.quantity(v, "deg" if inst["stages"][instrument_mod.index(inst, k)]["kind"] == "rotation"
+                                          else "um", "imported") for k, v in gonio["offsets"].items()}  # fmt: skip
+            offsets[gonio["dty"]] = params.quantity(-float(r["y0"]), "um", "imported")
+            name = o["instrument"] if o["instrument"] in instrument_mod.INSTRUMENTS else os.path.abspath(o["instrument"])
+            tables["gonio"] = {"instrument": name, "omega": gonio["omega"], "dty": gonio["dty"], "offsets": offsets}
+    # the fitted groups: the pose whole, if any of it was free; the beam, if its wavelength was
+    groups = {}
+    if any(k in free for k, at in _FREE_AT.items() if at[0] == "pose"):
+        groups["pose"] = {k: {**q, "source": "fitted"} for k, q in det["pose"].items()}
+    if "wavelength" in free:
+        groups["beam"] = {"wavelength": params.quantity(float(geometry["wavelength"]), "angstrom", "fitted")}
+    sig = np.sqrt(np.diag(cov))
+    held = [k for k in _FREE_AT if k not in free]
+    held_names = [f"beam.{q}" if t == "beam" else f"detector.{detector}.pose.{q}" + ("" if i is None else f"[{i}]")
+                  for t, q, i in (_FREE_AT[k] for k in held)]  # fmt: skip
+    record = {"fitted": os.path.abspath(calib_file), "id": prov["id"], "held": held_names}
+    for t, g in groups.items():
+        order = [k for k in free if k in _FREE_AT and _FREE_AT[k][0] == t]  # its free numbers, in the order written
+        order.sort(key=lambda k: (list(g).index(_FREE_AT[k][1]), _FREE_AT[k][2] or 0))
+        for name, q in g.items():
+            nums = [k for k in _FREE_AT if _FREE_AT[k][:2] == (t, name)]
+            if not any(k in free for k in nums):
+                continue  # held whole: no su
+            su = [float(sig[free.index(k)]) if k in free else 0.0 for k in nums]
+            q["su"] = su if isinstance(q["value"], list) else su[0]
+        idx = [free.index(k) for k in order]
+        _, corr = params.correlation(cov[np.ix_(idx, idx)])
+        groups[t] = {"group": record, **g, "correlation": corr.tolist()}
+    if "pose" in groups:
+        tables.setdefault("detector", {}).setdefault(detector, {})["pose"] = groups["pose"]
+    if "beam" in groups:
+        tables["beam"] = groups["beam"]
+    if "lattice" in free:
+        scale = float(geometry["lattice_scale"])
+        a = np.asarray(r["lattice"], float) * np.r_[scale, scale, scale, 1.0, 1.0, 1.0]
+        cif = _write_cif(calib_file, r["phase"], a, os.path.dirname(os.path.abspath(path)))
+        if cif is not None:
+            tables["phases"] = {r["phase"]: cif}
+    folder = os.path.dirname(os.path.abspath(path))
+    head = f"# written by anri from the calibration {os.path.abspath(calib_file)}"
+    if anri_start:  # what it did not fit: the start's
+        head += "\nbase = [" + json.dumps(os.path.relpath(start, folder)) + "]"
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(params.dumps_tables(params.relative(tables, folder), head))
+    return path
+
+
+def _write_response(detector_file: str, path: str, detector: str | None) -> str:
+    """Write a fit of the detector's response (:func:`stage_detector`) as the detector's ``psf`` group (:func:`write_params`)."""
+    import json
+
+    from anri.io import params
+
+    prov = read_provenance(detector_file)
+    r = prov["resolved"]
+    start = str(r["parfile"])
+    anri_start = start.endswith(".toml")
+    detector = detector or r.get("detector")
+    if detector is None:
+        msg = f"the fit started from ImageD11's {start}: give the detector's name"
+        raise ValueError(msg)
+    with h5py.File(detector_file, "r") as h:
+        a = dict(h["response"].attrs)
+    held = ["beam.bandwidth", "beam.convergence"] + ([f"detector.{detector}.sensor"] if r.get("sensor") else [])
+    psf = {"group": {"fitted": os.path.abspath(detector_file), "id": prov["id"], "held": held},
+           "core": params.quantity(float(a["core"]), "px", "fitted"),
+           "wing": params.quantity(float(a["wing"]), "px", "fitted"),
+           "fraction": params.quantity(float(a["fraction"]), "1", "fitted")}  # fmt: skip
+    tables = {"detector": {detector: {"psf": psf}}}
+    if not anri_start:  # what it held, from the options: written beside the fit
+        tables["beam"] = {"bandwidth": params.quantity(float(r["bandwidth"]), "1"),
+                          "convergence": params.quantity(list(r["convergence"]), "rad")}  # fmt: skip
+        if r.get("sensor"):
+            tables["detector"][detector]["sensor"] = params.quantity(list(r["sensor"]), "um")
+    folder = os.path.dirname(os.path.abspath(path))
+    head = f"# written by anri from the fit of the detector's response {os.path.abspath(detector_file)}"
+    if anri_start:
+        head += "\nbase = [" + json.dumps(os.path.relpath(start, folder)) + "]"
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(params.dumps_tables(tables, head))
     return path
 
 

@@ -10,6 +10,7 @@ import anri.maths.rotation
 from anri.calib.detector import find_spots, fit_response, spot_terms
 from anri.fwd.render import make_row, render_row
 from anri.io.imaged11 import geom_from_pars
+from tests.gonio import nscope_pars
 
 jax.config.update("jax_enable_x64", True)
 
@@ -30,7 +31,7 @@ def rendered_spots(n_max: int = 40, seed: int = 0) -> tuple:
     ubi = np.linalg.inv(U @ anri.crystal.structure.B_matrix(np.array([2.8665] * 3 + [90.0] * 3)))
     hkls = np.array([h for h in np.ndindex(7, 7, 7) if sum(h) % 2 == 0 and any(h)], float) - 3  # bcc, |h| <= 3
     hkls = hkls[np.abs(hkls).sum(1) > 0]
-    geom = geom_from_pars(PARS, 0.0, PARS["wavelength"] * BANDWIDTH / 2.3548, 1e-6, 1e-6, 0.5, 1.0,
+    geom = geom_from_pars(*nscope_pars(PARS), 0.0, PARS["wavelength"] * BANDWIDTH / 2.3548, 1e-6, 1e-6, 0.5, 1.0,
                           psf_mix=((1 - FRACTION, CORE), (FRACTION, WING)), sensor=(1 / SENSOR[0], SENSOR[1]))  # fmt: skip
     omega = np.arange(0.025, 180, 0.05)
     shape = (2162, 2068)

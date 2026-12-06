@@ -61,28 +61,48 @@ Read options and signatures from the installed code, never from memory: `python 
 ## 2. The indexer: stages in order, choices at decision points
 
 ```
-python -m anri.index histogram <analysisroot> <sample> <dataset>   # -> <sample>_<dataset>_histogram.h5
+python -m anri.index histogram <analysisroot> <sample> <dataset> --instrument ESRF_ID11_NSCOPE --omega rot --dty dty
+                                                                  # -> <sample>_<dataset>_histogram.h5
 python -m anri.index search <sample>_<dataset>_histogram.h5         # -> ..._search.h5
 python -m anri.index filter <sample>_<dataset>_search.h5            # -> ..._filter.h5
 python -m anri.index fit <sample>_<dataset>_filter.h5               # -> ..._fit.h5
 python -m anri.index populations <sample>_<dataset>_fit.h5          # -> ..._populations.h5, _entries.npz, _tmap.h5
 ```
 
-The dataset is ImageD11's layout: `{analysisroot}/{sample}/{sample}_{dataset}/{sample}_{dataset}_dataset.h5`, with
-the geometry from its `pars.json` (`--parfile`). The phases are one table, name to CIF, that every stage of every
-command shares: `[phases]` in the parameter file (`Ni = "Ni.cif"`), or `--phases Ni=Ni.cif,TiN=TiN.cif`; the first is
+The dataset is ImageD11's layout: `{analysisroot}/{sample}/{sample}_{dataset}/{sample}_{dataset}_dataset.h5`, which
+gives the scan only (frames, motors, sparse files). The geometry comes from an anri parameter file, always
+(`--parfile block.toml`, or `--params block.toml` when it has `[beam]` or `[detector]`): its `[beam]` (wavelength or
+energy, polarisation, spreads), its detector's table (pose, pixel size, o-matrix, distortion `spatial`, `mask`, by
+path and sha256, thresholds) and the stages' offsets `[gonio.offsets]`, the `dty` stage's offset being -y0. Nothing
+of the geometry comes from the DataSet or from ImageD11's files: not its `pars.json`, distortion files, mask or y0 (a
+file with no offset on `dty` has no y0 yet: give the fit's `--y0`, a number or `pairs`). The stages refuse ImageD11's
+files. Experiments with several optics
+(Si nanolenses and Al CRLs) keep a file per optics (`[beam]` convergence and fwhm) and a calibration on each; a
+block's file names its own as its base. Convert ImageD11's files once, the only way in, with `python -m anri.io import pars.json --length-unit um --detector
+eiger --instrument ESRF_ID11_NSCOPE --omega rot --dty dty --dataset <..._dataset.h5> --out block.toml` (ask the human
+for the length unit, never guess it; `--centre-offset` for a pyFAI corner file), and back with `python -m anri.io
+export`. The goniometer is never read from the files: ask the human which
+station measured the scan and give its instrument and the names of the stages the scan turns and moves across the
+beam, `--instrument ESRF_ID11_NSCOPE --omega rot --dty dty` (TDXRD: `--omega diffrz --dty diffty`; ID03: `--omega omega
+--dty diffty`; or an instrument file). On import ImageD11's wedge and chi become that instrument's offsets, and every stage
+file records the instrument, so later stages and the calibration read it back. In a parameter file (`--params`) they are `[gonio]`'s
+`instrument` (a built-in name, or an instrument file's path relative to the parameter file), `omega` and `dty`, best
+written once in the station's base file. The phases are one table, name to CIF, that every stage of every command
+shares: `[phases]` in the parameter file (`Ni = "Ni.cif"`, a path relative to that file), or
+`--phases Ni=Ni.cif,TiN=TiN.cif`; the first is
 the main phase, and the one indexed unless `--phase` names another. Each CIF is the phase's only source of lattice,
 space group and structure: never override a lattice, write a new CIF (`anri.io.phases.write_cif`). Ask the human for
-the CIFs; a `.par` may stand in for a missing one (`|F|^2 = 1`, no absorption), and with no table the phases of
-`pars.json` are used. `run` does all five in one go, once the options are known.
+the CIFs; a `.par` may stand in for a missing one (`|F|^2 = 1`, no absorption). There is no default table: an import
+names ImageD11's `.par` cells, so replace them with the CIFs. `run` does all five in one go, once the options are known.
 
 Before indexing, fit each phase's lattice to the scan's powder pattern and index with the CIFs that writes
 (`python -m anri.index powder`, then `python -m anri.index lattice`; [index](references/index.md)): literature lattices
 are only approximate.
 
 If the geometry is only the motors' first guess, calibrate first ([calib](references/calib.md)): fit the powder
-rings on the dataset's own pixels (`python -m anri.calib rings`), index with the `pars.json` they give, fit the
-geometry on the fit stage's file (`python -m anri.calib fit`), and index again with the calibrated `pars.json`.
+rings on the dataset's own pixels (`python -m anri.calib rings`), write them as a parameter file (`python -m
+anri.calib params`) and index with it, fit the geometry on the fit stage's file (`python -m anri.calib fit`), and
+index again with its parameter file (`python -m anri.calib params` again).
 
 7. **An option is chosen by looking at the output of the stage before it.** y0 and the sample mask (fit options)
    are read off the histogram; the lit cut, eta cut and grid (search) off the histogram's lit map; the pruning cuts
@@ -138,8 +158,9 @@ geometry on the fit stage's file (`python -m anri.calib fit`), and index again w
 A first, cheap pass on a dataset, then the numbers behind the fit's choices. Paths are placeholders.
 
 ```bash
-timeout 900 python -m anri.index histogram /data/analysis S1 slice0 --rings 6 --gridstep 2 --check
-timeout 3600 python -m anri.index histogram /data/analysis S1 slice0 --rings 6 --gridstep 2 > histogram.log 2>&1
+timeout 900 python -m anri.index histogram /data/analysis S1 slice0 --instrument ESRF_ID11_NSCOPE --omega rot --dty dty --rings 6 --gridstep 2 --check
+timeout 3600 python -m anri.index histogram /data/analysis S1 slice0 --instrument ESRF_ID11_NSCOPE --omega rot --dty dty --rings 6 --gridstep 2 \
+    > histogram.log 2>&1
 python -m anri.index show S1_slice0_histogram.h5 --log
 ```
 

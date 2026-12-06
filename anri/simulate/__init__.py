@@ -1,7 +1,7 @@
 """Simulate scanning-3DXRD datasets from a map: three stages, each writing one HDF5 file with its provenance.
 
 :func:`stages.stage_prepare` turns a map (an ImageD11 TensorMap with any number of phases, or the indexer's entries)
-and the instrument (ID11's optics, or numbers) into map entries, reflections, structure factors, beam spreads and the
+and the instrument (its parameter file's beam and detector) into map entries, reflections, structure factors, beam spreads and the
 scan's motor positions. :func:`stages.stage_render` renders rows of the scan into sparse pixels
 (:func:`anri.fwd.render.render_phases`); rows split between jobs go to separate files. :func:`stages.stage_assemble`
 gathers them into an ImageD11 dataset that ``python -m anri.index`` reads. ``python -m anri.simulate`` runs them from the

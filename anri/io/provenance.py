@@ -69,6 +69,36 @@ def read_attrs(group: h5py.Group) -> dict:
     return out
 
 
+def write_gonio(h: h5py.File, gonio: dict) -> None:
+    """Store a scan's goniometer in a stage file, as the group ``gonio``.
+
+    Its attributes hold the instrument (its file as written), the names of the stages the scan turns (``omega``) and
+    moves across the beam (``dty``); the subgroup ``offsets`` holds the stages' offsets by name (degrees, micrometres).
+    """
+    g = h.create_group("gonio")
+    write_attrs(g, {"instrument": gonio["instrument"]["text"], "omega": gonio["omega"], "dty": gonio["dty"]})
+    write_attrs(g.create_group("offsets"), {k: float(v) for k, v in gonio["offsets"].items()})
+
+
+def read_gonio(path: str) -> dict:
+    """Read the goniometer :func:`write_gonio` stored in a stage file (one without it is refused).
+
+    Returns the description :func:`anri.geom.instrument.gonio_frame` takes: "instrument" (parsed), "omega", "dty"
+    and "offsets".
+    """
+    from anri.geom.instrument import parse
+
+    with h5py.File(path, "r") as h:
+        if "gonio" not in h:
+            stage = h["provenance"].attrs.get("stage", "stage") if "provenance" in h else "stage"
+            msg = f"{path} holds no goniometer (written by an older {stage} stage): run that stage again"
+            raise ValueError(msg)
+        g = read_attrs(h["gonio"])
+        offsets = read_attrs(h["gonio/offsets"])
+    return {"instrument": {**parse(g["instrument"]), "text": g["instrument"]}, "omega": g["omega"], "dty": g["dty"],
+            "offsets": {k: float(v) for k, v in offsets.items()}}  # fmt: skip
+
+
 def write_provenance(
     h: h5py.File,
     stage: str,
@@ -283,7 +313,8 @@ def command_line(parser: argparse.ArgumentParser, command: str, positionals: lis
     """Return the command line that gives a stage its recorded options again: the program, command and arguments.
 
     Each option is the subcommand's ``--name`` (``_`` as ``-``), or its option whose dest is the name; a flag the
-    command line can only turn off (``--no-name``) is given when the option is False. A list is given as its option
+    command line can only turn off (``--no-name``) is given when the option is False, and one with both
+    (``--name``, ``--no-name``) either way. A list is given as its option
     takes it: separate values (``nargs``), the flag once per value (``append``), or comma-separated (one value; a
     one-item list keeps its comma, ``9,``, so that the command can tell it from a number).
 
@@ -310,6 +341,9 @@ def command_line(parser: argparse.ArgumentParser, command: str, positionals: lis
     out = [*parser.prog.split(), command, *(str(x) for x in positionals)]
     for k, v in options.items():
         off = "--no-" + k.replace("_", "-")
+        if isinstance(by_flag.get(off), argparse.BooleanOptionalAction):  # --name and --no-name: either way
+            out += ["--" + k.replace("_", "-") if v else off]
+            continue
         if off in by_flag:  # on by default; the command line can only turn it off
             out += [] if v else [off]
             continue
@@ -329,3 +363,9 @@ def command_line(parser: argparse.ArgumentParser, command: str, positionals: lis
         else:
             out += [flag, *values]
     return out
+
+
+def refuse_old(path: str, stage: str, what: str) -> None:
+    """Refuse a stage file written by an older anri, naming the stage to run again."""
+    msg = f"{path} was written by an older {stage} stage ({what}): run the {stage} stage again"
+    raise ValueError(msg)

@@ -5,6 +5,7 @@ import jax.numpy as jnp
 import numpy as np
 import sympy as sp
 
+from tests.gonio import nscope_frame, nscope_pars
 from tests.theory.common import (
     EPS,
     agree,
@@ -337,7 +338,7 @@ def test_tolerance_measured():
     r = reflections([a] * 3 + [90.0] * 3, 229, lam, 2 * np.sin(np.radians(9.0)) / lam)
     hkls = r["hkl"].astype(float)
     ring_tth, ring_j = np.unique(np.round(r["tth"], 6), return_inverse=True)
-    geom = {"wavelength": lam, "k_in_lab": np.array([1.0, 0, 0]), "wedge": 0.0, "chi": 0.0, "pol_factor": 1.0}
+    geom = {"wavelength": lam, "k_in_lab": np.array([1.0, 0, 0]), "frame": nscope_frame(), "pol_factor": 1.0}
     g = np.random.default_rng(0)
     U0 = random_rotations(200, g)
     with float64():
@@ -368,7 +369,7 @@ def test_grid_chance_code():
     rings["hw"] = np.full(len(rings["tth"]), 0.05)
     pars = {"y_center": 1024.0, "y_size": 75.0, "tilt_y": 0.0, "z_center": 1024.0, "z_size": 75.0, "tilt_z": 0.0,
             "tilt_x": 0.0, "distance": 150e3, "o11": 1, "o12": 0, "o21": 0, "o22": 1, "wavelength": 0.3}  # fmt: skip
-    geom = geom_from_pars(pars, 0.0, 0.0, 0.0, 0.0, sig_beam=0.5, voxel_size=1.0)
+    geom = geom_from_pars(*nscope_pars(pars), 0.0, 0.0, 0.0, 0.0, sig_beam=0.5, voxel_size=1.0)
     n_e, n_o = 720, 1440
     lit_map = rng(42).random((3, n_e, n_o)) < 0.05
     lit = {"table": lit_table(jnp.asarray(lit_map)), "om0": -180.0, "bins": (0.5, 0.25, n_e, n_o),

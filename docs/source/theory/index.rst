@@ -90,6 +90,8 @@ Calibration
 ===========
 
 20. :doc:`calibration`: the detector and beam geometry from powder rings, then from the indexed scan's peaks.
+21. :doc:`parameters`: how parameters are written (units, uncertainties, fitted groups), how parameter files build on
+    one another, and which parameters no measurement can separate.
 
 :doc:`references` lists every work cited.
 
@@ -118,6 +120,7 @@ Calibration
     populations
     phases
     calibration
+    parameters
 
 .. toctree::
     :hidden:
