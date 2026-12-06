@@ -516,7 +516,7 @@ def detector_pars(table: dict) -> dict:
             "o21": o21, "o22": o22}  # fmt: skip
 
 
-def gonio_offsets(gonio: dict, inst: dict, omega: str, tilt: str, dty: str | None = None) -> dict:
+def gonio_offsets(gonio: dict, inst: dict, omega: str, tilt: str | None = None, dty: str | None = None) -> dict:
     """Return an imported ``[gonio.axis]`` table as offsets of an instrument's stages by name (:eq:`frm-axis-tilt`).
 
     Parameters
@@ -528,8 +528,8 @@ def gonio_offsets(gonio: dict, inst: dict, omega: str, tilt: str, dty: str | Non
     inst
         The instrument (:func:`anri.geom.instrument.load`); its other stages are taken to read zero
     omega, tilt, dty
-        The names of the stages playing ω, the tilt below it that holds the axis's direction, and dty (for
-        ``axis.offset``; None to leave dty's offset out)
+        The names of the stages playing ω, the tilt below it that holds the axis's direction (None: the wedge,
+        :func:`anri.geom.instrument.axis_offsets`), and dty (for ``axis.offset``; None to leave dty's offset out)
 
     Returns
     -------
@@ -542,9 +542,7 @@ def gonio_offsets(gonio: dict, inst: dict, omega: str, tilt: str, dty: str | Non
     offset = float(value_in(axis["offset"], "um")) if "offset" in axis else 0.0
     got = instrument.axis_offsets(inst, value_in(axis["direction"], "1"), omega, tilt,
                                   dty if "offset" in axis else None, offset)  # fmt: skip
-    out = {tilt: quantity(got[tilt], "deg", "imported")}
-    if dty is not None and "offset" in axis:
-        out[dty] = quantity(got[dty], "um", "imported")
+    out = {k: quantity(v, "um" if k == dty else "deg", "imported") for k, v in got.items()}
     if "sample_turn" in axis:
         out[omega] = quantity(float(value_in(axis["sample_turn"], "deg")), "deg", "imported")
     return out

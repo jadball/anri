@@ -6,6 +6,7 @@ import pytest
 
 from anri.geom import detector, gonio
 from anri.io import dct, imaged11, params, pyfai
+from tests.gonio import nscope_frame
 
 
 def test_quantity_units():
@@ -188,9 +189,8 @@ def test_gonio_offsets(tmp_path):
     tables = imaged11.import_pars(pars, "mm", "d")
     offs = params.gonio_offsets(tables["gonio"], inst, "rot", "tilt_y", "dty")
     assert sorted(offs) == ["rot", "tilt_y"]  # ImageD11 gives no axis offset: y0 is the DataSet's
-    q = np.array(instrument.offsets(inst, {k: v["value"] for k, v in offs.items()}))
-    new = instrument.frame(inst, q, "rot", "dty")
-    old = imaged11.geometry_frame(-pars["wedge"], pars["chi"], 0.0)
+    new = instrument.frame(inst, {k: v["value"] for k, v in offs.items()}, "rot", "dty")
+    old = nscope_frame(-pars["wedge"], pars["chi"], 0.0)
     turns = [np.asarray(gonio.scan_rotation(new, om)) @ np.asarray(gonio.scan_rotation(old, om)).T
              for om in (0.0, 70.0, 200.0)]  # fmt: skip
     for Q in turns:

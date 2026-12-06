@@ -31,10 +31,12 @@ from anri.io.provenance import (
     check_out,
     command_line,
     read_attrs,
+    read_gonio,
     read_provenance,
     recorder,
     stage_path,
     write_attrs,
+    write_gonio,
     write_log,
     write_provenance,
     write_results,
@@ -209,7 +211,8 @@ def _tth_max(pars: dict, det_shape: tuple[int, int], margin_px: float = 10.0) ->
 
 # ------------------------------------------------------------------------------------------------------- 1. prepare
 def stage_prepare(
-    map_file: str, pars_file: str | None, out: str, *, dataset: str | None = None, remap: dict | None = None,
+    map_file: str, pars_file: str | None, out: str, *, instrument: str | None = None, omega: str | None = None,
+    dty: str | None = None, dataset: str | None = None, remap: dict | None = None,
     phases: str | dict | None = None, optics: str = "al-crl", divergence: float | None = None,
     bandwidth: float = BANDWIDTH, beam: str = "pencil", beam_size: tuple | None = None,
     beam_fwhm: float | None = None, beam_z: float | None = None, layer: int | None = None, psf: float = 0.5,
@@ -232,6 +235,12 @@ def stage_prepare(
         ImageD11 geometry: a ``.par`` file, or a ``pars.json`` (None: the dataset's)
     out
         Output file
+    instrument
+        The station's instrument: a key of ``anri.geom.instrument.INSTRUMENTS`` (e.g. NSCOPE) or the path of an
+        instrument file. Required, never inferred: the parameters' wedge and chi become its stages' offsets
+        (:func:`anri.io.imaged11.gonio_from_pars`)
+    omega, dty
+        The names of its stages the scan turns and moves across the beam. Required
     dataset
         An ImageD11 DataSet to simulate: its scan (every frame's omega and dty, with dty's motion within each row read
         from the sparse file), its detector's shape and, unless given, its y0 and geometry replace omega_range,
@@ -313,7 +322,8 @@ def stage_prepare(
     """
     import anri.io.phases as io_phases
     from anri.crystal.structure import reflections
-    from anri.io.imaged11 import motor_grid, read_dataset, read_frame_dty, read_geometry
+    from anri.geom.instrument import load as load_instrument
+    from anri.io.imaged11 import gonio_from_pars, motor_grid, read_dataset, read_frame_dty, read_geometry
     from anri.maths.utils import fwhm_to_sigma
 
     log, lines = recorder(log)
@@ -333,7 +343,11 @@ def stage_prepare(
     if beam not in ("pencil", "box"):
         msg = f'beam must be "pencil" or "box", not {beam!r}'
         raise ValueError(msg)
-    options = {"map": os.path.abspath(map_file), "pars": os.path.abspath(pars_file), "optics": optics,
+    if instrument is None or omega is None or dty is None:
+        msg = "give instrument, omega and dty (the stages the scan turns and moves across the beam): never inferred"
+        raise ValueError(msg)
+    options = {"map": os.path.abspath(map_file), "pars": os.path.abspath(pars_file), "instrument": instrument,
+               "omega": omega, "dty": dty, "optics": optics,
                "divergence": divergence, "bandwidth": bandwidth, "beam": beam,
                "beam_size": None if beam_size is None else list(beam_size), "beam_fwhm": beam_fwhm,
                "beam_z": beam_z, "layer": layer, "psf": psf,
@@ -355,6 +369,7 @@ def stage_prepare(
         msg = "beam_z is for a box beam lower than the map: give beam_size, and no layer"
         raise ValueError(msg)
     pars = read_geometry(pars_file)
+    gonio, _ = gonio_from_pars(pars, load_instrument(instrument), omega, dty)  # wedge and chi as its offsets
     wl = float(pars["wavelength"])
     voxel, heights = map_layers(map_file)
     z_range = None
@@ -417,26 +432,26 @@ def stage_prepare(
     if beam == "box":
         size = (2 * radius + 2 * voxel, float(np.ptp(z)) + 3 * voxel) if beam_size is None else beam_size
     if ds is None and beam == "box":
-        omega, dty = motor_grid(tuple(omega_range), omega_step, (y0, y0), 1.0)
+        om, dy = motor_grid(tuple(omega_range), omega_step, (y0, y0), 1.0)
     elif ds is None:
         n_side = int(np.ceil((radius + margin * fwhm) / ystep))
-        omega, dty = motor_grid(tuple(omega_range), omega_step, (y0 - n_side * ystep, y0 + n_side * ystep), ystep)
+        om, dy = motor_grid(tuple(omega_range), omega_step, (y0 - n_side * ystep, y0 + n_side * ystep), ystep)
     else:  # the dataset's own frames
-        omega, dty = np.asarray(ds["omega"], float), read_frame_dty(ds)
-        omega_step = float(np.median(np.diff(omega[0])))
+        om, dy = np.asarray(ds["omega"], float), read_frame_dty(ds)
+        omega_step = float(np.median(np.diff(om[0])))
     if isinstance(mu, (int, float)) and len(map_phases) > 1:
         msg = "several phases: give mu per phase, as {name: value} (--mu NAME=VALUE)"
         raise ValueError(msg)
     shape = (f"box beam {size[0]:g} x {size[1]:g}, edges FWHM {fwhm:g}, {'cubes' if voxel_3d else 'columns'}"
              if size is not None else f"beam FWHM {fwhm:g}")  # fmt: skip
-    log(f"map {map_file}: {len(map_phases)} phase(s), voxel {voxel:g}, sample radius {radius:.4g}; scan {omega.shape[0]} "
-        f"rows of {ystep:g} x {omega.shape[1]} frames of {omega_step:g} deg; {shape}, convergence {div:g} "
+    log(f"map {map_file}: {len(map_phases)} phase(s), voxel {voxel:g}, sample radius {radius:.4g}; scan {om.shape[0]} "
+        f"rows of {ystep:g} x {om.shape[1]} frames of {omega_step:g} deg; {shape}, convergence {div:g} "
         f"rad ({optics if divergence is None else 'given'}), bandwidth {bandwidth:g} FWHM; 2theta up to {tth:.2f} "
         f"deg")  # fmt: skip
 
     resolved = {"wavelength": wl, "voxel_size": voxel, "dty_step": ystep, "beam_fwhm": fwhm, "divergence": div,
                 "sig_wavelength": wl * fwhm_to_sigma(bandwidth), "sig_beam": fwhm_to_sigma(fwhm), "tth_max": tth,
-                "n_rows": omega.shape[0], "n_frames": omega.shape[1], "sample_radius": radius,
+                "n_rows": om.shape[0], "n_frames": om.shape[1], "sample_radius": radius,
                 "phases": [p["name"] for p in map_phases], "voxel_3d": bool(voxel_3d)}  # fmt: skip
     if size is not None:
         resolved.update({"width_beam": float(size[0]), "width_beam_v": float(size[1]),
@@ -474,7 +489,8 @@ def stage_prepare(
         write_provenance(h, "prepare", None, options, resolved, command)
         io_phases.write(h, loaded)
         write_attrs(h.create_group("pars"), pars)
-        h["scan/omega"], h["scan/dty"] = omega, dty
+        write_gonio(h, gonio)
+        h["scan/omega"], h["scan/dty"] = om, dy
         if mu_grid is not None:
             h["absorption/mu_map"] = mu_grid
         for p in map_phases:
@@ -509,9 +525,10 @@ def load_prepare(path: str) -> dict:
     -------
     dict
         "phases" [(entries, hkls, F2), ...], "names", "cells" (ImageD11 lattice parameters per phase), "geom"
-        (:func:`anri.io.imaged11.geom_from_pars`), "omega", "dty", "det_shape", "pars", "prov"
+        (:func:`anri.io.imaged11.geom_from_pars`), "gonio" (the goniometer: :func:`anri.io.imaged11.gonio_from_pars`),
+        "omega", "dty", "det_shape", "pars" (as read), "prov"
     """
-    from anri.io.imaged11 import cell_from_lattice, geom_from_pars
+    from anri.io.imaged11 import cell_from_lattice, geom_from_pars, gonio_from_pars
 
     prov = read_provenance(path)
     o, r = prov["options"], prov["resolved"]
@@ -533,12 +550,15 @@ def load_prepare(path: str) -> dict:
         mus = dict(v.split("=", 1) for v in r.get("mu") or [])
         mu = np.array([float(mus[n]) for n in r["phases"]]) if mus else None
         phases = add_absorption(phases, r["voxel_size"], mu, mu_map)
-    geom = geom_from_pars(pars, o["y0"], r["sig_wavelength"], r["divergence"], r["divergence"], r["sig_beam"],
+    gonio = read_gonio(path)
+    _, pars_g = gonio_from_pars(pars, gonio["instrument"], gonio["omega"], gonio["dty"])  # the detector turned by chi
+    geom = geom_from_pars(pars_g, gonio, o["y0"], r["sig_wavelength"], r["divergence"], r["divergence"], r["sig_beam"],
                           r["voxel_size"], pol_factor=o["pol_factor"], sig_psf=o["psf"], psf_mix=_psf_mix(o),
                           sensor=None if o.get("sensor") is None else (1.0 / o["sensor"][0], o["sensor"][1]),
                           width_beam=r.get("width_beam", 0.0), sig_beam_v=r.get("sig_beam_v", 0.0),
                           width_beam_v=r.get("width_beam_v", 0.0), voxel_3d=r.get("voxel_3d", False))  # fmt: skip
-    return {"phases": phases, "names": r["phases"], "cells": cells, "geom": geom, "omega": omega, "dty": dty,
+    return {"phases": phases, "names": r["phases"], "cells": cells, "geom": geom, "gonio": gonio, "omega": omega,
+            "dty": dty,
             "det_shape": tuple(o["det_shape"]), "pars": pars, "prov": prov}  # fmt: skip
 
 

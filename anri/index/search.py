@@ -23,7 +23,6 @@ from anri.diffract.factors import lorentz, polarisation
 from anri.diffract.scatter import k_out_to_tth_eta
 from anri.fwd.peak import hkl_to_k_omega
 from anri.geom.gonio import wrap_omega
-from anri.io.imaged11 import geometry_frame
 
 from .data import coverage_at, eta_bin, lit_table, omega_bin, scan_bins
 
@@ -46,7 +45,7 @@ def predict(
     hkls
         [Nh, 3] reflections
     geom
-        Geometry dict with "wavelength", "k_in_lab", "wedge", "chi" and "pol_factor"; optionally "lorentz" and
+        Geometry dict with "wavelength", "k_in_lab", "frame" and "pol_factor"; optionally "lorentz" and
         "polarisation" (1 or 0, default 1: whether the intensity has that factor, as the histogram stage's
         ``intensity`` sets them)
 
@@ -59,7 +58,7 @@ def predict(
     """
     ubi = U_B_to_UBI(U, B)
     use_l, use_p = geom.get("lorentz", 1.0), geom.get("polarisation", 1.0)
-    frame = geometry_frame(geom["wedge"], geom["chi"], 0.0)  # directions only: y0 does not enter
+    frame = geom["frame"]  # directions only: y0 does not enter
     rot_axis = jnp.asarray(frame["R_L"], U.dtype)[:, 2]  # the omega axis in the lab
 
     def one(u: jax.Array, h: jax.Array, e: jax.Array) -> tuple:

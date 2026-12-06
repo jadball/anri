@@ -13,6 +13,7 @@ import anri.index as ix
 import anri.io
 import anri.maths.rotation
 import anri.simulate
+from tests.gonio import ROLES, nscope_frame, nscope_pars
 
 PARS = {
     "y_center": 1049.9, "y_size": 75.0, "tilt_y": 0.0, "z_center": 1116.5, "z_size": 75.0, "tilt_z": 0.0,
@@ -26,7 +27,7 @@ E32 = float(np.finfo(np.float32).eps)
 
 def geometry(sig_beam=0.5):
     g = anri.io.imaged11.geom_from_pars(
-        PARS, 0.0, PARS["wavelength"] * 1e-4, 5e-5, 5e-5, sig_beam=sig_beam, voxel_size=1.0
+        *nscope_pars(PARS), 0.0, PARS["wavelength"] * 1e-4, 5e-5, 5e-5, sig_beam=sig_beam, voxel_size=1.0
     )
     return {
         k: jnp.asarray(v, jnp.float32) if np.issubdtype(np.asarray(v).dtype, np.floating) else v for k, v in g.items()
@@ -296,8 +297,7 @@ class TestOccupancy(unittest.TestCase):
         from anri.crystal.lattice import U_B_to_UBI
         from anri.diffract.factors import lorentz, polarisation
         from anri.fwd.peak import hkl_to_k_omega
-        from anri.io.imaged11 import geometry_frame
-
+        
         c, B, _ = iron()
         rings = ix.data.ring_table(*c, PARS["wavelength"], 2)
         U = jnp.asarray(rotations(2, 1))
@@ -305,7 +305,7 @@ class TestOccupancy(unittest.TestCase):
         hkls = jnp.asarray(rings["hkls"])
         _, _, ok, lp = ix.search.predict(U, jnp.asarray(B, jnp.float32), hkls, geom)
         ubi = U_B_to_UBI(U[:1], jnp.asarray(B, jnp.float32))[0]  # as predict builds it
-        frame = geometry_frame(geom["wedge"], geom["chi"], 0.0)
+        frame = geom["frame"]
         k_in, k_out, _, _ = hkl_to_k_omega(ubi, hkls[0], 1.0, geom["wavelength"], geom["k_in_lab"], 0.0, 0.0, frame)
         axis = frame["R_L"][:, 2]
         L, P = float(lorentz(k_in, k_out, axis)), float(polarisation(k_in, k_out, geom["pol_factor"]))
@@ -475,13 +475,13 @@ class TestOccupancy(unittest.TestCase):
         rng = np.random.default_rng(3)
         pos = jnp.asarray(np.column_stack([rng.uniform(-5, 5, (6, 2)), np.zeros(6)]), jnp.float32)
         om = jnp.asarray(rng.uniform(-180, 180, (6, 1, 1)), jnp.float32)
-        frame = anri.io.imaged11.geometry_frame(wedge, chi, y0)
+        frame = nscope_frame(wedge, chi, y0)
         dty = anri.geom.gonio.find_dty_for_beam_xy(pos[:, None, None, :], k, om, frame)[:, 0, 0]
         for v, o, d in zip(pos, om[:, 0, 0], dty):
             across = anri.geom.beam.beam_offsets(anri.geom.gonio.scan_to_lab(v, frame, o, d), k)[0]
             self.assertAlmostEqual(float(across), 0.0, places=4)  # the renderer's beam passes through the voxel
-        scan = {"y0": y0, "dty0": -10.0, "ystep": 1.0, "n_rows": 21, "om0": -180.0, "k_in_lab": k, "wedge": wedge,
-                "chi": chi}  # fmt: skip
+        scan = {"y0": y0, "dty0": -10.0, "ystep": 1.0, "n_rows": 21, "om0": -180.0, "k_in_lab": k,
+                "frame": frame}  # fmt: skip
         one = jnp.ones((6, 1, 1))
         idx, wt = ix.occupancy.system(one * 10.0, om, one > 0, one, jnp.asarray([0]), pos, scan, 1.0, 1.0, 360, 360)
         rows = np.asarray(idx) % 21
@@ -692,7 +692,7 @@ class TestFitStage(unittest.TestCase):
             )  # fmt: skip (spots of 1-2 pixels: see test_two_grains)
             parfile = anri.io.imaged11.write_pars(os.path.join(tmp, "pars"), PARS, {"Fe": cell})
             anri.io.imaged11.write_dataset(sparse, tmp, "fe", "half", y0=0.0, parfile=parfile)
-            hist = ix.stages.stage_histogram(tmp, "fe", "half", os.path.join(tmp, "h.h5"), rings=3, log=quiet)
+            hist = ix.stages.stage_histogram(tmp, "fe", "half", os.path.join(tmp, "h.h5"), **ROLES, rings=3, log=quiet)
             # load_histogram: the data as recorded, or the fit's data with the bins out of reach zeroed (idx-reachable)
             raw, fit_data = ix.stages.load_histogram(hist), ix.stages.load_histogram(hist, etacut=0.3)
             with h5py.File(hist, "r") as h:
@@ -705,7 +705,7 @@ class TestFitStage(unittest.TestCase):
             np.testing.assert_array_equal(np.asarray(fit_data["H"]), want.reshape(-1))
             self.assertEqual(ix.data.scan_bins(sc), (1.0, 1.0, 360, sc["n_o"] // 4))  # the defaults, recorded
             # other bins and intensity model: recorded, and the histograms sized by them
-            other = ix.stages.stage_histogram(tmp, "fe", "half", os.path.join(tmp, "h2.h5"), rings=3, bins=(1.0, 0.5),
+            other = ix.stages.stage_histogram(tmp, "fe", "half", os.path.join(tmp, "h2.h5"), **ROLES, rings=3, bins=(1.0, 0.5),
                                               fit_factor=(3, 2), intensity="none", log=quiet)  # fmt: skip
             d2 = ix.stages.load_histogram(other)
             b2 = ix.data.scan_bins(d2["scan"])
@@ -714,7 +714,7 @@ class TestFitStage(unittest.TestCase):
             self.assertEqual(d2["H_lit"].size, d2["n_rings"] * 360 * d2["scan"]["n_o"])
             self.assertEqual((float(d2["geom"]["lorentz"]), float(d2["geom"]["polarisation"])), (0.0, 0.0))
             with self.assertRaises(ValueError):  # 360 deg must be whole fit bins
-                ix.stages.stage_histogram(tmp, "fe", "half", os.path.join(tmp, "h3.h5"), rings=3, bins=(1.0, 0.5),
+                ix.stages.stage_histogram(tmp, "fe", "half", os.path.join(tmp, "h3.h5"), **ROLES, rings=3, bins=(1.0, 0.5),
                                           fit_factor=(7, 1), log=quiet)  # fmt: skip
             with h5py.File(other, "r+") as h:  # a file from before the bins were recorded is refused
                 del h["scan"].attrs["b_e"]
@@ -933,7 +933,7 @@ class TestHalfScanReconstruction(unittest.TestCase):
         p = 2 * np.sqrt(np.maximum(R0**2 - rows**2, 0.0))  # the disc's projection, at every omega
         H = np.expm1(np.tile(p, (n_o, 1)))  # reconstruct takes log1p of its histogram
         scan = {"y0": 0.0, "dty0": rows[0], "ystep": 1.0, "n_rows": len(rows), "om0": 0.0,
-                "k_in_lab": jnp.array([1.0, 0.0, 0.0]), "wedge": 0.0, "chi": 0.0}  # fmt: skip
+                "k_in_lab": jnp.array([1.0, 0.0, 0.0]), "frame": nscope_frame()}  # fmt: skip
         nr = 51
         rec = ix.mask.reconstruct(H.ravel(), 1, 1, n_o, scan, 0.5, nr)
         r = np.hypot(*np.asarray(anri.geom.scan.recon_positions(nr, 1.0))[:, :2].T).reshape(nr, nr)
@@ -1038,9 +1038,8 @@ class TestDiscMask(unittest.TestCase):
         import jax.numpy as jnp
 
         from anri.geom.gonio import find_dty_for_beam_xy
-        from anri.io.imaged11 import geometry_frame
-
-        frame = geometry_frame(0.0, 0.0, 0.0)
+        
+        frame = nscope_frame(0.0, 0.0, 0.0)
         scan = {"y0": 0.0, "dty0": -20.0, "ystep": 1.0, "n_rows": 41, "om0": -90.0}
         nr, n_o, b_o = ix.mask.voxel_grid(scan, 0.0), 180, 1.0
         pos = np.asarray(anri.geom.scan.recon_positions(nr, 1.0))
@@ -1440,13 +1439,13 @@ class TestPhases(unittest.TestCase):
             mask_file = os.path.join(tmp, "sample_mask.npz")
             ix.mask.save_mask(mask_file, sample, 1.0)
             table = {"Fe": cif, "Cu": os.path.join(tmp, "pars", "Cu.par")}  # Cu without a CIF: its .par
-            out = ix.stages.stage_phases(tmp, "fe", "full", os.path.join(tmp, "p.h5"), phases=table, mask=mask_file,
+            out = ix.stages.stage_phases(tmp, "fe", "full", os.path.join(tmp, "p.h5"), **ROLES, phases=table, mask=mask_file,
                                          tth_max=12.0, log=lambda m: None)  # fmt: skip
             with h5py.File(out, "r") as h:  # no volume outside the mask
                 self.assertEqual(float(np.abs(h["rho"][()][:, ~h["mask"][()]]).max()), 0.0)
                 self.assertEqual(int(h["mask"][()].sum()), int(sample.sum()))
             # the powder stage reads the detector the same way (the shared helper), check only
-            self.assertEqual(ix.stages.stage_powder(tmp, "fe", "full", phase="Fe", check=True, log=lambda m: None), "")
+            self.assertEqual(ix.stages.stage_powder(tmp, "fe", "full", **ROLES, phase="Fe", check=True, log=lambda m: None), "")
             prov = anri.io.provenance.read_provenance(out)
             self.assertEqual(prov["options"]["phases"], [f"{k}={v}" for k, v in table.items()])
             with h5py.File(out, "r") as h:  # what was read, in the provenance

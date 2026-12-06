@@ -6,7 +6,6 @@ import sympy as sp
 
 from anri.crystal import lattice
 from anri.geom import beam, detector, gonio, instrument
-from anri.io import imaged11
 from anri.maths import rotation
 from anri.maths.utils import float64
 from tests.theory.common import (
@@ -167,25 +166,6 @@ def test_stack_inverse():
     lab = stack(v, om, w, ch, dty, y0)
     back = rz(om).T * rx(ch).T * ry(w).T * (lab - sp.Matrix([0, dty - y0, 0]))
     assert is_zero(back - v)
-
-
-def test_stack_code():
-    v = vec("v")
-    om, w, ch, dty, y0 = sp.symbols("omega w chi dty y0", real=True)
-    lab = stack(v, sp.rad(om), sp.rad(w), sp.rad(ch), dty, y0)
-    r = rng(3)
-    for _ in range(3):
-        vals = dict(zip(v, r.normal(size=3) * 100))
-        vals.update(
-            {om: r.uniform(-180, 180), w: r.uniform(-2, 2), ch: r.uniform(-2, 2), dty: r.normal(), y0: r.normal()}
-        )
-        vs = np.array([vals[s] for s in v])
-        lv = ev(lab, vals)
-        t = tol(np.abs(lv).max() + np.abs(vs).max())  # rotations keep lengths: terms no larger than |v| + |dty - y0|
-        with float64():  # frm-reduce's frame of ImageD11's stack: the scanned axis is z, so P is not applied
-            frame = imaged11.geometry_frame(vals[w], vals[ch], vals[y0])
-        agree(lv, gonio.scan_to_lab, vs, frame, vals[om], vals[dty], **t)
-        agree(vs, gonio.scan_to_sample, lv, frame, vals[om], vals[dty], **t)
 
 
 # The general stack (frm-stage, frm-gonio): a rigid motion is a pair (R, t), v -> R v + t.
@@ -473,7 +453,7 @@ def test_instruments():
 
 def test_instruments_code():
     """The instruments: instrument.readings (every other motor read as zero, or not given) plus those offsets by stage
-    name (instrument.offsets), through instrument.frame, with scan_to_lab, against frm-stack."""
+    name, through instrument.frame (and gonio_frame, with y0), with scan_to_lab, against frm-stack."""
     v = vec("v")
     om, w, ch, dty, y0 = sp.symbols("omega w chi dty y0", real=True)
     lab = stack(v, sp.rad(om), sp.rad(w), sp.rad(ch), dty, y0)
@@ -490,13 +470,18 @@ def test_instruments_code():
             coords = _stack_coords(inst, SCANS[name], 0, vals[w], vals[ch], -vals[y0])
             by_name = {st["name"]: float(c) for st, c in zip(inst["stages"], coords) if c != 0}
             with float64():
-                q = np.zeros(len(coords)) if positions is None else instrument.readings(inst, positions, SCANS[name])
-                frame = instrument.frame(inst, q + np.asarray(instrument.offsets(inst, by_name)), *SCANS[name])
+                read = {} if positions is None else instrument.readings(inst, positions, SCANS[name])
+                frame = instrument.frame(inst, {k: read.get(k, 0.0) + by_name.get(k, 0.0) for k in {*read, *by_name}},
+                                         *SCANS[name])  # fmt: skip
+                desc = {"instrument": inst, "omega": SCANS[name][0], "dty": SCANS[name][1], "readings": read,
+                        "offsets": {k: c for k, c in by_name.items() if k != SCANS[name][1]}}  # fmt: skip
+                frame_g = instrument.gonio_frame(desc, vals[y0])
             # a stage at zero is exact (Rodrigues at 0 is I; a translation by 0 adds 0), so as test_reduce_code with
             # the four stages of frm-stack: 16 ulps a stage, and scan_to_lab's three products
             t_ = tol(np.abs(lv).max() + np.abs(vs).max(), 16 * (4 + 2))
-            agree(lv, gonio.scan_to_lab, vs, frame, vals[om], vals[dty], **t_)
-            agree(vs, gonio.scan_to_sample, lv, frame, vals[om], vals[dty], **t_)
+            for f in (frame, frame_g):
+                agree(lv, gonio.scan_to_lab, vs, f, vals[om], vals[dty], **t_)
+                agree(vs, gonio.scan_to_sample, lv, f, vals[om], vals[dty], **t_)
 
 
 def test_axis_tilt():

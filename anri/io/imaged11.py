@@ -87,61 +87,38 @@ def detector_from_pars(pars: dict) -> dict:
     }
 
 
-def gonio_from_pars(pars: dict, y0: float) -> dict:
-    """Goniometer geometry from ImageD11 parameters.
+def gonio_from_pars(pars: dict, inst: dict, omega: str, dty: str) -> tuple[dict, dict]:
+    """Return a scan's goniometer from ImageD11 parameters, as offsets of an instrument's stages (:eq:`par-imaged11-chi`).
+
+    ImageD11's wedge and chi tilt its rotation axis; anri's lab puts that axis in the plane of the beam and the
+    instrument's axis (:eq:`par-lab`), so chi becomes a turn of the detector about the beam (its tilt_x), and the axis
+    a tilt of the instrument's wedge stage (:func:`anri.geom.instrument.axis_offsets`) and a turn of the sample, the
+    ``omega`` stage's offset (:func:`anri.io.params.gonio_offsets`). Lengths are read as micrometres.
 
     Parameters
     ----------
     pars
-        ImageD11 parameters: ``wedge`` and ``chi`` (degrees, default 0) and ``omegasign`` (default 1).
-        ImageD11's wedge has the opposite sign to anri's, so the returned ``wedge`` is ``-pars["wedge"]``.
-    y0
-        dty at which the rotation axis is in the beam
+        ImageD11 parameters (``wedge``, ``chi``, ``omegasign`` and the detector's)
+    inst
+        The instrument (:func:`anri.geom.instrument.load`): chosen, never read from the files
+    omega, dty
+        The names of its stages the scan turns and steps
 
     Returns
     -------
-    gonio: dict
-        "wedge", "chi" (degrees, anri convention) and "y0"
+    gonio, pars: dict, dict
+        The scan's description for :func:`anri.geom.instrument.gonio_frame` ("instrument", "omega", "dty",
+        "offsets"; no dty offset: y0 is the DataSet's), and the parameters with the detector turned (tilt_x) and wedge
+        and chi zero, for :func:`geom_from_pars`
     """
-    if float(pars.get("omegasign", 1.0)) != 1.0:
-        msg = "omegasign != 1 is not supported"
-        raise ValueError(msg)
-    return {
-        "wedge": -float(pars.get("wedge", 0.0)),  # ImageD11's wedge is a left-handed rotation; anri's is right-handed
-        "chi": float(pars.get("chi", 0.0)),
-        "y0": y0,
-    }
+    from anri.io import params
 
-
-# ImageD11's goniometer, as its parameter files describe it (frm-stack): dty along y, then wedge about y (in anri's sign:
-# ImageD11's own wedge is about -y, so gonio_from_pars negates it), chi about x and omega about z, pivots at the origin.
-# Not a beamline's instrument: the stack an ImageD11 geometry's wedge, chi and y0 are offsets of.
-INSTRUMENT = anri.geom.instrument.check({"name": "ImageD11", "stages": [
-    {"motor": "dty", "kind": "translation", "axis": [0, 1, 0]},
-    {"name": "wedge", "kind": "rotation", "axis": [0, 1, 0]},
-    {"name": "chi", "kind": "rotation", "axis": [1, 0, 0]},
-    {"motor": "omega", "kind": "rotation", "axis": [0, 0, 1]},
-]})  # fmt: skip
-
-
-def geometry_frame(wedge: ArrayLike, chi: ArrayLike, y0: ArrayLike) -> dict:
-    """Return the scan's frame of an ImageD11 geometry: :data:`INSTRUMENT` with these offsets (:eq:`frm-stack`).
-
-    Parameters
-    ----------
-    wedge, chi
-        Degrees, in anri's sign (:func:`gonio_from_pars`)
-    y0
-        The dty reading at which the untilted rotation axis crosses the beam
-
-    Returns
-    -------
-    frame: dict
-        As :func:`anri.geom.instrument.frame`: ``R_L`` is ``W C``, ``t_L`` is ``(0, -y0, 0)``, ``d`` is y and ``A`` the
-        identity
-    """
-    q = anri.geom.instrument.offsets(INSTRUMENT, {"dty": -jnp.asarray(y0), "wedge": wedge, "chi": chi})
-    return anri.geom.instrument.frame(INSTRUMENT, q, "omega", "dty")
+    axis = inst["stages"][anri.geom.instrument.index(inst, omega)]["axis"]
+    tables = import_pars(pars, "um", "d", axis=axis)
+    offs = params.gonio_offsets(tables["gonio"], inst, omega)
+    gonio = {"instrument": inst, "omega": omega, "dty": dty, "offsets": {k: v["value"] for k, v in offs.items()}}
+    tilt_x = params.detector_pars(tables["detector"]["d"])["tilt_x"]
+    return gonio, {**pars, "tilt_x": tilt_x, "wedge": 0.0, "chi": 0.0}
 
 
 def beam_from_pars(pars: dict, k_in_lab: ArrayLike | None = None) -> dict:
@@ -166,6 +143,7 @@ def beam_from_pars(pars: dict, k_in_lab: ArrayLike | None = None) -> dict:
 
 def geom_from_pars(
     pars: dict,
+    gonio: dict,
     y0: float,
     sig_wavelength: float,
     sig_ky: float,
@@ -185,16 +163,18 @@ def geom_from_pars(
 ) -> dict:
     """Build the geometry dict for :func:`anri.fwd.render.render_row` from ImageD11 parameters.
 
-    Combines :func:`beam_from_pars`, :func:`gonio_from_pars` and :func:`detector_from_pars` with the spreads
-    the renderer needs.
+    Combines :func:`beam_from_pars`, the scan's frame (:func:`anri.geom.instrument.gonio_frame`) and
+    :func:`detector_from_pars` with the spreads the renderer needs.
 
     Parameters
     ----------
     pars
-        ImageD11 parameters: detector geometry (``y_center`` ... ``o22``), ``wavelength``, ``wedge``, ``chi``.
-        ImageD11's wedge has the opposite sign to anri's, so the returned geometry has ``-wedge``.
+        ImageD11 parameters as :func:`gonio_from_pars` returns them: detector geometry (``y_center`` ... ``o22``) and
+        ``wavelength``; ``wedge`` and ``chi`` zero (they are in ``gonio``), or refused
+    gonio
+        The scan's goniometer, from :func:`gonio_from_pars`
     y0
-        dty at which the rotation axis is in the beam
+        dty at which the rotation axis is in the beam: the dty stage's offset is ``-y0``
     sig_wavelength, sig_ky, sig_kz
         Standard deviations of the wavelength (angstrom) and of the beam divergence (radians)
     sig_beam, width_beam
@@ -226,12 +206,16 @@ def geom_from_pars(
         (attenuation coefficient, thickness) of a thick sensor, in the lab's length units (1 / um, um), e.g.
         (1 / 111, 750) for 750 um of CdTe at 43.6 keV: each spot is smeared outward by where its photons stop
     """
+    if float(pars.get("wedge", 0.0)) != 0.0 or float(pars.get("chi", 0.0)) != 0.0:
+        msg = "wedge and chi go in the goniometer: read the parameters through gonio_from_pars"
+        raise ValueError(msg)
     if sig_beam <= 0 or (voxel_3d and sig_beam_v <= 0):
         msg = "the beam's Gaussian widths must be > 0 (a small one gives a sharp-edged flat top)"
         raise ValueError(msg)
     return {
         **beam_from_pars(pars, k_in_lab),
-        **gonio_from_pars(pars, y0),
+        "y0": y0,
+        "frame": anri.geom.instrument.gonio_frame(gonio, y0),
         **detector_from_pars(pars),
         "sig_wavelength": sig_wavelength,
         "sig_ky": sig_ky,
@@ -347,6 +331,19 @@ def import_pars(pars: dict, length_unit: str, detector: str, axis: tuple = (0.0,
     }  # fmt: skip
 
 
+def axis_wedge(direction: ArrayLike, tol: float = 1e-12) -> float:
+    """Return ImageD11's wedge (degrees, chi 0) of a rotation axis in anri's lab (:eq:`par-imaged11-chi`).
+
+    The axis must lie in the plane of the beam and z, pointing up (its y within ``tol`` of its length); another is
+    refused: ImageD11's wedge cannot hold it.
+    """
+    d = [float(v) for v in np.asarray(direction, np.float64).reshape(3)]
+    if abs(d[1]) > tol * math.hypot(*d) or d[2] <= 0:
+        msg = f"the axis {d} is not in the plane of the beam and z, pointing up: ImageD11's wedge cannot hold it"
+        raise ValueError(msg)
+    return -math.degrees(math.atan2(d[0], d[2]))
+
+
 def export_pars(tables: dict, detector: str, length_unit: str, wavelength_unit: str = "angstrom") -> dict:
     """Convert anri's tables to ImageD11's parameters for one detector (the inverse of :func:`import_pars`, chi 0).
 
@@ -374,10 +371,7 @@ def export_pars(tables: dict, detector: str, length_unit: str, wavelength_unit: 
     for k in ("distance", "y_size", "z_size"):
         pars[k] /= scale
     d = tables.get("gonio", {}).get("axis", {}).get("direction", {"value": [0.0, 0.0, 1.0]})["value"]
-    if abs(d[1]) > 1e-12 * math.hypot(*d) or d[2] <= 0:
-        msg = f"the axis {d} is not in the plane of the beam and z, pointing up: ImageD11's wedge cannot hold it"
-        raise ValueError(msg)
-    pars |= {"wedge": -math.degrees(math.atan2(d[0], d[2])), "chi": 0.0, "t_x": 0.0, "t_y": 0.0, "t_z": 0.0,
+    pars |= {"wedge": axis_wedge(d), "chi": 0.0, "t_x": 0.0, "t_y": 0.0, "t_z": 0.0,
              "omegasign": 1.0, "wavelength": params.wavelength(tables["beam"]["wavelength"], wavelength_unit)}  # fmt: skip
     return pars
 

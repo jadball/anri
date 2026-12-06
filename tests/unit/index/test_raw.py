@@ -10,6 +10,7 @@ import numpy as np
 
 import anri.index as ix
 import anri.io
+from tests.gonio import ROLES, nscope_pars
 
 A_FE = 2.8665
 PARS = {
@@ -64,7 +65,7 @@ def _write_raw(tmp, n_rows=2, n_fr=360):
             "cell_gamma": 90.0, "cell_lattice_[P,A,B,C,I,F,R]": 229}  # fmt: skip
     parfile = anri.io.imaged11.write_pars(os.path.join(tmp, "pars"), PARS, {"Fe": cell})
     geom = anri.io.imaged11.geom_from_pars(
-        PARS, 0.0, PARS["wavelength"] * 1e-4, 5e-5, 5e-5, sig_beam=0.5, voxel_size=1.0
+        *nscope_pars(PARS), 0.0, PARS["wavelength"] * 1e-4, 5e-5, 5e-5, sig_beam=0.5, voxel_size=1.0
     )
     tth, _ = ix.raw.pixel_tth_eta(geom, SHAPE)
     lam = rate(tth.reshape(SHAPE).astype(float))
@@ -150,7 +151,7 @@ class TestRawStage(unittest.TestCase):
         quiet = lambda m: None
         with tempfile.TemporaryDirectory() as tmp:
             frames, flux, tth, lam, sat_px = _write_raw(tmp)
-            out = ix.stages.stage_histogram(tmp, "fe", "raw", os.path.join(tmp, "h.h5"), rings=3, tth_tol=0.15,
+            out = ix.stages.stage_histogram(tmp, "fe", "raw", os.path.join(tmp, "h.h5"), **ROLES, rings=3, tth_tol=0.15,
                                             data="raw", monitor="mon", saturation=65535, workers=2,
                                             log=quiet)  # fmt: skip
             d = ix.stages.load_histogram(out)

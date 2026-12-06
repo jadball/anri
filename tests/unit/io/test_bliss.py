@@ -39,7 +39,7 @@ class TestBliss(unittest.TestCase):
         self.assertEqual(p["difftz"], -33.1)
         self.assertEqual(p["samtz"], 0.0)  # an array: its first value
         q = instrument.readings(self.inst, p, skip=("diffrz", "diffty"))
-        self.assertEqual(q[0], -33100.0)  # difftz, mm to um
+        self.assertEqual(q["difftz"], -33100.0)  # mm to um
 
     def test_units_disagree(self):
         _master(self.path, {**self.motors, "samtx": (5300.0, "um")})

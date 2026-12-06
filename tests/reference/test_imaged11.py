@@ -26,7 +26,8 @@ from anri import diffract
 from anri.diffract.factors import lorentz, polarisation
 from anri.geom.detector import det_to_lab, detector_transforms
 from anri.geom.gonio import scan_to_lab, scan_to_sample
-from anri.io.imaged11 import detector_from_pars, geom_from_pars, geometry_frame
+from anri.io.imaged11 import detector_from_pars, geom_from_pars
+from tests.gonio import nscope_frame, nscope_pars
 
 jax.config.update("jax_enable_x64", True)
 
@@ -300,7 +301,7 @@ class TestOmegaSolns(unittest.TestCase):
 
         # convert k_in to sample frame
         # just identity here
-        k_in_sample = scan_to_sample(self.k_in_lab, geometry_frame(wedge, chi, y0), 0.0, dty)
+        k_in_sample = scan_to_sample(self.k_in_lab, nscope_frame(wedge, chi, y0), 0.0, dty)
 
         # we have to supply negative the axis to match ImageD11 convention here
         # this is because ImageD11 forces a negative k_in, whereas we can supply one
@@ -329,7 +330,7 @@ class TestOmegaSolns(unittest.TestCase):
 
         # convert k_in to sample frame
         # this is handled by the post matrix in ImageD11
-        k_in_sample = scan_to_sample(self.k_in_lab, geometry_frame(wedge, chi, y0), 0.0, dty)
+        k_in_sample = scan_to_sample(self.k_in_lab, nscope_frame(wedge, chi, y0), 0.0, dty)
 
         # the rotation axis is always defined as +Z in the sample frame
         rot_axis_sample = jnp.array([0.0, 0.0, 1.0])
@@ -431,7 +432,7 @@ class TestDetToQSample(unittest.TestCase):
 
         # q_sample - rotate q_lab to sample frame by applying omega, wedge, chi
         lab_to_sample_vec = vmap(scan_to_sample, in_axes=(0, None, 0, None))
-        frame = geometry_frame(-pars.get("wedge"), pars.get("chi"), 0.0)  # ImageD11 wedge sign is negative
+        frame = nscope_frame(-pars.get("wedge"), pars.get("chi"), 0.0)  # ImageD11 wedge sign is negative
         q_sample_me = lab_to_sample_vec(q_lab_me, frame, cf.omega, 0.0)
         q_sample_id11 = jnp.column_stack([cf.gx, cf.gy, cf.gz])
         _close(q_sample_me, q_sample_id11)
@@ -618,7 +619,7 @@ class TestSampleToLab(unittest.TestCase):
         from ImageD11.transform import compute_grain_origins
 
         sample_to_lab_vec = jax.vmap(scan_to_lab, in_axes=(0, None, 0, 0))
-        result = sample_to_lab_vec(vec_sample, geometry_frame(wedge, chi, 0.0), omega_arr, dty)
+        result = sample_to_lab_vec(vec_sample, nscope_frame(wedge, chi, 0.0), omega_arr, dty)
         desired = compute_grain_origins(
             omega=omega_arr, wedge=-wedge, chi=chi, t_x=vec_sample[:, 0], t_y=vec_sample[:, 1], t_z=vec_sample[:, 2]
         ).T
@@ -641,7 +642,7 @@ class TestFindDtyForBeamXY(unittest.TestCase):
         from ImageD11.sinograms.geometry import dty_values_grain_in_beam
         dty_desired = dty_values_grain_in_beam(v_sample[0], v_sample[1], y0, omega)
         # fmt: on
-        frame = geometry_frame(wedge, chi, y0)
+        frame = nscope_frame(wedge, chi, y0)
         dty_result = anri.geom.gonio.find_dty_for_beam_xy(v_sample, k_in_lab, omega, frame)
         self.assertAlmostEqual(dty_desired, dty_result)
 
@@ -799,8 +800,7 @@ class TestGeomFromPars(unittest.TestCase):
             "distance": 150e3, "o11": -1, "o12": 0, "o21": 0, "o22": -1,
             "wavelength": 0.2883, "wedge": 2.5, "chi": -1.5,
         }  # fmt: skip
-        geom = geom_from_pars(pars, 0.0, 0.0, 0.0, 0.0, sig_beam=0.5, voxel_size=1.0)
-        self.assertEqual(geom["wedge"], -2.5)
+        geom = geom_from_pars(*nscope_pars(pars), 0.0, 0.0, 0.0, 0.0, sig_beam=0.5, voxel_size=1.0)  # on NSCOPE
         U = np.asarray(
             anri.maths.rotation.rot_z(25.0) @ anri.maths.rotation.rot_x(35.0) @ anri.maths.rotation.rot_y(10.0)
         )
@@ -811,7 +811,7 @@ class TestGeomFromPars(unittest.TestCase):
             for etasign in (1.0, -1.0):
                 c, valid = get_centroid_scan(
                     jnp.asarray(ubi), jnp.zeros(3), jnp.asarray(hkl), etasign, geom["wavelength"], geom["k_in_lab"],
-                    0.0, 0.0, geometry_frame(geom["wedge"], geom["chi"], geom["y0"]),
+                    0.0, 0.0, geom["frame"],
                     geom["s_step_lab"], geom["f_step_lab"], geom["det_origin_lab"],
                 )  # fmt: skip
                 if not valid or not (0 < c[0] < 2162 and 0 < c[1] < 2068):

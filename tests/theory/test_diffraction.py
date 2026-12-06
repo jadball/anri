@@ -9,9 +9,9 @@ import sympy as sp
 
 from anri.diffract import scatter
 from anri.geom import gonio
-from anri.io.imaged11 import geometry_frame
 from anri.maths.rotation import rmat_from_axis_angle
 from anri.maths.utils import float64
+from tests.gonio import nscope_frame
 from tests.theory.common import (
     EPS,
     agree,
@@ -264,7 +264,7 @@ def test_branch_code():
             g = random_reflection(r, kv)
             for etasign in (1.0, -1.0):
                 om = scatter.omega_solns(g, etasign, kv)[0]
-                k_out = np.asarray(gonio.scan_to_lab(g, geometry_frame(0.0, 0.0, 0.0), om, 0.0)) + kv
+                k_out = np.asarray(gonio.scan_to_lab(g, nscope_frame(0.0, 0.0, 0.0), om, 0.0)) + kv
                 eta = float(scatter.k_out_to_tth_eta(k_out, kv)[1])
                 assert np.sign(eta) == etasign
 
@@ -331,8 +331,8 @@ def _frame_case(r: np.random.Generator) -> tuple:
 
 
 def test_dty_code():
-    """dif-dty: find_dty_for_beam_xy against it for a general frame (frm-reduce), and on ImageD11's stack through
-    geometry_frame."""
+    """dif-dty: find_dty_for_beam_xy against it for a general frame (frm-reduce), and on the tilted-axis stack
+    (frm-stack, NSCOPE's frame)."""
     v = vec("v")
     om, kx, ky = sp.symbols("omega k_x k_y", real=True)
     r = rng(13)
@@ -360,7 +360,7 @@ def test_dty_code():
         kin = np.array([3.0, vals[ky], 0.0])
         vs = np.array([vals[x] for x in v])
         with float64():
-            frame = geometry_frame(vals[w], vals[ch], vals[y0])
+            frame = nscope_frame(vals[w], vals[ch], vals[y0])
         t = tol(np.abs(vs).max() * 3 + abs(vals[y0]))  # rotated components, each a sum of three terms <= |v|
         agree(evaluate(dty, vals), gonio.find_dty_for_beam_xy, vs, kin, vals[om], frame, **t)
 
@@ -392,7 +392,7 @@ def test_column_code():
         )
         vs = np.array([vals[x] for x in v])
         with float64():
-            args = (vals[om], geometry_frame(0.0, 0.0, vals[y0]), vals[dty])
+            args = (vals[om], nscope_frame(0.0, 0.0, vals[y0]), vals[dty])
         t = tol(np.abs(vs).max() * 3 + abs(vals[dty]) + 1.0)  # as frm-stack, plus the rise, smaller than |v|
         agree(ev(col, vals), gonio.origin_lab, vs, kin, *args, True, **t)
         agree(ev(lab, vals), gonio.origin_lab, vs, kin, *args, False, **t)
@@ -417,7 +417,7 @@ def test_dty_and_origin_code():
         vs = np.array([vals[x] for x in v])
         t = tol(np.abs(vs).max() * 3 + abs(vals[y0]) + 1.0)  # as test_dty_code and test_column_code
         with float64():
-            frame = geometry_frame(vals[w], vals[ch], vals[y0])
+            frame = nscope_frame(vals[w], vals[ch], vals[y0])
         agree(float(evaluate(dty, vals)), lambda *z: gonio.dty_and_origin_lab(*z)[0], vs, kin, vals[om], frame, **t)
         agree(ev(col, vals), lambda *z: gonio.dty_and_origin_lab(*z)[1], vs, kin, vals[om], frame, **t)
 
@@ -577,7 +577,7 @@ def test_divergence_code():
         e = centroid_expr(c["ubi"], c["pos"], hkl, es, sp.Float(c["lam"], 30), c["k"], sp.Float(2e-4, 30),
                           sp.Float(-3e-4, 30), c["wedge"], c["chi"], None, c["y0"], c["det"], True, dom=dom)  # fmt: skip
         with float64():
-            frame = geometry_frame(c["wedge"], c["chi"], c["y0"])
+            frame = nscope_frame(c["wedge"], c["chi"], c["y0"])
         args = (c["ubi"], np.array(hkl, float), es, c["lam"], c["k"], 2e-4, -3e-4, frame)
         t_om, _ = centroid_tol(e, dom, c["k"], c["lam"])
         # k_in: a unit vector plus small tilts along unit vectors, 16 ulps of 1; k_out: g turned (16 ulps of |g| =
@@ -601,7 +601,7 @@ def test_centroid_code():
     dom = sp.Symbol("dom")
     L, z = sp.Float(c["lam"], 30), sp.Integer(0)
     with float64():
-        frame, frame0 = (geometry_frame(c["wedge"], c["chi"], y0) for y0 in (c["y0"], 0.0))
+        frame, frame0 = (nscope_frame(c["wedge"], c["chi"], y0) for y0 in (c["y0"], 0.0))
     for hkl, es in (((1, 1, 0), 1.0), ((2, 0, 0), -1.0), ((2, 1, 1), 1.0)):
         h = np.array(hkl, float)
         args = (c["ubi"], c["pos"], h, es, c["lam"], c["k"], 0.0, 0.0)
@@ -679,7 +679,7 @@ def test_rotation_motion_code():
 
     def peak(eps: jax.Array, g: np.ndarray, om0: jax.Array, axis: np.ndarray, etasign: float) -> jax.Array:
         Rl = rmat_from_axis_angle(axis, jax.numpy.degrees(eps))
-        f0 = geometry_frame(0.0, 0.0, 0.0)  # no tilts: the frame is the identity
+        f0 = nscope_frame(0.0, 0.0, 0.0)  # no tilts: the frame is the identity
         g_new = gonio.scan_to_sample(Rl @ gonio.scan_to_lab(g, f0, om0, 0.0), f0, om0, 0.0)
         om = scatter.omega_solns(g_new, etasign, kv)[0]
         k_out = gonio.scan_to_lab(g_new, f0, om, 0.0) + kv
@@ -692,7 +692,7 @@ def test_rotation_motion_code():
             for etasign in (1.0, -1.0):
                 om0 = scatter.omega_solns(g, etasign, kv)[0]
                 tth, eta = scatter.k_out_to_tth_eta(
-                    np.asarray(gonio.scan_to_lab(g, geometry_frame(0.0, 0.0, 0.0), om0, 0.0)) + kv, kv
+                    np.asarray(gonio.scan_to_lab(g, nscope_frame(0.0, 0.0, 0.0), om0, 0.0)) + kv, kv
                 )
                 th, et = np.radians(float(tth)) / 2, np.radians(float(eta))
                 expected = np.array([[0, -1 / np.tan(et), -1], [1, -np.tan(th) / np.sin(et), 0], [0, 0, 0]])

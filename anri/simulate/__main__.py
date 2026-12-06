@@ -76,6 +76,11 @@ def _prepare_options(p: argparse.ArgumentParser) -> None:
                    "absorption length and thickness (um): spots smeared outward by where photons stop (e.g. 111 750: "
                    "CdTe at 43.6 keV)")  # fmt: skip
     p.add_argument("--pol-factor", type=float, default=1.0, help="degree of horizontal polarisation (default 1)")
+    p.add_argument("--instrument", required=True, help="the station's instrument: NSCOPE, TDXRD, ID03, or the path "
+                   "of an instrument file (never inferred)")  # fmt: skip
+    p.add_argument("--omega", required=True, help="the name of its stage the scan turns (e.g. rot, diffrz)")
+    p.add_argument("--dty", required=True, help="the name of its stage that moves the sample across the beam (e.g. dty, "
+                   "diffty)")  # fmt: skip
     p.add_argument("--y0", type=float, help="dty where the rotation axis is in the beam (default: --dataset's, else 0)")
     p.add_argument("--omega-range", type=float, nargs=2, default=(0.0, 180.0), help="rotation, deg (default 0 180)")
     p.add_argument("--omega-step", type=float, default=0.05, help="frame width, deg (default 0.05)")
@@ -187,7 +192,8 @@ def main() -> None:
             args.outdir, os.path.splitext(os.path.basename(args.map))[0] + "_prepare.h5"
         )
         source = sim.stages.stage_prepare(
-            args.map, args.pars, out, dataset=args.input_dataset,
+            args.map, args.pars, out, instrument=args.instrument, omega=args.omega, dty=args.dty,
+            dataset=args.input_dataset,
             remap=dict(v.split("=", 1) for v in args.remap) if args.remap else None, phases=args.phases, optics=args.optics, divergence=args.divergence,
             bandwidth=args.bandwidth, beam=args.beam, beam_size=None if args.beam_size is None else tuple(args.beam_size), beam_fwhm=args.beam_fwhm,
             beam_z=args.beam_z, layer=args.layer, psf=args.psf,

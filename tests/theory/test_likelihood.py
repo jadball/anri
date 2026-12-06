@@ -8,6 +8,7 @@ import mpmath as mp
 import numpy as np
 import sympy as sp
 
+from tests.gonio import nscope_pars
 from tests.theory.common import (
     EPS,
     agree,
@@ -375,7 +376,7 @@ def test_likelihood_ratio_code():
     pars = {"y_center": 1049.9, "y_size": 75.0, "tilt_y": 0.0, "z_center": 1116.5, "z_size": 75.0, "tilt_z": 0.0,
             "tilt_x": 0.0, "distance": 150e3, "o11": -1, "o12": 0, "o21": 0, "o22": -1, "wavelength": wl,
             "wedge": 0.0, "chi": 0.0}  # fmt: skip
-    geom = anri.io.imaged11.geom_from_pars(pars, 0.0, wl * 1e-4, 5e-5, 5e-5, sig_beam=0.5, voxel_size=1.0)
+    geom = anri.io.imaged11.geom_from_pars(*nscope_pars(pars), 0.0, wl * 1e-4, 5e-5, 5e-5, sig_beam=0.5, voxel_size=1.0)
     lp = np.array([2.8665] * 3 + [90.0] * 3)
     B = anri.crystal.structure.B_matrix(lp)
     rings = ring_table(lp, 229, wl, 6)

@@ -6,10 +6,10 @@
 compare measured frames with a map's forward model" run the same diagnostics with plots.
 
 ```
-python -m anri.simulate prepare <map> <pars>                    # -> <map name>_prepare.h5
+python -m anri.simulate prepare <map> <pars> --instrument NSCOPE --omega rot --dty dty   # -> <map name>_prepare.h5
 python -m anri.simulate render <..._prepare.h5> [--rows a:b]    # -> ..._render.h5 (or _render_<a>-<b>.h5)
 python -m anri.simulate assemble <..._prepare.h5> <analysisroot> <sample> <dataset>
-python -m anri.simulate run <map> <pars> <analysisroot> <sample> <dataset>
+python -m anri.simulate run <map> <pars> <analysisroot> <sample> <dataset> --instrument NSCOPE --omega rot --dty dty
 python -m anri.simulate show <any stage file> --log
 ```
 

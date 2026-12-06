@@ -35,7 +35,6 @@ from anri.diffract.scatter import k_to_q_lab, peak_lab_to_k_out, scale_norm_k
 from anri.fwd.peak import get_centroid
 from anri.geom.detector import det_to_lab, detector_basis_vectors_lab, detector_transforms
 from anri.geom.gonio import origin_lab, scan_rotation, scan_to_sample
-from anri.io.imaged11 import geometry_frame
 from anri.maths.rotation import rod_to_mat
 from anri.maths.utils import float64
 
@@ -73,7 +72,7 @@ def _g_sample(sc: jax.Array, fc: jax.Array, omega: jax.Array, dty: jax.Array, or
               det: tuple) -> jax.Array:  # fmt: skip
     """Scattering vector (sample frame, 1 / angstrom) of a peak at (sc, fc, omega) scattered from origin (sample)."""
     k_in = jnp.asarray(_K_IN, det[0].dtype)
-    frame = geometry_frame(p["wedge"], p["chi"], p["y0"])
+    frame = p["frame"]
     org = origin_lab(origin, k_in, omega, frame, dty)
     k_out = peak_lab_to_k_out(det_to_lab(sc, fc, *det), org, p["wavelength"])
     q = k_to_q_lab(scale_norm_k(k_in, p["wavelength"]), k_out)
@@ -86,7 +85,7 @@ def _match_chunk(pk: jax.Array, ubis: jax.Array, grid_o: jax.Array, grid_w: jax.
     """Match a chunk of peaks [C, 4] (sc, fc, omega, dty): see :func:`match`."""
     det = _detector(p)
     t = (jnp.arange(n_t) - n_t // 2) * step  # sample points along the beam's centre line (lab x)
-    frame = geometry_frame(p["wedge"], p["chi"], p["y0"])
+    frame = p["frame"]
 
     def one(q: jax.Array) -> tuple:
         sc, fc, om, dy = q[0], q[1], q[2], q[3]
@@ -149,7 +148,7 @@ def match(peaks: dict, ubi: np.ndarray, grid_o: np.ndarray, grid_w: np.ndarray, 
     n = len(pk)
     pk = np.concatenate([pk, np.repeat(pk[:1], -n % chunk, 0)])
     args = (jnp.asarray(np.asarray(ubi) * pars["lattice"], jnp.float32), jnp.asarray(grid_o, jnp.int32),
-            jnp.asarray(grid_w, jnp.float32), {k: jnp.float32(v) for k, v in pars.items()}, float(step))  # fmt: skip
+            jnp.asarray(grid_w, jnp.float32), jax.tree_util.tree_map(jnp.float32, pars), float(step))  # fmt: skip
     out = [_match_chunk(jnp.asarray(pk[i : i + chunk]), *args, n_grid, n_t) for i in range(0, len(pk), chunk)]
     out = [np.concatenate([np.asarray(o[j]) for o in out])[:n] for j in range(5)]
     out[1], out[3] = out[1].astype(np.float64), out[3].astype(np.float64)  # hkl and origin, for the fit (float64)
@@ -173,7 +172,7 @@ def _residual(x: jax.Array, a: jax.Array, ubi: jax.Array, obs: jax.Array, hkl: j
     p = _pars(x, base, free)
     s_step, f_step, det_origin = detector_basis_vectors_lab(*_detector(p))
     c, _ = get_centroid(p["lattice"] * _deform(ubi, a), _shifted(origin, p), hkl, 1.0 - 2.0 * branch, p["wavelength"],
-                        jnp.asarray(_K_IN, x.dtype), 0.0, 0.0, geometry_frame(p["wedge"], p["chi"], p["y0"]), obs[3],
+                        jnp.asarray(_K_IN, x.dtype), 0.0, 0.0, p["frame"], obs[3],
                         s_step, f_step, det_origin)  # fmt: skip
     d = obs[:3] - c
     d = d.at[2].set((d[2] + 180.0) % 360.0 - 180.0)
@@ -226,26 +225,34 @@ def _solve(H: tuple, mu: float) -> tuple:
     return dx, da, Sinv
 
 
-def base_pars(pars: dict, y0: float) -> dict:
-    """Return the parameters the fit works with, from ImageD11 parameters (anri's sign of wedge, a lattice scale of 1).
+def base_pars(pars: dict, gonio: dict | None = None, y0: float = 0.0) -> dict:
+    """Return the parameters the fit works with, from ImageD11 parameters (a lattice scale of 1).
 
-    The translation starts at 0: ImageD11's grain translation t_x, t_y, t_z is not read.
+    The detector's and the wavelength are read; wedge and chi are not: with a goniometer
+    (:func:`anri.io.imaged11.gonio_from_pars`, whose parameters these must be), "y0" and "frame" (the scan's frame
+    at y0, float64: :func:`anri.geom.instrument.gonio_frame`) are added for a fit that turns the sample. The
+    translation starts at 0: ImageD11's grain translation t_x, t_y, t_z is not read.
     """
     keys = ("y_size", "z_size", "o11", "o12", "o21", "o22") + GEOMETRY[:-1]
-    out = {k: float(pars[k]) for k in keys}
-    out.update(wedge=-float(pars.get("wedge", 0.0)), chi=float(pars.get("chi", 0.0)), y0=float(y0), lattice=1.0,
-               t_x=0.0, t_y=0.0)  # fmt: skip
+    out: dict = {k: float(pars[k]) for k in keys}
+    out.update(lattice=1.0, t_x=0.0, t_y=0.0)
+    if gonio is not None:
+        from anri.geom.instrument import gonio_frame
+
+        with float64():
+            frame = {k: np.asarray(v, np.float64) for k, v in gonio_frame(gonio, float(y0)).items()}
+        out.update(y0=float(y0), frame=frame)
     return out
 
 
-def imaged11_pars(pars: dict) -> dict:
-    """Return ImageD11 detector and beam parameters from the fit's (ImageD11's sign of wedge; no lattice scale).
+def imaged11_pars(pars: dict, wedge: float, chi: float) -> dict:
+    """Return ImageD11 detector and beam parameters from the fit's, with ``wedge`` and ``chi`` (no lattice scale).
 
     The translation is left out: it is where the calibrant sat, not the instrument's, and in an ImageD11 parameter
     file it would move every sample's grains.
     """
-    out = {k: v for k, v in pars.items() if k not in ("lattice", "y0", "wedge", *TRANSLATION)}
-    out["wedge"] = -pars["wedge"]
+    out = {k: v for k, v in pars.items() if k not in ("lattice", "y0", "frame", *TRANSLATION)}
+    out.update(wedge=float(wedge), chi=float(chi))
     return out
 
 
@@ -297,7 +304,7 @@ def fit_geometry(peaks: dict, m: dict, ubi: np.ndarray, pars: dict, free: tuple,
                 "w": np.r_[np.ones(n), np.zeros(pad)]}  # fmt: skip
         data = {k: jnp.asarray(v) for k, v in data.items()}
         sg = jnp.asarray(sig, jnp.float64)
-        base = {k: jnp.float64(v) for k, v in pars.items() if k not in free}
+        base = jax.tree_util.tree_map(jnp.float64, {k: v for k, v in pars.items() if k not in free})
         x = np.array([pars[k] for k in free], float)
         ubi = np.asarray(ubi, float)
         mu, G = 1e-3, len(ubi)
@@ -330,7 +337,7 @@ def _predict(ubi: jax.Array, origin: jax.Array, hkl: jax.Array, dty: jax.Array, 
     """Both branches' (sc, fc, omega) of peaks [P] of orientations ubi [P, 3, 3], and their validity."""
     s_step, f_step, det_origin = detector_basis_vectors_lab(*_detector(p))
     k_in = jnp.asarray(_K_IN, ubi.dtype)
-    frame = geometry_frame(p["wedge"], p["chi"], p["y0"])
+    frame = p["frame"]
 
     def one(u: jax.Array, o: jax.Array, h: jax.Array, y: jax.Array, etasign: jax.Array) -> tuple:
         return get_centroid(u, _shifted(o, p), h, etasign, p["wavelength"], k_in, 0.0, 0.0, frame, y, s_step, f_step,
@@ -348,7 +355,7 @@ def residuals(peaks: dict, m: dict, ubi: np.ndarray, pars: dict) -> tuple:
     with float64():
         c, ok = _predict(jnp.asarray(pars["lattice"] * np.asarray(ubi)[m["orient"][idx]]),
                          jnp.asarray(m["origin"][idx]), jnp.asarray(m["hkl"][idx]), jnp.asarray(peaks["dty"][idx]),
-                         {k: jnp.float64(v) for k, v in pars.items()})  # fmt: skip
+                         jax.tree_util.tree_map(jnp.float64, pars))  # fmt: skip
         c, ok = np.asarray(c)[:n], np.asarray(ok)[:n]
     obs = np.stack([peaks[k] for k in ("sc", "fc", "omega")], 1)
     d = obs[:, None, :] - c

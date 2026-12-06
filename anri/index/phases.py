@@ -19,7 +19,6 @@ import numpy as np
 from jax.typing import ArrayLike
 
 from anri.diffract.factors import lorentz, polarisation
-from anri.io.imaged11 import geometry_frame
 
 from .data import omega_bin, pixel_angles
 from .mask import voxel_rows
@@ -138,11 +137,11 @@ def inverse_lp(slow: jax.Array, fast: jax.Array, geom: dict) -> jax.Array:
     """Return ``1 / (L P)`` of pixels (:eq:`ph-sinogram`), at their direction from the lab origin.
 
     L and P as :func:`anri.index.search.predict` takes them (``geom["lorentz"]``, ``geom["polarisation"]``: 1 or 0),
-    the axis tilted by wedge and chi. 0 where L is infinite (``sin eta = 0``, a vertical axis).
+    the axis tilted by the scan's frame. 0 where L is infinite (``sin eta = 0``, a vertical axis).
     """
     p = geom["det_origin_lab"] + slow[:, None] * geom["s_step_lab"] + fast[:, None] * geom["f_step_lab"]
     k_in = geom["k_in_lab"]
-    axis = geometry_frame(geom["wedge"], geom["chi"], 0.0)["R_L"][:, 2].astype(p.dtype)  # W C z
+    axis = geom["frame"]["R_L"][:, 2].astype(p.dtype)  # the rotation axis in the lab
 
     def one(k: jax.Array) -> jax.Array:
         lo_ = jnp.where(geom.get("lorentz", 1.0) > 0, lorentz(k_in, k, axis), 1.0)
@@ -165,7 +164,7 @@ def sinogram(
         Iterable of (slow, fast, omega, row, value) NumPy arrays of at most ``chunk`` pixels each, as
         :func:`anri.index.data.histogram_pixels` takes
     geom
-        Geometry dict (:func:`anri.index.data.pixel_angles`, with "wedge", "chi" and "pol_factor")
+        Geometry dict (:func:`anri.index.data.pixel_angles`, with "frame" and "pol_factor")
     lo, hi, om0, b_o, n_o, n_k
         See :func:`bin_pixels`
     chunk
@@ -209,7 +208,7 @@ def project(rho: jax.Array, pos: jax.Array, om: jax.Array, ddty: jax.Array, geo:
     ddty
         [n_o, n_k] each row's dty offset in each omega bin (0: a step scan)
     geo
-        (k_in_lab, wedge, chi, y0, dty0, ystep)
+        (k_in_lab, frame, dty0, ystep): the scan's frame at its y0 (:func:`anri.index.data.set_y0`)
     n_k
         Rows
 
@@ -218,8 +217,7 @@ def project(rho: jax.Array, pos: jax.Array, om: jax.Array, ddty: jax.Array, geo:
     jax.Array
         [n_p, n_o, n_k]
     """
-    k_in, wedge, chi, y0, dty0, ystep = geo
-    frame = geometry_frame(wedge, chi, y0)
+    k_in, frame, dty0, ystep = geo
 
     def step(_: None, od: tuple) -> tuple:
         o, d = od
@@ -237,8 +235,7 @@ def project(rho: jax.Array, pos: jax.Array, om: jax.Array, ddty: jax.Array, geo:
 @partial(jax.jit, static_argnames=("n_k",))
 def backproject(r: jax.Array, pos: jax.Array, om: jax.Array, ddty: jax.Array, geo: tuple, n_k: int) -> jax.Array:
     """Back-project onto voxels, the adjoint of :func:`project`: [n_p, n_o, n_k] -> [n_p, Nv]."""
-    k_in, wedge, chi, y0, dty0, ystep = geo
-    frame = geometry_frame(wedge, chi, y0)
+    k_in, frame, dty0, ystep = geo
 
     def step(acc: jax.Array, rod: tuple) -> tuple:
         ro, o, d = rod

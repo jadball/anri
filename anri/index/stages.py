@@ -40,17 +40,19 @@ from anri.io.provenance import (
     check_out,
     command_line,
     read_attrs,
+    read_gonio,
     read_provenance,
     recorder,
     stage_path,
     upstream,
     write_attrs,
+    write_gonio,
     write_log,
     write_provenance,
     write_results,
 )
 
-from .data import B_E, B_O, R_E, R_O, reachable_eta, sample_groups, scan_bins
+from .data import B_E, B_O, R_E, R_O, reachable_eta, sample_groups, scan_bins, set_y0
 from .mask import voxel_grid
 from .occupancy import MAX_ITER, RTOL
 from .orientations import select_by_likelihood
@@ -165,8 +167,27 @@ def refuse_old(path: str, stage: str, what: str) -> None:
 INTENSITY = ("lorentz_polarisation", "polarisation", "none")  # the predicted intensity's factors besides |F|^2
 
 
-def _geometry(geo: dict, y0: float, ystep: float, pol_factor: float, intensity: str = INTENSITY[0]) -> dict:
-    """Build the indexer's geometry dict (float32 JAX scalars and arrays) from ImageD11 parameters.
+def _gonio(geo: dict, instrument: str | None, omega: str | None, dty: str | None) -> tuple[dict, dict]:
+    """Return the scan's goniometer and the ImageD11 parameters without wedge and chi.
+
+    As :func:`anri.io.imaged11.gonio_from_pars`, on the instrument chosen: a key or path
+    (:func:`anri.geom.instrument.load`). A stage file stores both: the parameters as its ``geometry``, the goniometer
+    as its ``gonio`` (:func:`anri.io.provenance.write_gonio`).
+    """
+    if instrument is None or omega is None or dty is None:
+        msg = "give instrument, omega and dty (the stages the scan turns and moves across the beam): never inferred"
+        raise ValueError(msg)
+    import anri.geom.instrument
+    import anri.io
+
+    return anri.io.imaged11.gonio_from_pars(geo, anri.geom.instrument.load(instrument), omega, dty)
+
+
+def _geometry(pars: dict, gonio: dict, y0: float, ystep: float, pol_factor: float,
+              intensity: str = INTENSITY[0]) -> dict:  # fmt: skip
+    """Build the indexer's geometry dict (float32 JAX scalars and arrays) from parameters and a goniometer.
+
+    ``pars`` and ``gonio`` are as :func:`_gonio` returns them.
 
     y0 does not enter the binning or the predictions (no parallax), only where a voxel is in the beam, which takes
     its y0 from the scan dict. The beam's spreads (wavelength, divergence) are zero: only the renderer uses them.
@@ -182,12 +203,15 @@ def _geometry(geo: dict, y0: float, ystep: float, pol_factor: float, intensity: 
     from anri.maths.utils import fwhm_to_sigma
 
     geom = anri.io.imaged11.geom_from_pars(
-        geo, y0, 0.0, 0.0, 0.0, sig_beam=fwhm_to_sigma(ystep), voxel_size=ystep, pol_factor=pol_factor
+        pars, gonio, y0, 0.0, 0.0, 0.0, sig_beam=fwhm_to_sigma(ystep), voxel_size=ystep, pol_factor=pol_factor
     )
     geom["lorentz"] = float(intensity == "lorentz_polarisation")
     geom["polarisation"] = float(intensity != "none")
-    return {k: jnp.asarray(v, jnp.float32) if np.issubdtype(np.asarray(v).dtype, np.floating) else v
-            for k, v in geom.items()}  # fmt: skip
+
+    def f32(v: object) -> object:
+        return jnp.asarray(v, jnp.float32) if np.issubdtype(np.asarray(v).dtype, np.floating) else v
+
+    return {k: {a: f32(b) for a, b in v.items()} if k == "frame" else f32(v) for k, v in geom.items()}
 
 
 def _lattice(lattice: np.ndarray, sg: int) -> tuple:
@@ -243,8 +267,9 @@ def load_histogram(path: str, etacut: float | None = None) -> dict:
     o = prov["options"]
     if "pol_factor" not in o or "intensity" not in o or "b_e" not in scan:
         refuse_old(path, "histogram", "no pol_factor, intensity model or recorded bins")
-    geom = _geometry(geo, r.get("y0_dataset", 0.0), r["voxel_size"], o["pol_factor"], o["intensity"])
-    scan.update({"k_in_lab": geom["k_in_lab"], "wedge": geom["wedge"], "chi": geom["chi"]})
+    gonio = read_gonio(path)
+    geom = _geometry(geo, gonio, r.get("y0_dataset", 0.0), r["voxel_size"], o["pol_factor"], o["intensity"])
+    scan.update({"k_in_lab": geom["k_in_lab"], "y0": geom["y0"], "frame": geom["frame"]})
     if etacut is not None:  # the fit's data: only the bins in reach (idx-reachable)
         b_e, _, n_e, n_o = scan_bins(scan)
         reach = reachable_eta(b_e, n_e, etacut)
@@ -257,7 +282,7 @@ def load_histogram(path: str, etacut: float | None = None) -> dict:
     H = jnp.asarray(H)
     B, B64, ops = _lattice(np.asarray(r["lattice"]), r["space_group"])
     return {"prov": prov, "geom": geom, "rings": rings, "scan": scan, "H": H, "H_lit": H_lit, "B": B, "B64": B64,
-            "ops": ops, "n_rings": len(rings["tth"]), "grid": grid, "saturated": saturated, "H_sino": sino[0],
+            "ops": ops, "gonio": gonio, "n_rings": len(rings["tth"]), "grid": grid, "saturated": saturated, "H_sino": sino[0],
             "sino_omega_step": sino[1], "bg": None if bg is None else jnp.asarray(bg), "bg_lit": bg_lit}  # fmt: skip
 
 
@@ -279,9 +304,10 @@ def _dataset_groups(keys: list, scans: list | None, sparsefile: str) -> list:
 
 def open_dataset(
     analysisroot: str, sample: str, dataset: str, *, phases: str | dict | None = None, phase: str | None = None,
-    parfile: str | None = None, monitor: str | None = None, dty_source: str = "dataset", gridstep: int = 1,
-    saturation: float | None = None, pol_factor: float = 1.0, intensity: str = INTENSITY[0], bins: tuple = (B_E, B_O),
-    fit_factor: tuple = (R_E, R_O), source: str = "sparse", log: Callable = print,
+    parfile: str | None = None, instrument: str | None = None, omega: str | None = None, dty: str | None = None,
+    monitor: str | None = None, dty_source: str = "dataset", gridstep: int = 1, saturation: float | None = None,
+    pol_factor: float = 1.0, intensity: str = INTENSITY[0], bins: tuple = (B_E, B_O), fit_factor: tuple = (R_E, R_O),
+    source: str = "sparse", log: Callable = print,
 ) -> dict:  # fmt: skip
     """Open an ImageD11 dataset as the indexer reads it: its files, phase, geometry, rows, and a pixel stream.
 
@@ -292,7 +318,9 @@ def open_dataset(
     ``_sparse.h5``. The geometry comes from ``pars.json`` (or a ``.par``): the DataSet's parfile, else
     ``pars/pars.json`` beside ``PROCESSED_DATA``, or ``parfile``. The phases come from ``phases``, a table of CIFs
     (:mod:`anri.io.phases`), else from ``pars.json``'s phases (lattice and space-group number alone); ``phase`` is the
-    one indexed, the table's first by default. Pixels are corrected for
+    one indexed, the table's first by default. The goniometer is ``instrument``'s, with ``omega`` and ``dty`` the
+    stages the scan turns and moves across the beam (all three required: never read from the files), and the
+    parameters' wedge and chi its offsets (:func:`anri.io.imaged11.gonio_from_pars`). Pixels are corrected for
     detector distortion as ImageD11 corrects its peaks (:func:`anri.io.imaged11.read_spatial`). Options as
     :func:`stage_histogram`.
 
@@ -300,7 +328,8 @@ def open_dataset(
     -------
     dict
         "ds" (the DataSet, :func:`anri.io.imaged11.read_dataset`), "dsfile", "sparsefile", "parfile", "geo" (ImageD11
-        parameters), "phases" (every phase, :func:`anri.io.phases.load`), "phase" (the one indexed: its name),
+        parameters, as read), "gonio" (the goniometer), "pars" (the parameters with wedge and chi in the
+        goniometer), "phases" (every phase, :func:`anri.io.phases.load`), "phase" (the one indexed: its name),
         "lattice", "space_group", "ops" (its Laue-group rotations), "geom" (:func:`_geometry`),
         "scan" (the histogram's rows and omega bins), "groups" (the sparse file's scans), "chunk" (pixels per chunk),
         "frame_dty" (each frame's dty, or None), "spatial_correction" (where the distortion maps came from),
@@ -325,6 +354,7 @@ def open_dataset(
             root = os.path.dirname(root)
         parfile = os.path.join(os.path.dirname(root), "pars", "pars.json")
     geo = anri.io.imaged11.read_geometry(parfile)
+    gonio, pars = _gonio(geo, instrument, omega, dty)
     table = anri.io.phases.parse(phases)
     if table is None:
         if not parfile.endswith(".json"):
@@ -358,7 +388,7 @@ def open_dataset(
             "width_beam": rows["width_beam"], "n_e": n_e, "n_o": n_o, "omega_step": ostep, "b_e": b_e, "b_o": b_o,
             "r_e": r_e, "r_o": r_o}  # fmt: skip
     y0_ds = ds["y0"]
-    geom = _geometry(geo, 0.0 if y0_ds is None else y0_ds, rows["ystep"], pol_factor, intensity)
+    geom = _geometry(pars, gonio, 0.0 if y0_ds is None else y0_ds, rows["ystep"], pol_factor, intensity)
     _, _, ops = _lattice(lpars, sg)
 
     if source == "raw":
@@ -413,8 +443,8 @@ def open_dataset(
         f"{'' if gridstep == 1 else f' (rows summed in groups of {gridstep})'}; omega {om0:.4g} .. {oedge[-1]:.4g} in "
         f"{len(oedge) - 1} frames of {ostep:.4g}")  # fmt: skip
     log(f"spatial correction: {spatial_src or 'none (the DataSet names no e2dx/e2dy or detector file)'}")
-    return {"ds": ds, "dsfile": dsfile, "sparsefile": sparsefile, "parfile": parfile, "geo": geo, "phases": loaded,
-            "phase": phase,
+    return {"ds": ds, "dsfile": dsfile, "sparsefile": sparsefile, "parfile": parfile, "geo": geo, "gonio": gonio,
+            "pars": pars, "phases": loaded, "phase": phase,
             "lattice": lpars, "space_group": sg, "ops": ops, "geom": geom, "scan": scan, "groups": groups,
             "chunk": chunk, "frame_dty": fdty, "dty_source": dty_source, "gridstep": gridstep,
             "spatial_correction": spatial_src, "spatial": spatial, "detector_shape": det_shape,
@@ -445,7 +475,8 @@ def _pars_source(parfile: str, log: Callable) -> str | None:
 # --------------------------------------------------------------------------------------------------------- 1. histogram
 def stage_histogram(
     analysisroot: str, sample: str, dataset: str, out: str | None = None, *, phases: str | dict | None = None,
-    phase: str | None = None, parfile: str | None = None, rings: int | list[int] = 6, ring_merge: float = 1e-4,
+    phase: str | None = None, parfile: str | None = None,
+    instrument: str | None = None, omega: str | None = None, dty: str | None = None, rings: int | list[int] = 6, ring_merge: float = 1e-4,
     tth_tol: float | None = None,
     monitor: str | None = None, dty_source: str = "dataset", frame_dty: bool = True, gridstep: int = 1,
     grid_pad: float = 0.0, saturation: float | None = None, detector_mask: str | None = None, pol_factor: float = 1.0,
@@ -469,6 +500,12 @@ def stage_histogram(
         The phase indexed (default: the first)
     parfile
         pars.json, for the geometry (default: the DataSet's, else pars/pars.json beside PROCESSED_DATA)
+    instrument
+        The station's instrument: a key of ``anri.geom.instrument.INSTRUMENTS`` (e.g. NSCOPE) or the path of an
+        instrument file. Required: never read from the files; ImageD11's wedge and chi become its stages' offsets
+    omega, dty
+        The names of its stages the scan turns and moves across the beam (stepped between rows, or moved slowly
+        through them as in an f2scan). Required
     rings
         Number of rings used (the first ones), or a list of ring indices (0 for the lowest 2theta)
     ring_merge
@@ -550,7 +587,8 @@ def stage_histogram(
     if data not in ("sparse", "raw"):
         msg = f"data {data!r}: 'sparse' or 'raw'"
         raise ValueError(msg)
-    d = open_dataset(analysisroot, sample, dataset, phases=phases, phase=phase, parfile=parfile, monitor=monitor,
+    d = open_dataset(analysisroot, sample, dataset, phases=phases, phase=phase, parfile=parfile,
+                     instrument=instrument, omega=omega, dty=dty, monitor=monitor,
                      dty_source=dty_source, gridstep=gridstep, saturation=saturation, pol_factor=pol_factor,
                      intensity=intensity, bins=bins, fit_factor=fit_factor, source=data, log=log)  # fmt: skip
     sc, geom, stream, ds = d["scan"], d["geom"], d["stream"], d["ds"]
@@ -683,7 +721,8 @@ def stage_histogram(
     with h5py.File(out, "w") as h:
         write_provenance(h, "histogram", pars_from, options, resolved, command, sources, parameter_file)
         anri.io.phases.write(h, d["phases"])
-        write_attrs(h.create_group("geometry"), d["geo"])
+        write_attrs(h.create_group("geometry"), d["pars"])  # wedge and chi in the goniometer
+        write_gonio(h, d["gonio"])
         g = h.create_group("rings")
         for k, v in ring_t.items():
             g[k] = np.asarray(v)
@@ -745,7 +784,8 @@ def _detector(d: dict, detector_mask: str | None) -> tuple[np.ndarray, str | Non
 
 def stage_powder(
     analysisroot: str, sample: str, dataset: str, out: str | None = None, *, phases: str | dict | None = None,
-    phase: str | None = None, parfile: str | None = None, monitor: str | None = None,
+    phase: str | None = None, parfile: str | None = None,
+    instrument: str | None = None, omega: str | None = None, dty: str | None = None, monitor: str | None = None,
     detector_mask: str | None = None, tth_step: float = 0.005, n_eta: int = 360, min_coverage: float = 0.3, check: bool = False,
     command: str | None = None, origin: dict | None = None, log: Callable = print,
 ) -> str:  # fmt: skip
@@ -767,7 +807,7 @@ def stage_powder(
     out
         Output file (default ``<sample>_<dataset>_powder.h5`` in the working directory); the pattern is also written
         beside it as ``.xye`` (:func:`write_xye`)
-    phases, phase, parfile, monitor
+    phases, phase, parfile, instrument, omega, dty, monitor
         As :func:`stage_histogram`
     detector_mask
         Detector mask, non-zero for masked pixels (default: the DataSet's maskfile; none: every pixel measured)
@@ -798,7 +838,8 @@ def stage_powder(
 
     log, lines = recorder(log)
     options, sources, parameter_file = record(stage_powder, locals(), origin, skip=())
-    d = open_dataset(analysisroot, sample, dataset, phases=phases, phase=phase, parfile=parfile, monitor=monitor,
+    d = open_dataset(analysisroot, sample, dataset, phases=phases, phase=phase, parfile=parfile,
+                     instrument=instrument, omega=omega, dty=dty, monitor=monitor,
                      log=log)  # fmt: skip
     geom = d["geom"]
     good, mask_file, tth_max = _detector(d, detector_mask)
@@ -829,7 +870,8 @@ def stage_powder(
     with h5py.File(out, "w") as h:
         write_provenance(h, "powder", None, options, resolved, command, sources, parameter_file)
         anri.io.phases.write(h, d["phases"])
-        write_attrs(h.create_group("geometry"), d["geo"])
+        write_attrs(h.create_group("geometry"), d["pars"])  # wedge and chi in the goniometer
+        write_gonio(h, d["gonio"])
         for k, v in pat.items():
             h[k] = v
         h["intensity"].attrs["units"] = "per sr per frame" + (f", normalised to the mean {monitor}" if monitor else "")
@@ -1015,7 +1057,8 @@ PHASE_MIN_COVERAGE = 0.05  # rings recorded over less than this share (mean_cove
 
 def stage_phases(
     analysisroot: str, sample: str, dataset: str, out: str | None = None, *, phases: str | dict | None = None,
-    parfile: str | None = None, monitor: str | None = None, dty_source: str = "dataset",
+    parfile: str | None = None,
+    instrument: str | None = None, omega: str | None = None, dty: str | None = None, monitor: str | None = None, dty_source: str = "dataset",
     detector_mask: str | None = None, tth_tol: float | None = None, tth_max: float | None = None,
     ring_merge: float = 1e-4, pol_factor: float = 1.0, intensity: str = INTENSITY[0], omega_bin: float | None = None,
     y0: float | None = None, grid_pad: float = 0.0, mask: str | None = None, max_iter: int | None = MAX_ITER,
@@ -1042,7 +1085,7 @@ def stage_phases(
         Every phase to map, name to CIF, the main phase first (its rings set the windows' widths): as
         :func:`stage_histogram`'s. A phase without a CIF (a ``.par``, or pars.json's phases by default) takes
         ``|F|^2 = 1`` per reflection, which makes its volume meaningless beside the others' (logged)
-    parfile, monitor, dty_source, detector_mask, ring_merge, pol_factor, intensity
+    parfile, instrument, omega, dty, monitor, dty_source, detector_mask, ring_merge, pol_factor, intensity
         As :func:`stage_histogram`
     tth_tol
         Half-width of each ring's window (deg). Default: measured on the first phase's rings (as the histogram
@@ -1088,7 +1131,8 @@ def stage_phases(
 
     log, lines = recorder(log)
     options, sources, parameter_file = record(stage_phases, locals(), origin, skip=())
-    d = open_dataset(analysisroot, sample, dataset, phases=phases, parfile=parfile, monitor=monitor,
+    d = open_dataset(analysisroot, sample, dataset, phases=phases, parfile=parfile,
+                     instrument=instrument, omega=omega, dty=dty, monitor=monitor,
                      dty_source=dty_source, pol_factor=pol_factor, intensity=intensity, log=log)  # fmt: skip
     names = list(d["phases"])
     sc, geom, stream, ds = d["scan"], d["geom"], d["stream"], d["ds"]
@@ -1170,7 +1214,7 @@ def stage_phases(
     pos = np.asarray(recon_positions(NR, sc["ystep"]), np.float32)
     sel = np.ones(NR * NR, bool) if mask is None else load_mask(mask, NR, sc["ystep"], log).ravel()
     om = sc["om0"] + (np.arange(n_o) + 0.5) * b_o
-    geo = (np.asarray(geom["k_in_lab"]), float(geom["wedge"]), float(geom["chi"]), Y0, sc["dty0"], sc["ystep"])
+    geo = (np.asarray(geom["k_in_lab"]), set_y0({}, d["gonio"], Y0)["frame"], sc["dty0"], sc["ystep"])
     scale = (b_o / 360.0) * np.asarray(expo).T  # [n_o, n_k]
     log(f"voxels: {NR} x {NR} of {sc['ystep']:.6g}, {sel.sum()} fitted ({mask or 'no mask'}); y0 {Y0:.6g}")
     rho_s, mu, info = ph.fit(S, M, scale, pos[sel], om, np.asarray(ddty).T, geo, max_iter, rtol, log)
@@ -1196,7 +1240,8 @@ def stage_phases(
     with h5py.File(out, "w") as h:
         write_provenance(h, "phases", None, options, resolved, command, sources, parameter_file)
         anri.io.phases.write(h, d["phases"])
-        write_attrs(h.create_group("geometry"), d["geo"])
+        write_attrs(h.create_group("geometry"), d["pars"])  # wedge and chi in the goniometer
+        write_gonio(h, d["gonio"])
         h["window_lo"], h["window_hi"], h["M"] = lo, hi, M
         for t in table:
             g = h.create_group(f"phase/{t['name']}")
@@ -1612,7 +1657,7 @@ def _fit_setup(filter_file: str, y0: float | str | None, beam: float, mask: str 
     NV = NR * NR
     log(f"y0 {Y0:.6g}: voxels {NR} x {NR} of {YSTEP:g}")
     pos = np.asarray(anri.geom.scan.recon_positions(NR, YSTEP), np.float32)
-    scan = {"y0": Y0, **{k: sc[k] for k in ("dty0", "ystep", "n_rows", "om0", "k_in_lab", "wedge", "chi")}}
+    scan = set_y0({k: sc[k] for k in ("dty0", "ystep", "n_rows", "om0", "k_in_lab")}, d["gonio"], Y0)
     for k in ("ddty", "exposure"):
         if k in sc:
             scan[k] = sc[k]
@@ -1647,9 +1692,9 @@ def _fit_setup(filter_file: str, y0: float | str | None, beam: float, mask: str 
         log(f"mask ({mask}): {sel.sum()} of {NV} voxels fitted")
     n_ob, b_ob = dims[3], dims[1]
     om = jnp.asarray(sc["om0"] + (np.arange(n_ob) + 0.5) * b_ob, jnp.float32)
-    k_in, wedge, chi = scan_beam(scan)
-    seen = np.asarray(seen_fraction(om, jnp.asarray(pos), Y0, sc["dty0"], YSTEP, sc["n_rows"], n_ob * b_ob >= 360.0 - 1e-6,
-                                    scan.get("ddty"), k_in, wedge, chi))  # fmt: skip
+    k_in, frame = scan_beam(scan)
+    seen = np.asarray(seen_fraction(om, jnp.asarray(pos), frame, sc["dty0"], YSTEP, sc["n_rows"],
+                                    n_ob * b_ob >= 360.0 - 1e-6, scan.get("ddty"), k_in))  # fmt: skip
     part = sel & (seen < 1)
     log(f"directions seen: {part.sum()} fitted voxels are in a scanned row from only some directions "
         f"(fraction seen min {seen[sel].min():.2f})")  # fmt: skip

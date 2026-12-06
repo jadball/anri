@@ -22,10 +22,13 @@ from anri.io.provenance import (
     chain,
     check_out,
     command_line,
+    read_attrs,
+    read_gonio,
     read_provenance,
     recorder,
     stage_path,
     upstream,
+    write_gonio,
     write_log,
     write_provenance,
     write_results,
@@ -61,7 +64,7 @@ def load_inputs(fit_file: str, peaks: str | None = None, min_occ: float = 0.01) 
         "peaks" (:func:`anri.io.imaged11.read_peaks`) and "peaks_file"; the map as :func:`anri.calib.fit.match` takes
         it: "ubi" [G, 3, 3], "grid_o", "grid_w" (occupancies below min_occ x the largest left out) and "step" (the
         voxel size); "lattice" (the reference: the indexed phase's, from its CIF) and its "B"; "pars" (the starting
-        parameters, :func:`anri.calib.fit.base_pars`); "histogram" and "fit" (the resolved provenance of those stages)
+        parameters, :func:`anri.calib.fit.base_pars`, with the histogram stage's goniometer, "gonio"); "histogram" and "fit" (the resolved provenance of those stages)
     """
     import anri.io.imaged11 as io
     from anri.crystal.lattice import lpars_to_B
@@ -76,7 +79,8 @@ def load_inputs(fit_file: str, peaks: str | None = None, min_occ: float = 0.01) 
                "apart, let each round's matching keep part of the geometry's error: the calibration then converges "
                "very slowly")  # fmt: skip
         raise ValueError(msg)
-    hr = read_provenance(upstream(fit_file, "histogram"))["resolved"]
+    hist_file = upstream(fit_file, "histogram")
+    hr = read_provenance(hist_file)["resolved"]
     fr = prov["resolved"]
     ds = io.read_dataset(hr["dataset_file"])
     pks_file = peaks or ds["pksfile"]
@@ -87,6 +91,9 @@ def load_inputs(fit_file: str, peaks: str | None = None, min_occ: float = 0.01) 
     B = np.asarray(lpars_to_B(lpars))
     with h5py.File(fit_file, "r") as h:
         U, f, cand = h["U"][()], h["f"][()], h["cand"][()]
+    with h5py.File(hist_file, "r") as h:  # the parameters the map was indexed with, wedge and chi in the goniometer
+        geometry = read_attrs(h["geometry"])
+    gonio = read_gonio(hist_file)
     grid_o = np.where(select_occupancy(f, min_occ), cand, -1).astype(np.int32)
     n_used = max(int(np.max((grid_o >= 0).sum(1))), 1)  # each voxel's kept entries first, the empty columns dropped
     order = np.argsort(grid_o < 0, axis=1, kind="stable")[:, :n_used]
@@ -100,7 +107,8 @@ def load_inputs(fit_file: str, peaks: str | None = None, min_occ: float = 0.01) 
         "step": float(fr["voxel_size"]),
         "lattice": lpars,
         "B": B,
-        "pars": fit.base_pars(io.read_geometry(hr["parfile"]), float(fr["y0"])),
+        "pars": fit.base_pars(geometry, gonio, float(fr["y0"])),
+        "gonio": gonio,
         "histogram": hr,
         "fit": fr,
     }
@@ -160,6 +168,8 @@ def stage_fit(
         The file written: the fitted geometry ("geometry", attributes as in an ImageD11 ``.par``), the covariance of
         the free parameters, each orientation's UBI and the strain left with its lattice free, and the matched peaks
     """
+    import anri.io.imaged11 as io
+
     from . import fit
 
     log, lines = recorder(log)
@@ -207,9 +217,11 @@ def stage_fit(
     with h5py.File(out, "w") as h:
         write_provenance(h, "calib", fit_file, options, resolved, command)
         g = h.create_group("geometry")
-        for k, v in fit.imaged11_pars(res["pars"]).items():
+        wedge = io.axis_wedge(res["pars"]["frame"]["R_L"][:, 2])  # the axis's tilt, chi 0: in the detector's tilt_x
+        for k, v in fit.imaged11_pars(res["pars"], wedge, 0.0).items():
             g.attrs[k] = v
         g.attrs["lattice_scale"] = res["pars"]["lattice"]
+        write_gonio(h, d["gonio"])
         h["free"] = np.array(free, dtype="S")
         h["cov"], h["sig"], h["ubi"] = res["cov"], res["sig"], res["ubi"]
         h["strain"], h["n_peaks"] = E, st["n_peaks"]
@@ -355,7 +367,7 @@ def stage_rings(
         raise ValueError(msg)
     lpars, sg = loaded[phase]["lattice"], loaded[phase]["space_group"]
     check_out(out, [*inputs, parfile, mask_file, *(p["file"] for p in loaded.values())])
-    pars0 = fit.base_pars(geo, 0.0)
+    pars0 = fit.base_pars(geo)  # the rings are seen from the lab: no goniometer
     log(f"pars {parfile}; rings of phase {phase}")
     log("start: " + ", ".join(f"{k} {pars0[k]:.7g}" for k in (*free, "wavelength")))
 
@@ -399,7 +411,7 @@ def stage_rings(
         write_provenance(h, "rings", None, options, resolved, command)
         io_phases.write(h, loaded)
         g = h.create_group("geometry")
-        for k, v in fit.imaged11_pars(res["pars"]).items():
+        for k, v in fit.imaged11_pars(res["pars"], geo.get("wedge", 0.0), geo.get("chi", 0.0)).items():
             g.attrs[k] = v
         g.attrs["lattice_scale"] = 1.0
         h["free"] = np.array(free, dtype="S")

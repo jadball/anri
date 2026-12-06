@@ -61,7 +61,8 @@ Read options and signatures from the installed code, never from memory: `python 
 ## 2. The indexer: stages in order, choices at decision points
 
 ```
-python -m anri.index histogram <analysisroot> <sample> <dataset>   # -> <sample>_<dataset>_histogram.h5
+python -m anri.index histogram <analysisroot> <sample> <dataset> --instrument NSCOPE --omega rot --dty dty
+                                                                  # -> <sample>_<dataset>_histogram.h5
 python -m anri.index search <sample>_<dataset>_histogram.h5         # -> ..._search.h5
 python -m anri.index filter <sample>_<dataset>_search.h5            # -> ..._filter.h5
 python -m anri.index fit <sample>_<dataset>_filter.h5               # -> ..._fit.h5
@@ -69,7 +70,11 @@ python -m anri.index populations <sample>_<dataset>_fit.h5          # -> ..._pop
 ```
 
 The dataset is ImageD11's layout: `{analysisroot}/{sample}/{sample}_{dataset}/{sample}_{dataset}_dataset.h5`, with
-the geometry from its `pars.json` (`--parfile`). The phases are one table, name to CIF, that every stage of every
+the geometry from its `pars.json` (`--parfile`). The goniometer is never read from the files: ask the human which
+station measured the scan and give its instrument and the names of the stages the scan turns and moves across the
+beam, `--instrument NSCOPE --omega rot --dty dty` (TDXRD: `--omega diffrz --dty diffty`; ID03: `--omega omega
+--dty diffty`; or an instrument file). ImageD11's wedge and chi become that instrument's offsets, and every stage
+file records the instrument, so later stages and the calibration read it back. The phases are one table, name to CIF, that every stage of every
 command shares: `[phases]` in the parameter file (`Ni = "Ni.cif"`, a path relative to that file), or
 `--phases Ni=Ni.cif,TiN=TiN.cif`; the first is
 the main phase, and the one indexed unless `--phase` names another. Each CIF is the phase's only source of lattice,
@@ -139,8 +144,9 @@ geometry on the fit stage's file (`python -m anri.calib fit`), and index again w
 A first, cheap pass on a dataset, then the numbers behind the fit's choices. Paths are placeholders.
 
 ```bash
-timeout 900 python -m anri.index histogram /data/analysis S1 slice0 --rings 6 --gridstep 2 --check
-timeout 3600 python -m anri.index histogram /data/analysis S1 slice0 --rings 6 --gridstep 2 > histogram.log 2>&1
+timeout 900 python -m anri.index histogram /data/analysis S1 slice0 --instrument NSCOPE --omega rot --dty dty --rings 6 --gridstep 2 --check
+timeout 3600 python -m anri.index histogram /data/analysis S1 slice0 --instrument NSCOPE --omega rot --dty dty --rings 6 --gridstep 2 \
+    > histogram.log 2>&1
 python -m anri.index show S1_slice0_histogram.h5 --log
 ```
 

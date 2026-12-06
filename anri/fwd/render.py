@@ -51,7 +51,6 @@ from anri.diffract.factors import lorentz_polarisation
 from anri.geom.beam import beam_offsets, beam_weight
 from anri.geom.gonio import nearest_omega, scan_to_lab
 from anri.geom.paths import attenuation_map, edge_distances, ray_directions, transmission
-from anri.io.imaged11 import geometry_frame
 from anri.maths.rotation import skew
 from anri.maths.utils import bin_fractions, exponential_slices, truncated_moments
 
@@ -68,8 +67,8 @@ _VAR_FLOOR = (1e-4, 1e-4, 1e-8)
 
 
 def _frame(geom: dict) -> dict:
-    """Return the scan's frame from the geometry dict's wedge, chi and y0 (:func:`anri.io.imaged11.geometry_frame`)."""
-    return geometry_frame(geom["wedge"], geom["chi"], geom["y0"])
+    """Return the scan's frame, at its y0: the geometry dict's "frame" (:func:`anri.geom.instrument.gonio_frame`)."""
+    return geom["frame"]
 
 
 def _centroid(
@@ -2002,7 +2001,8 @@ def render_row(
     hkls, F2
         [Nh, 3] hkls of that phase and [Nh] their structure factors squared
     geom
-        Dict with "wavelength", "k_in_lab" [3], "wedge", "chi" (degrees), "y0",
+        Dict with "wavelength", "k_in_lab" [3], "y0", "frame" (the scan's frame at that y0:
+        :func:`anri.geom.instrument.gonio_frame`),
         "s_step_lab", "f_step_lab", "det_origin_lab" [3] (from :func:`anri.geom.detector.detector_basis_vectors_lab`),
         "sig_wavelength", "sig_ky", "sig_kz", "sig_beam", "sig_psf" (detector point spread, pixels), "voxel_size"
         and "pol_factor"; optionally "sig_omega", an extra spread of every peak in omega (degrees, default 0),

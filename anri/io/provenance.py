@@ -69,6 +69,36 @@ def read_attrs(group: h5py.Group) -> dict:
     return out
 
 
+def write_gonio(h: h5py.File, gonio: dict) -> None:
+    """Store a scan's goniometer in a stage file, as the group ``gonio``.
+
+    Its attributes hold the instrument (its file as written), the names of the stages the scan turns (``omega``) and
+    moves across the beam (``dty``); the subgroup ``offsets`` holds the stages' offsets by name (degrees, micrometres).
+    """
+    g = h.create_group("gonio")
+    write_attrs(g, {"instrument": gonio["instrument"]["text"], "omega": gonio["omega"], "dty": gonio["dty"]})
+    write_attrs(g.create_group("offsets"), {k: float(v) for k, v in gonio["offsets"].items()})
+
+
+def read_gonio(path: str) -> dict:
+    """Read the goniometer :func:`write_gonio` stored in a stage file (one without it is refused).
+
+    Returns the description :func:`anri.geom.instrument.gonio_frame` takes: "instrument" (parsed), "omega", "dty"
+    and "offsets".
+    """
+    from anri.geom.instrument import parse
+
+    with h5py.File(path, "r") as h:
+        if "gonio" not in h:
+            stage = h["provenance"].attrs.get("stage", "stage") if "provenance" in h else "stage"
+            msg = f"{path} holds no goniometer (written by an older {stage} stage): run that stage again"
+            raise ValueError(msg)
+        g = read_attrs(h["gonio"])
+        offsets = read_attrs(h["gonio/offsets"])
+    return {"instrument": {**parse(g["instrument"]), "text": g["instrument"]}, "omega": g["omega"], "dty": g["dty"],
+            "offsets": {k: float(v) for k, v in offsets.items()}}  # fmt: skip
+
+
 def write_provenance(
     h: h5py.File,
     stage: str,

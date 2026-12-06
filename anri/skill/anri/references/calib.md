@@ -8,7 +8,8 @@ guide "How to calibrate the geometry" runs the whole chain with a plot for each 
 ```
 python -m anri.calib rings <..._dataset.h5 | image> [--parfile pars.json]   # -> <sample>_<dataset>_rings.h5
 python -m anri.calib pars <..._rings.h5> <folder>                          # -> <folder>/pars.json, to index with
-python -m anri.index histogram <analysisroot> <sample> <dataset> --parfile <folder>/pars.json
+python -m anri.index histogram <analysisroot> <sample> <dataset> --parfile <folder>/pars.json \
+    --instrument NSCOPE --omega rot --dty dty
 python -m anri.index search <..._histogram.h5>
 python -m anri.index filter <..._search.h5>
 python -m anri.index fit <..._filter.h5> --refine-to 0 --levels 0          # the grid's orientations
@@ -32,7 +33,9 @@ the options). It needs the geometry only roughly (each spot's radial direction a
 2. **Know the scope.** The scan fit is for calibrants and little-deformed samples. Where a voxel holds orientations
    closer together than the geometry's error (cells, subgrains), matching absorbs part of that error and the rounds
    converge slowly; the stage warns. A deformed sample's geometry is refined with its strains, not here.
-3. **Wedge, chi and y0 stay fixed.** y0 is the indexing fit's; choose it there ([index](index.md)).
+3. **Wedge, chi and y0 stay fixed.** They are the histogram stage's goniometer: its instrument with ImageD11's
+   wedge and chi as offsets, recorded in the file and written back as a wedge (chi 0, in the detector's tilt_x).
+   y0 is the indexing fit's; choose it there ([index](index.md)).
 4. **Index with the grid's orientations.** Fit with `--refine-to 0 --levels 0`. The calibration refuses refined
    orientations (the fit's defaults): a fraction of a degree apart, they let each round's matching absorb part of
    the geometry's error.

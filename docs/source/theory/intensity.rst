@@ -40,7 +40,7 @@ where the second form is ImageD11's ``refinegrains.lf`` [ImageD11]_. Kabsch writ
 :math:`|\vec{S} \cdot (\vec{u} \times \vec{S}_0)| / (|\vec{S}||\vec{S}_0|)`, with :math:`\vec{u}` the axis and
 :math:`\vec{S}_0`, :math:`\vec{S}` the incoming and diffracted wave-vectors: the same triple product. :math:`\hat{n}` is
 the scanned axis in the lab, :math:`\matr{R}_L\hat{z}` (:eq:`frm-reduce`; the omega axis tilted by wedge and chi on
-the default stack). :math:`L` diverges as :math:`\sin\eta \to 0`: reflections near the rotation axis
+the tilted-axis stack). :math:`L` diverges as :math:`\sin\eta \to 0`: reflections near the rotation axis
 pass slowly through the Ewald sphere, which is also why their peaks are wide in omega (:ref:`theory_rotation_motion`).
 
 **Cited:** [Kabsch1988]_. **Proof:** ``tests/theory/test_intensity.py::test_lorentz_vertical`` (the triple product is

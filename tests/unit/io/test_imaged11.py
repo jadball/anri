@@ -8,6 +8,7 @@ import numpy as np
 
 import anri.io
 from anri.io.imaged11 import (
+    axis_wedge,
     beam_from_pars,
     entries_from_tensormap,
     geom_from_pars,
@@ -19,7 +20,9 @@ from anri.io.imaged11 import (
     write_scan,
     write_zero_distortion,
 )
+from anri.maths.utils import float64
 from anri.simulate.stages import simulate_sparse
+from tests.gonio import nscope, nscope_pars
 
 jax.config.update("jax_enable_x64", True)
 
@@ -176,7 +179,7 @@ class TestSimulateSparse(unittest.TestCase):
             "y_center": 1049.9, "y_size": 75.0, "tilt_y": 0.0, "z_center": 1116.5, "z_size": 75.0, "tilt_z": 0.0,
             "tilt_x": 0.0, "distance": 150e3, "o11": -1, "o12": 0, "o21": 0, "o22": -1, "wavelength": 0.2883,
         }  # fmt: skip
-        geom = geom_from_pars(pars, 0.0, 0.0, 0.0, 0.0, sig_beam=0.5, voxel_size=1.0)
+        geom = geom_from_pars(*nscope_pars(pars), 0.0, 0.0, 0.0, 0.0, sig_beam=0.5, voxel_size=1.0)
         B = np.asarray(anri.crystal.lattice.lpars_to_B(np.array([2.8694, 2.8694, 2.8694, 90.0, 90.0, 90.0])))
         entries = {"ubi": np.linalg.inv(B)[None], "pos": np.zeros((1, 3)), "density": np.ones(1)}
         omega, dty = motor_grid((0.0, 10.0), 0.25, (100.0, 101.0), 1.0)  # the beam never reaches the voxel
@@ -199,7 +202,7 @@ class TestSimulateSparse(unittest.TestCase):
             "distance": 150e3, "o11": -1, "o12": 0, "o21": 0, "o22": -1,
             "wavelength": 12.398419843320026 / 43.0, "wedge": 0.0, "chi": 0.0,
         }  # fmt: skip
-        geom = geom_from_pars(pars, 0.0, pars["wavelength"] * 1e-3, 1e-3, 1e-3, sig_beam=0.5, voxel_size=1.0)
+        geom = geom_from_pars(*nscope_pars(pars), 0.0, pars["wavelength"] * 1e-3, 1e-3, 1e-3, sig_beam=0.5, voxel_size=1.0)
         U = np.asarray(
             anri.maths.rotation.rot_z(25.0) @ anri.maths.rotation.rot_x(35.0) @ anri.maths.rotation.rot_y(10.0)
         )
@@ -238,7 +241,7 @@ class TestSimulateSparse(unittest.TestCase):
         a = 2.8694
         cell = {"cell__a": a, "cell__b": a, "cell__c": a, "cell_alpha": 90.0, "cell_beta": 90.0, "cell_gamma": 90.0}
         cell["cell_lattice_[P,A,B,C,I,F,R]"] = 229
-        geom = geom_from_pars(pars, 0.0, pars["wavelength"] * 1e-3, 1e-3, 1e-3, sig_beam=0.5, voxel_size=1.0)
+        geom = geom_from_pars(*nscope_pars(pars), 0.0, pars["wavelength"] * 1e-3, 1e-3, 1e-3, sig_beam=0.5, voxel_size=1.0)
         B = np.asarray(anri.crystal.lattice.lpars_to_B(np.array([a, a, a, 90.0, 90.0, 90.0])))
         U = np.asarray(anri.maths.rotation.rot_z(25.0) @ anri.maths.rotation.rot_x(35.0))
         entries = {"ubi": np.linalg.inv(U @ B)[None], "pos": np.zeros((1, 3)), "density": np.full(1, 100.0)}
@@ -274,7 +277,7 @@ class TestGeomFromPars(unittest.TestCase):
             "y_center": 1024.0, "y_size": 75.0, "tilt_y": 0.0, "z_center": 1024.0, "z_size": 75.0, "tilt_z": 0.0,
             "tilt_x": 0.0, "distance": 150e3, "o11": 1, "o12": 0, "o21": 0, "o22": 1, "wavelength": 0.3,
         }  # fmt: skip
-        geom = geom_from_pars(pars, 0.0, 0.0, 0.0, 0.0, sig_beam=0.5, voxel_size=1.0, k_in_lab=[2.0, 0.0, 0.1])
+        geom = geom_from_pars(*nscope_pars(pars), 0.0, 0.0, 0.0, 0.0, sig_beam=0.5, voxel_size=1.0, k_in_lab=[2.0, 0.0, 0.1])
         np.testing.assert_allclose(geom["k_in_lab"], k)
 
     def test_beam_widths(self):
@@ -283,18 +286,31 @@ class TestGeomFromPars(unittest.TestCase):
             "tilt_x": 0.0, "distance": 150e3, "o11": 1, "o12": 0, "o21": 0, "o22": 1, "wavelength": 0.3,
         }  # fmt: skip
         with self.assertRaises(ValueError):
-            geom_from_pars(pars, 0.0, 0.0, 0.0, 0.0, sig_beam=0.0, voxel_size=1.0)
+            geom_from_pars(*nscope_pars(pars), 0.0, 0.0, 0.0, 0.0, sig_beam=0.0, voxel_size=1.0)
         with self.assertRaises(ValueError):  # cubes need a vertical profile
-            geom_from_pars(pars, 0.0, 0.0, 0.0, 0.0, sig_beam=0.5, voxel_size=1.0, voxel_3d=True)
-        geom = geom_from_pars(pars, 0.0, 0.0, 0.0, 0.0, 0.5, 1.0, width_beam=100.0, sig_beam_v=0.2, voxel_3d=True)
+            geom_from_pars(*nscope_pars(pars), 0.0, 0.0, 0.0, 0.0, sig_beam=0.5, voxel_size=1.0, voxel_3d=True)
+        geom = geom_from_pars(*nscope_pars(pars), 0.0, 0.0, 0.0, 0.0, 0.5, 1.0, width_beam=100.0, sig_beam_v=0.2, voxel_3d=True)
         self.assertEqual(
             (geom["width_beam"], geom["sig_beam_v"], geom["width_beam_v"], geom["voxel_3d"]), (100.0, 0.2, 0.0, True)
         )
 
-    def test_omegasign(self):
-        self.assertEqual(gonio_from_pars({"wedge": 2.5, "chi": 1.0}, 0.3), {"wedge": -2.5, "chi": 1.0, "y0": 0.3})
+    def test_gonio_from_pars(self):
+        """wedge on NSCOPE's tilt_y (anri's sign), read back by axis_wedge; chi on the detector; omegasign refused."""
+        pars = {"distance": 150e3, "y_size": 75.0, "z_size": 75.0, "y_center": 1.0, "z_center": 1.0, "tilt_x": 0.0,
+                "tilt_y": 0.0, "tilt_z": 0.0, "o11": 1, "o12": 0, "o21": 0, "o22": -1, "wavelength": 0.2,
+                "wedge": 2.5, "chi": 0.0}  # fmt: skip
+        gonio, out = gonio_from_pars(pars, nscope(), "rot", "dty")
+        self.assertAlmostEqual(gonio["offsets"]["tilt_y"], -2.5, places=12)
+        self.assertEqual((out["wedge"], out["chi"], out["tilt_x"]), (0.0, 0.0, 0.0))
+        with float64():
+            axis = anri.geom.instrument.gonio_frame(gonio, 0.0)["R_L"][:, 2]
+        self.assertAlmostEqual(axis_wedge(axis), 2.5, places=10)
+        _, out = gonio_from_pars({**pars, "chi": 1.0}, nscope(), "rot", "dty")
+        self.assertNotEqual(out["tilt_x"], 0.0)  # chi turns the detector about the beam
         with self.assertRaises(ValueError):
-            gonio_from_pars({"omegasign": -1.0}, 0.0)
+            gonio_from_pars({**pars, "omegasign": -1.0}, nscope(), "rot", "dty")
+        with self.assertRaises(ValueError):  # wedge must have gone to the goniometer
+            geom_from_pars(pars, gonio, 0.0, 0.0, 0.0, 0.0, sig_beam=0.5, voxel_size=1.0)
 
 
 class TestPrefetch(unittest.TestCase):

@@ -5,6 +5,7 @@ import jax.numpy as jnp
 import numpy as np
 import sympy as sp
 
+from tests.gonio import nscope_frame
 from tests.theory.common import (
     EPS,
     agree,
@@ -46,7 +47,7 @@ def test_tilt_x_code():
             "tilt_x": 0.0, "distance": 150e3, "o11": -1, "o12": 0, "o21": 0, "o22": -1,
             "wavelength": 0.28, "wedge": 0.0, "chi": 0.0}  # fmt: skip
     sc, fc = rng(7).uniform(0, 2000, (2, 5))
-    p0 = base_pars(pars, 0.0)
+    p0 = base_pars(pars)
     p1 = {**p0, "tilt_x": 0.3}
     with float64():
         tth0 = np.asarray(pixel_tth_eta(sc, fc, p0)[0])
@@ -255,7 +256,7 @@ def test_ring_residual_code():
     ds = np.array([0.30, 0.45, 0.452, 0.60])  # the middle two closer than 2 t: left out
     tol, n_eta = 0.1, 8
     with float64():
-        p = {k: jnp.float64(v) for k, v in base_pars(pars, 0.0).items()}
+        p = {k: jnp.float64(v) for k, v in base_pars(pars).items()}
         tth, eta = (np.asarray(a) for a in pixel_tth_eta(jnp.asarray(px["sc"]), jnp.asarray(px["fc"]), p))
     t = [float(sp.N(sp.deg(2 * sp.asin(sp.Float(pars["wavelength"], 30) * sp.Float(d, 30) / 2)), 30)) for d in ds]
     used = [all(abs(t[r] - t[q]) > 2 * tol for q in range(len(t)) if q != r) for r in range(len(t))]
@@ -310,7 +311,6 @@ def test_origin_gauge_code():
     for wedge = chi = 0) and the detector's pixel (0, 0) raised by delta equals the centroid without either."""
     from anri.fwd.peak import get_centroid
     from anri.geom.detector import detector_basis_vectors_lab, detector_transforms
-    from anri.io.imaged11 import geometry_frame
     from anri.maths.rotation import rod_to_mat
     from anri.maths.utils import float64
 
@@ -318,7 +318,7 @@ def test_origin_gauge_code():
         s_step, f_step, d0 = detector_basis_vectors_lab(*detector_transforms(
             1066.0, 75.0, -1.5e-3, 1121.0, 75.0, 3.9e-3, -1.4e-3, 148785.0, -1, 0, 0, -1))  # fmt: skip
         ubi = np.linalg.inv(np.asarray(rod_to_mat(jnp.asarray([0.3, -0.2, 0.1]))) / 5.43094)
-        frame = geometry_frame(0.0, 0.0, 0.0)
+        frame = nscope_frame(0.0, 0.0, 0.0)
         k_in = jnp.asarray([1.0, 0.0, 0.0])
         o = jnp.asarray([6.6, 3.6, 0.0])
         delta = jnp.asarray([0.0, 0.0, 12.7])

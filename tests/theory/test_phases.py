@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import jax
 import jax.numpy as jnp
 import numpy as np
 import sympy as sp
 
 from anri.maths.utils import float64
+from tests.gonio import nscope_frame
 
 from .common import EPS, evaluate, is_zero, rng, tol
 
@@ -158,8 +160,8 @@ def test_phase_sinogram_code():
     # inverse_lp: beam along x, vertical axis, e_h = y, e_v = z
     pol = 0.9
     geom = {"det_origin_lab": np.array([250.0, -40.0, -30.0]), "s_step_lab": np.array([0.0, 0.0, 0.075]),
-            "f_step_lab": np.array([0.0, 0.075, 0.0]), "k_in_lab": np.array([1.0, 0.0, 0.0]), "wedge": 0.0,
-            "chi": 0.0, "pol_factor": pol, "lorentz": 1.0, "polarisation": 1.0}  # fmt: skip
+            "f_step_lab": np.array([0.0, 0.075, 0.0]), "k_in_lab": np.array([1.0, 0.0, 0.0]),
+            "frame": nscope_frame(), "pol_factor": pol, "lorentz": 1.0, "polarisation": 1.0}  # fmt: skip
     slow, fast = g.uniform(0, 800, 12), g.uniform(0, 1000, 12)
     kx, ky, kz = sp.symbols("k0:3", real=True)
     kn = sp.sqrt(kx**2 + ky**2 + kz**2)
@@ -171,7 +173,7 @@ def test_phase_sinogram_code():
         p = geom["det_origin_lab"] + s_ * geom["s_step_lab"] + f_ * geom["f_step_lab"]
         want.append(float(evaluate(expr, dict(zip((kx, ky, kz), p)))))
     with float64():
-        got = np.asarray(inverse_lp(jnp.asarray(slow), jnp.asarray(fast), {k: jnp.asarray(v) for k, v in geom.items()}))
+        got = np.asarray(inverse_lp(jnp.asarray(slow), jnp.asarray(fast), jax.tree_util.tree_map(jnp.asarray, geom)))
     np.testing.assert_allclose(got, want, rtol=64 * EPS)
 
 
@@ -224,22 +226,20 @@ def test_project_code():
     two operations each: 4 Nv + 8 ulps of the largest sum."""
     from anri.geom.gonio import find_dty_for_beam_xy
     from anri.index.phases import backproject, project
-    from anri.io.imaged11 import geometry_frame
-
+    
     g = rng(73)
     nv, n_o, n_k = 7, 5, 6
     pos = np.concatenate([g.uniform(-2, 2, (nv, 2)), np.zeros((nv, 1))], 1)
     om = (np.arange(n_o) + 0.5) * 72.0
     dd = np.zeros((n_o, n_k))
     k_in = np.array([1.0, 0.0, 0.0])
-    geo = (k_in, 0.0, 0.0, 0.1, -2.5, 1.0)
     rho = g.uniform(0.5, 2, (2, nv))
     want = np.zeros((2, n_o, n_k))
     with float64():
         for o in range(n_o):
             f = (
                 np.asarray(
-                    find_dty_for_beam_xy(jnp.asarray(pos), jnp.asarray(k_in), om[o], geometry_frame(0.0, 0.0, 0.1))
+                    find_dty_for_beam_xy(jnp.asarray(pos), jnp.asarray(k_in), om[o], nscope_frame(0.0, 0.0, 0.1))
                 )
                 + 2.5
             ) / 1.0
@@ -248,7 +248,8 @@ def test_project_code():
                 for k, w in ((k0, 1 - (f[v] - k0)), (k0 + 1, f[v] - k0)):
                     if 0 <= k < n_k:
                         want[:, o, k] += w * rho[:, v]
-        args = (jnp.asarray(pos), jnp.asarray(om), jnp.asarray(dd), tuple(jnp.asarray(a) for a in geo), n_k)
+        geo = (jnp.asarray(k_in), nscope_frame(0.0, 0.0, 0.1), jnp.asarray(-2.5), jnp.asarray(1.0))
+        args = (jnp.asarray(pos), jnp.asarray(om), jnp.asarray(dd), geo, n_k)
         got = np.asarray(project(jnp.asarray(rho), *args))
         r = g.uniform(0, 1, (2, n_o, n_k))
         back = np.asarray(backproject(jnp.asarray(r), *args))

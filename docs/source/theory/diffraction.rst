@@ -70,7 +70,7 @@ a reflection is in the lab at :math:`\vec{g}_{\text{lab}} = \matr{R}_L \matr{R}_
 and that a turn about :math:`\matr{P}\hat{z}` is :math:`\matr{P}\matr{R}_z\matr{P}^T`).
 
 The angle :math:`q` that solves the Ewald condition is the same whichever :math:`\matr{P}` is taken. For ω in Anri's
-default stack (:eq:`frm-stack`), :math:`\matr{P} = \matr{R}_A = \matr{I}` and :math:`\matr{R}_L = \matr{W}\matr{C}`:
+tilted-axis stack (:eq:`frm-stack`), :math:`\matr{P} = \matr{R}_A = \matr{I}` and :math:`\matr{R}_L = \matr{W}\matr{C}`:
 the beam is :math:`\tilde{\vec{k}} = (\matr{W}\matr{C})^T \vec{k}_{\text{in}}` and :math:`\vec{g} = \vec{g}_s`
 (:eq:`frm-g`), and the rest of this page writes ω for :math:`q`. Split :math:`\vec{g}`
 into parts along and across the axis, :math:`\vec{g}_\parallel = (\vec{g} \cdot \hat{z})\hat{z}` and
@@ -161,7 +161,7 @@ The diffracted ray, 2θ and η
 ----------------------------
 
 At the solution, :math:`\vec{k}_{\text{out}} = \matr{R}_L\matr{R}_z(\omega)\matr{R}_A\vec{g}_s + \vec{k}_{\text{in}}` in
-the lab (:eq:`frm-reduce`; on the default stack :math:`\matr{W}\matr{C}\matr{R}(\omega)\vec{g}_s + \vec{k}_{\text{in}}`).
+the lab (:eq:`frm-reduce`; on the tilted-axis stack :math:`\matr{W}\matr{C}\matr{R}(\omega)\vec{g}_s + \vec{k}_{\text{in}}`).
 
 **Code:** :func:`anri.fwd.peak.hkl_to_k_omega`.
 
@@ -189,7 +189,7 @@ Where the voxel scatters from
 -----------------------------
 
 The ray starts at the voxel, not at the rotation axis, so its position matters (parallax). At the solution's omega,
-and the frame's dty, the voxel centre is at :eq:`frm-reduce` (on the default stack, :eq:`frm-stack`). Anri has two
+and the frame's dty, the voxel centre is at :eq:`frm-reduce` (on the tilted-axis stack, :eq:`frm-stack`). Anri has two
 kinds of voxel:
 
 - a **column** (2D maps): the voxel extends through the whole beam height and scatters at the height where the beam
@@ -221,21 +221,21 @@ horizontal line is :math:`k_x y = k_y x` through the lab origin, and dty moves t
     \text{dty} = \frac{k_y o_x - k_x o_y}{k_x d_y - k_y d_x},
     \qquad \vec{o} = \matr{R}_L \matr{R}_z(\omega) \big(\matr{R}_A \vec{v}_s + \vec{t}_A\big) + \vec{t}_L.
 
-The denominator vanishes only if dty moved the sample along the beam. On the default stack (:eq:`frm-stack`,
+The denominator vanishes only if dty moved the sample along the beam. On the tilted-axis stack (:eq:`frm-stack`,
 :math:`\hat{d} = \hat{y}_l`) it is :math:`\text{dty} = y_0 + (k_y/k_x)\, x_{\text{lab}} - y_{\text{lab}}` with
 :math:`(x_{\text{lab}}, y_{\text{lab}}, \cdot) = \matr{W}\matr{C}\matr{R}(\omega)\, \vec{v}_s`, and for a beam along
 :math:`x` and no tilts :math:`\text{dty} = y_0 - (x_s \sin\omega + y_s \cos\omega)`: each voxel traces a sinusoid in
 (omega, dty), the sinogram.
 
 **Proof:** ``tests/theory/test_diffraction.py::test_dty`` (and its default-stack form),
-``tests/theory/test_diffraction.py::test_dty_code`` (a general frame, and the default stack),
+``tests/theory/test_diffraction.py::test_dty_code`` (a general frame, and the tilted-axis stack),
 ``tests/theory/test_diffraction.py::test_dty_and_origin_code`` (with :eq:`dif-column`'s origin at that dty).
 
 **Code:** :func:`anri.geom.gonio.find_dty_for_beam_xy`, :func:`anri.geom.gonio.dty_and_origin_lab`,
 :func:`anri.fwd.scan.get_centroid_scan`.
 
 In a box beam the whole sample is lit at the scan's one dty: the centroid is :func:`anri.fwd.peak.get_centroid` at a
-dty reading of zero, with the frame built for the scan's dty (on the default stack, :math:`y_0 = 0` puts the rotation
+dty reading of zero, with the frame built for the scan's dty (on the tilted-axis stack, :math:`y_0 = 0` puts the rotation
 axis in the beam).
 
 **Code:** :func:`anri.fwd.box.get_centroid_box`.

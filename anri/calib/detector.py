@@ -122,7 +122,7 @@ def spot_terms(rows: np.ndarray, cols: np.ndarray, pars: dict, spatial: tuple | 
     if spatial is not None:
         dx, dy = spatial
         sc, fc = sc + dy[rows, cols], fc + dx[rows, cols]
-    p = base_pars(pars, 0.0)
+    p = base_pars(pars)
     with float64():
         det = io.detector_from_pars(pars)  # in float64: outside, its vectors would be float32
         pj = {k: jnp.float64(x) for k, x in p.items()}

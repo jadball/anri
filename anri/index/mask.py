@@ -23,7 +23,6 @@ from scipy.ndimage import median_filter
 
 from anri.geom.gonio import find_dty_for_beam_xy
 from anri.geom.scan import recon_positions, regrid, sino_shift_and_pad
-from anri.io.imaged11 import geometry_frame
 
 from .data import scan_beam
 
@@ -73,7 +72,7 @@ def voxel_rows(pos: jax.Array, k_in: jax.Array, o: jax.Array, d: jax.Array, fram
     """Return the row below each voxel's beam position at omega ``o``, and how far towards the next.
 
     The voxel at ``pos`` [Nv, 3] is in the beam at the dty of :func:`anri.geom.gonio.find_dty_for_beam_xy` in the
-    scan's ``frame`` (:func:`anri.io.imaged11.geometry_frame`); ``d`` [n_k] is each row's offset from its nominal dty at
+    scan's ``frame`` (:func:`anri.index.data.set_y0`); ``d`` [n_k] is each row's offset from its nominal dty at
     this omega (0 for a step scan). Linear between the two rows: row ``k0`` takes ``1 - t``, row ``k0 + 1`` takes
     ``t`` (rows outside ``[0, n_k)`` take nothing).
 
@@ -90,16 +89,15 @@ def voxel_rows(pos: jax.Array, k_in: jax.Array, o: jax.Array, d: jax.Array, fram
 
 @jax.jit
 def backproject(
-    sino: jax.Array, om_deg: jax.Array, pos: jax.Array, y0: float, dty0: float, ystep: float,
-    ddty: jax.Array | None = None, k_in_lab: ArrayLike | None = None, wedge: float = 0.0, chi: float = 0.0,
+    sino: jax.Array, om_deg: jax.Array, pos: jax.Array, frame: dict, dty0: float, ystep: float,
+    ddty: jax.Array | None = None, k_in_lab: ArrayLike | None = None,
 ) -> jax.Array:  # fmt: skip
     """Back-project a sinogram [omega, row] onto voxels at ``pos`` [Nv, 3], linearly between rows.
 
-    A voxel is in the beam at the dty of :func:`anri.geom.gonio.find_dty_for_beam_xy` (beam ``k_in_lab``, rotation axis
-    tilted by ``wedge`` and ``chi``), as in :func:`anri.index.occupancy.system`; ``ddty`` [row, omega] is each row's offset
+    A voxel is in the beam at the dty of :func:`anri.geom.gonio.find_dty_for_beam_xy` (beam ``k_in_lab``, the scan's
+    ``frame``: :func:`anri.index.data.set_y0`), as in :func:`anri.index.occupancy.system`; ``ddty`` [row, omega] is each row's offset
     from its nominal dty (fly, helical scans: :func:`anri.index.data.dty_offsets`).
     """
-    frame = geometry_frame(wedge, chi, y0)
     n_k = sino.shape[1]
     dd = jnp.zeros((sino.shape[0], n_k), sino.dtype) if ddty is None else jnp.asarray(ddty, sino.dtype).T
 
@@ -152,9 +150,9 @@ def reconstruct(H: ArrayLike, n_rings: int, n_e: int, n_o: int, scan: dict, b_o:
             sino, ddty = shift_rows(sino, ddty, scan["ystep"]), None
         sino, om, dty0 = stitch_turn(sino, om, scan["y0"], scan["dty0"], scan["ystep"])
     pos = jnp.asarray(recon_positions(nr, scan["ystep"]), jnp.float32)
-    k_in, wedge, chi = scan_beam(scan)
-    rec = backproject(jnp.asarray(ramp_filter(sino), jnp.float32), jnp.asarray(om, jnp.float32), pos,
-                      scan["y0"], dty0, scan["ystep"], ddty, k_in, wedge, chi)  # fmt: skip
+    k_in, frame = scan_beam(scan)
+    rec = backproject(jnp.asarray(ramp_filter(sino), jnp.float32), jnp.asarray(om, jnp.float32), pos, frame, dty0,
+                      scan["ystep"], ddty, k_in)  # fmt: skip
     return np.asarray(rec).reshape(nr, nr)
 
 
@@ -230,15 +228,14 @@ def stitch_turn(sino: ArrayLike, om: ArrayLike, y0: float, dty0: float, ystep: f
 
 @jax.jit
 def support(
-    sino: jax.Array, om_deg: jax.Array, pos: jax.Array, y0: float, dty0: float, ystep: float,
-    ddty: jax.Array | None = None, k_in_lab: ArrayLike | None = None, wedge: float = 0.0, chi: float = 0.0,
+    sino: jax.Array, om_deg: jax.Array, pos: jax.Array, frame: dict, dty0: float, ystep: float,
+    ddty: jax.Array | None = None, k_in_lab: ArrayLike | None = None,
 ) -> jax.Array:  # fmt: skip
     """Smallest value of a sinogram [omega, row] along each voxel's rows, over the omegas the scan covers it.
 
     The same rows as :func:`backproject` (linearly between two); omegas where the voxel is outside the scanned rows
     are skipped. A voxel the scan never covers gets 0.
     """
-    frame = geometry_frame(wedge, chi, y0)
     n_k = sino.shape[1]
     dd = jnp.zeros((sino.shape[0], n_k), sino.dtype) if ddty is None else jnp.asarray(ddty, sino.dtype).T
 
@@ -256,8 +253,8 @@ def support(
 
 @partial(jax.jit, static_argnames=("n_k", "full_turn"))
 def seen(
-    om_deg: jax.Array, pos: jax.Array, y0: float, dty0: float, ystep: float, n_k: int, full_turn: bool = False,
-    ddty: jax.Array | None = None, k_in_lab: ArrayLike | None = None, wedge: float = 0.0, chi: float = 0.0,
+    om_deg: jax.Array, pos: jax.Array, frame: dict, dty0: float, ystep: float, n_k: int, full_turn: bool = False,
+    ddty: jax.Array | None = None, k_in_lab: ArrayLike | None = None,
 ) -> jax.Array:  # fmt: skip
     """Fraction of directions from which each voxel at ``pos`` [Nv, 3] is in a scanned row.
 
@@ -266,7 +263,6 @@ def seen(
     direction; over a full turn (``full_turn``: an even number of bins) omega and omega + 180 are the same direction,
     seen if either is.
     """
-    frame = geometry_frame(wedge, chi, y0)
     n_o = om_deg.shape[0]
     om = jnp.asarray(om_deg)
     dd = jnp.zeros((n_o, n_k), jnp.float32) if ddty is None else jnp.asarray(ddty, jnp.float32).T
@@ -324,9 +320,9 @@ def support_mask(
     sino = median_filter(sino, size=(median_omega, 1), mode="wrap")
     om = scan["om0"] + (np.arange(n_o) + 0.5) * b_o
     pos = jnp.asarray(recon_positions(nr, scan["ystep"]), jnp.float32)
-    k_in, wedge, chi = scan_beam(scan)
-    img = np.asarray(support(jnp.asarray(sino, jnp.float32), jnp.asarray(om, jnp.float32), pos, scan["y0"],
-                             scan["dty0"], scan["ystep"], scan.get("ddty"), k_in, wedge, chi)).reshape(nr, nr)  # fmt: skip
+    k_in, frame = scan_beam(scan)
+    img = np.asarray(support(jnp.asarray(sino, jnp.float32), jnp.asarray(om, jnp.float32), pos, frame, scan["dty0"],
+                             scan["ystep"], scan.get("ddty"), k_in)).reshape(nr, nr)  # fmt: skip
     return threshold_mask(img, level), img
 
 

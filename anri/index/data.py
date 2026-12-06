@@ -791,13 +791,32 @@ def coarsen_rows(H: ArrayLike, n_rows: int, g: int) -> tuple[jax.Array, int]:
     return d.reshape(d.shape[0], -1, g).sum(-1).ravel(), -(-n_rows // g)
 
 
-def scan_beam(scan: dict) -> tuple[jax.Array, ArrayLike, ArrayLike]:
-    """Return the beam direction, wedge and chi of a scan dict: ``scan["k_in_lab"]``, ``["wedge"]``, ``["chi"]``.
+def scan_beam(scan: dict) -> tuple[jax.Array, dict]:
+    """Return the beam direction and the frame of a scan dict.
 
-    Default: a beam along lab x and an untilted rotation axis.
+    They are ``scan["k_in_lab"]`` (default lab x) and ``scan["frame"]`` (:func:`set_y0`).
     """
-    k_in = jnp.asarray(scan.get("k_in_lab", (1.0, 0.0, 0.0)))
-    return k_in, scan.get("wedge", 0.0), scan.get("chi", 0.0)
+    return jnp.asarray(scan.get("k_in_lab", (1.0, 0.0, 0.0))), scan["frame"]
+
+
+def set_y0(scan: dict, gonio: dict, y0: float) -> dict:
+    """Return the scan dict with its y0 and the frame at that y0 (float32), from the goniometer's description.
+
+    y0 is minus the dty stage's offset (:ref:`theory_parameters`): it and the frame are set together, here only.
+
+    Parameters
+    ----------
+    scan
+        A scan dict
+    gonio
+        The scan's goniometer: :func:`anri.geom.instrument.gonio_frame`'s description
+    y0
+        The dty reading at which the rotation axis is in the beam
+    """
+    from anri.geom.instrument import gonio_frame
+
+    frame = {k: jnp.asarray(v, jnp.float32) for k, v in gonio_frame(gonio, float(y0)).items()}
+    return {**scan, "y0": y0, "frame": frame}
 
 
 def scan_bins(scan: dict, fit: bool = True) -> tuple:

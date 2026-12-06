@@ -7,6 +7,7 @@ import numpy as np
 from anri.calib import fit
 from anri.crystal.lattice import lpars_to_B
 from anri.maths.rotation import random_rotations
+from tests.gonio import nscope_gonio
 
 jax.config.update("jax_enable_x64", True)
 
@@ -25,10 +26,10 @@ def _crystal(t: tuple = (0.0, 0.0)) -> tuple:
     h = np.stack(np.meshgrid(*[np.arange(-5, 6)] * 3, indexing="ij"), -1).reshape(-1, 3)
     fcc = np.all(h % 2 == h[:, :1] % 2, 1) & np.any(h != 0, 1)
     h = h[fcc & (np.linalg.norm(h @ np.linalg.inv(ubi).T, axis=1) < 1.2)].astype(float)
-    pars = fit.base_pars(TRUE, y0=0.0)
+    pars = fit.base_pars(TRUE, nscope_gonio(), 0.0)
     origin = jnp.asarray(np.tile([t[0], t[1], 0.0], (len(h), 1)))
     c, ok = fit._predict(jnp.asarray(np.repeat(ubi[None], len(h), 0)), origin, jnp.asarray(h),
-                         jnp.zeros(len(h)), {k: jnp.float64(v) for k, v in pars.items()})  # fmt: skip
+                         jnp.zeros(len(h)), jax.tree_util.tree_map(jnp.float64, pars))  # fmt: skip
     c = np.asarray(c).reshape(-1, 3)[np.repeat(np.asarray(ok), 2)]
     c = c[(c[:, 0] > 0) & (c[:, 0] < 2000) & (c[:, 1] > 0) & (c[:, 1] < 2000)]
     rng = np.random.default_rng(4)
@@ -77,7 +78,7 @@ class TestCalibrate(unittest.TestCase):
 
     def test_translation_not_written(self):
         """The calibrant's translation is not instrument geometry: imaged11_pars leaves it out."""
-        out = fit.imaged11_pars(dict(fit.base_pars(TRUE, 0.0), t_x=6.0, t_y=-4.0))
+        out = fit.imaged11_pars(dict(fit.base_pars(TRUE), t_x=6.0, t_y=-4.0), 0.0, 0.0)
         self.assertNotIn("t_x", out)
         self.assertNotIn("t_y", out)
 
