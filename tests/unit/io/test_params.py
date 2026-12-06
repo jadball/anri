@@ -5,6 +5,8 @@ import os
 import tempfile
 import unittest
 
+import numpy as np
+
 from anri.io import params
 
 
@@ -190,3 +192,88 @@ class TestLoad(unittest.TestCase):
             self.assertEqual((pose["group"]["id"], pose["distance"]["value"]), ("2", 1.7e5))
             spatial = params.load(os.path.join(d, "edf.toml"))["tables"]["detector"]["eiger"]["spatial"]
             self.assertEqual(sorted(spatial), ["file", "kind"])  # no stale centre_offset
+
+
+GEOMETRY = ('[gonio]\ninstrument = "ESRF_ID11_TDXRD"\nomega = "diffrz"\ndty = "diffty"\n'
+            '[gonio.offsets]\ndiffry = { value = 0.0213, unit = "deg" }\ndiffty = { value = -0.0123, unit = "mm" }\n'
+            '[beam]\nwavelength = { value = 70.0, unit = "keV" }\n'
+            '[detector.eiger]\norientation = [-1, 0, 0, -1]\npixel_size = { value = [75.0, 75.0], unit = "um" }\n'
+            'mask = "mask.edf"\nshape = [2162, 2068]\n'
+            '[detector.eiger.pose]\ndistance = { value = 0.15, unit = "m" }\n'
+            'centre = { value = [1095.0, 1027.0], unit = "px" }\ntilts = { value = [1.0, 2.0, 3.0], unit = "mrad" }\n'
+            '[phases]\nFe = "Fe.cif"\n')  # fmt: skip
+
+
+class TestGeometry(unittest.TestCase):
+    def test_load_geometry(self):
+        """A parameter file's geometry: ImageD11's keys in its units, the offsets by stage kind, y0 = -dty's offset."""
+        with tempfile.TemporaryDirectory() as d:
+            _files(d, {"g/block.toml": GEOMETRY, "g/nogonio.toml": GEOMETRY.split("[beam]")[0].replace(
+                "instrument", "# instrument") + "[beam]" + GEOMETRY.split("[beam]")[1]})  # fmt: skip
+            g = params.load_geometry(os.path.join(d, "g", "block.toml"), "ESRF_ID11_TDXRD", "diffrz", "diffty")
+            p = g["pars"]
+            self.assertEqual((p["distance"], p["y_center"], p["z_center"], p["o11"], p["wedge"], p["chi"]),
+                             (150000.0, 1027.0, 1095.0, -1, 0.0, 0.0))  # fmt: skip
+            eps = np.finfo(np.float64).eps  # mrad to rad through degrees: two products, each rounded
+            np.testing.assert_allclose([p["tilt_x"], p["tilt_y"], p["tilt_z"]], [1e-3, 2e-3, 3e-3], rtol=4 * eps, atol=0)
+            self.assertAlmostEqual(p["wavelength"], params.HC / 70.0, places=15)
+            self.assertEqual(g["gonio"]["offsets"], {"diffry": 0.0213, "diffty": -12.3})  # degrees and micrometres
+            self.assertEqual((g["y0"], g["detector"], g["shape"]), (12.3, "eiger", [2162, 2068]))
+            self.assertEqual((g["mask"], g["phases"]), (os.path.join(d, "g", "mask.edf"), {"Fe": os.path.join(d, "g", "Fe.cif")}))
+            self.assertIn("[detector.eiger.pose]", g["text"])
+            lab = params.load_geometry(os.path.join(d, "g", "block.toml"))  # no instrument: the lab only
+            self.assertEqual((lab["gonio"], lab["y0"], lab["pars"]), (None, None, p))
+            with self.assertRaisesRegex(ValueError, "is for the instrument"):
+                params.load_geometry(os.path.join(d, "g", "block.toml"), "ESRF_ID11_NSCOPE", "rot", "dty")
+            with self.assertRaisesRegex(KeyError, "has no stage 'diffry'"):  # no gonio.instrument: offsets checked
+                params.load_geometry(os.path.join(d, "g", "nogonio.toml"), "ESRF_ID11_NSCOPE", "rot", "dty")
+
+    def test_geometry_file_option(self):
+        """A file with [beam] or [detector] is the parfile of every stage that takes one, given once."""
+
+        def stage_p(source: str, *, parfile: str | None = None) -> str:
+            return source
+
+        tables = {"beam": {"wavelength": {"value": 0.2, "unit": "angstrom"}}, "p": {}}
+        self.assertEqual(params.stage_table(tables, "p", stage_p, "run.toml"), {"parfile": os.path.abspath("run.toml")})
+        self.assertEqual(params.stage_table(tables, "p", stage_p), {})  # no path: tables alone
+        self.assertEqual(params.stage_table({"p": {}}, "p", stage_p, "run.toml"), {})  # no geometry in it
+        with self.assertRaises(KeyError):
+            params.stage_table({**tables, "p": {"parfile": "x.json"}}, "p", stage_p, "run.toml")
+
+    def test_write_tables(self):
+        """Tables written one quantity a line, paths relative to the file, read back to the same tables."""
+        with tempfile.TemporaryDirectory() as d:
+            _files(d, {"g/block.toml": GEOMETRY})
+            tables = params.load(os.path.join(d, "g", "block.toml"))["tables"]
+            text = params.dumps_tables(params.relative(tables, os.path.join(d, "out")), "# a header")
+            self.assertTrue(text.startswith("# a header\n"))
+            self.assertIn('diffry = { value = 0.0213, unit = "deg" }', text)
+            self.assertIn('mask = "../g/mask.edf"', text)
+            _files(d, {"out/block.toml": text})
+            self.assertEqual(params.load(os.path.join(d, "out", "block.toml"))["tables"], tables)
+
+
+class TestImaged11Files(unittest.TestCase):
+    def test_import_export(self):
+        """ImageD11's files to a parameter file and back: the same geometry, the wedge read back from the offsets."""
+        from anri.io import imaged11
+
+        pars = {"distance": 152736.2, "y_center": 1027.43, "z_center": 1095.31, "y_size": 75.0, "z_size": 75.0,
+                "tilt_x": 0.00213, "tilt_y": -0.00451, "tilt_z": 0.00087, "o11": -1, "o12": 0, "o21": 0, "o22": -1,
+                "wavelength": 0.17712, "wedge": -0.0213, "chi": 0.0}  # fmt: skip
+        cell = {"cell__a": 2.8665, "cell__b": 2.8665, "cell__c": 2.8665, "cell_alpha": 90.0, "cell_beta": 90.0,
+                "cell_gamma": 90.0, "cell_lattice_[P,A,B,C,I,F,R]": 229}  # fmt: skip
+        with tempfile.TemporaryDirectory() as d:
+            start = imaged11.write_pars(os.path.join(d, "start"), pars, {"Fe": cell})
+            tables = imaged11.import_files(start, "um", "eiger", "ESRF_ID11_TDXRD", "diffrz", "diffty")
+            self.assertEqual(tables["phases"], {"Fe": os.path.join(d, "start", "Fe.par")})
+            self.assertEqual(tables["gonio"]["offsets"]["diffry"]["value"], 0.0213)  # minus the wedge, on diffry
+            path = os.path.join(d, "exp.toml")
+            with open(path, "w") as f:
+                f.write(params.dumps_tables(params.relative(tables, d)))
+            back = imaged11.read_pars_json(imaged11.export_file(path, os.path.join(d, "out"), "um"))
+            self.assertEqual(back[1], "Fe")
+            self.assertEqual({k: back[0][k] for k in pars if k != "wedge"}, {k: v for k, v in pars.items() if k != "wedge"})
+            self.assertAlmostEqual(back[0]["wedge"], -0.0213, places=12)
+            self.assertEqual(back[2]["cell_lattice_[P,A,B,C,I,F,R]"], 229)

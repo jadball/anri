@@ -367,12 +367,10 @@ def _merge(acc: dict, into: dict, new: dict, path: str, prefix: str) -> None:
 
 def merged_text(loaded: dict) -> str:
     """Write a loaded parameter file (:func:`load`) back as one TOML file, with where each value came from."""
-    import tomli_w
-
     lines = ["# merged by anri from, in order:", *[f"#   {p}" for p, _ in loaded["files"]]]
-    body = tomli_w.dumps(loaded["tables"])
+    body = dumps_tables(loaded["tables"], "\n".join(lines))
     origins = ["", "# where each value came from:", *[f"#   {k} <- {v}" for k, v in sorted(loaded["origins"].items())]]
-    return "\n".join(lines) + "\n\n" + body + "\n".join(origins) + "\n"
+    return body + "\n".join(origins) + "\n"
 
 
 def detector(tables: dict, name: str | None = None) -> tuple[str, dict]:

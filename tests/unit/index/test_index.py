@@ -14,6 +14,7 @@ import anri.index as ix
 import anri.io
 import anri.maths.rotation
 import anri.simulate
+from anri.io.provenance import read_attrs
 from tests.gonio import ROLES, nscope_frame, nscope_gonio, nscope_pars
 
 PARS = {
@@ -698,6 +699,22 @@ class TestFitStage(unittest.TestCase):
             raw, fit_data = ix.stages.load_histogram(hist), ix.stages.load_histogram(hist, etacut=0.3)
             with h5py.File(hist, "r") as h:
                 np.testing.assert_array_equal(np.asarray(raw["H"]), h["H"][()])
+            # the same scan from an anri parameter file imported from those files: the same geometry and histogram
+            dsfile = os.path.join(tmp, "fe", "fe_half", "fe_half_dataset.h5")
+            tables = anri.io.imaged11.import_files(parfile, "um", "eiger", **ROLES, dataset=dsfile)
+            toml = os.path.join(tmp, "half.toml")
+            with open(toml, "w") as f:
+                f.write(anri.io.params.dumps_tables(anri.io.params.relative(tables, tmp)))
+            from_toml = ix.stages.stage_histogram(tmp, "fe", "half", os.path.join(tmp, "t.h5"), **ROLES, rings=3,
+                                                  parfile=toml, log=quiet)  # fmt: skip
+            with h5py.File(hist, "r") as a, h5py.File(from_toml, "r") as b:
+                np.testing.assert_array_equal(a["H"][()], b["H"][()])
+                ga, gb = read_attrs(a["geometry"]), read_attrs(b["geometry"])
+                self.assertEqual({k: ga[k] for k in gb}, gb)  # the ImageD11 file's other keys aside
+                self.assertEqual(read_attrs(a["gonio/offsets"]), {k: v for k, v in read_attrs(b["gonio/offsets"]).items()
+                                                                  if k != "dty"})  # fmt: skip
+                self.assertEqual(read_attrs(b["gonio/offsets"])["dty"], 0.0)  # -y0
+                self.assertIn("[detector.eiger.pose]", b["provenance"].attrs["geometry_file"])
             sc = raw["scan"]
             b_e, _, n_e, _ = ix.data.scan_bins(sc)
             reach = ix.data.reachable_eta(b_e, n_e, 0.3)
