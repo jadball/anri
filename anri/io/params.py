@@ -752,9 +752,10 @@ def detector_files(geometry: dict, ds: dict | None) -> dict:
     if geometry["text"] is None:
         if ds is None:
             return {"spatial": None, "spatial_source": "", "mask": ""}
-        maps = imaged11.read_spatial(ds)
-        src = ds["detectorh5"] or (f"{ds['e2dxfile']}, {ds['e2dyfile']}" if maps is not None else ds["splinefile"])
-        return {"spatial": maps, "spatial_source": src if maps is not None else "", "mask": ds["maskfile"] or ""}
+        maps = imaged11.read_spatial(ds)  # in its order: a corner file, else EDF maps, else a spline
+        edf = f"{ds['e2dxfile']}, {ds['e2dyfile']}" if ds["e2dxfile"] and ds["e2dyfile"] else ""
+        src = (ds["detectorh5"] or edf or ds["splinefile"]) if maps is not None else ""
+        return {"spatial": maps, "spatial_source": src, "mask": ds["maskfile"] or ""}
     table = geometry["spatial"]
     return {"spatial": None if table is None else spatial.read(table),
             "spatial_source": "" if table is None else f"{table['kind']} {table['file']}",
