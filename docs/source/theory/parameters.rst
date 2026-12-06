@@ -534,14 +534,29 @@ readings was meant.
 
 **Definition:** the distortion map's zero. **Proof:** ``tests/theory/test_parameters.py::test_half_pixel``.
 
-**The half pixel.** ImageD11 reads the same file differently (``get_e2dx_from_h5``, and
-:func:`anri.io.imaged11.read_spatial` as it): :math:`\bar{c}/p - d`, which is :math:`+\frac12` for an undistorted
-pixel, and it ignores the orientation. So a beam centre fitted in ImageD11 with such a map is half a pixel larger,
-along both axes, than the same detector's in pyFAI, DCT or this import; pyFAI's own export to ImageD11 writes
-:math:`\text{poni}/p - \frac12`, which is right only without that map. A distortion map and a beam centre are
-therefore one group: a centre is used only with the map, and the map's zero, it was fitted with. Mixing them shifts
-every pixel by :math:`(\frac12, \frac12)`, as a beam centre wrong by half a pixel: at 75 µm pixels and
-:math:`L = 150` mm, :math:`2.5 \times 10^{-4}` rad in a ray's direction, more than the strains measured.
+**The half pixel is in the file.** Nothing in a corner file says where its pixel centres are, and ID11 has files of
+both kinds. J. Kieffer's grid fit of the Eiger2 CdTe 4M (``Eiger2CdTe_4M_ID11.h5``) follows pyFAI: the last
+pixel, (2161, 2067), has its corners at 2161.22 and 2162.22 pixels along slow and 2067.21 and 2068.21 along fast,
+pixel edges plus a distortion of about 0.2. Jon Wright's module fit (the EigerPowderSpatial notebooks, Zenodo
+10.5281/zenodo.6344000) moves each module of 512 × 513 pixels rigidly, in coordinates whose pixel centres are the
+integers (the peaks' centres of mass), and writes the corners of ``newSpatial.h5`` at that motion of :math:`s \pm
+\frac12`, :math:`f \pm \frac12`: their mean is the moved centre, :math:`c(s)`, half a pixel less than pyFAI's
+convention. ImageD11 reads every file as :math:`\bar{c}/p - d` (``get_e2dx_from_h5``, and
+:func:`anri.io.imaged11.read_spatial` as it), which is right for the second kind and half a pixel too large, along
+both axes, for the first; pyFAI reads every file the other way. The same notebooks write ``e2dx.edf`` and
+``e2dy.edf`` as :math:`c(s, f) - (s, f)` at the integer pixels: zero where undistorted, anri's convention, with no
+half pixel.
+
+So a corner file is read only with its convention stated (pixel edges, as pyFAI; or pixel centres, as
+``newSpatial.h5``), never worked out from its values, as the length unit of ImageD11's files is not. A cross-check is
+allowed: :math:`\bar{c}/p - d` averages near :math:`\frac12` over a file of pixel edges, near 0 over one of centres
+(a fit's distortion is a fraction of a pixel on average), and a file that disagrees with its stated convention is
+refused. A PONI file's own NexusDetector is read as pyFAI reads it, edges; a PONI fitted with a file of centres has
+its point of normal incidence half a pixel low to match, so the pair still places every pixel right, but its beam
+centre is half a pixel off any other map's. A distortion map and a beam centre are one group: a centre is used only
+with the map, and the convention, it was fitted with. Mixing them shifts every pixel by :math:`(\frac12, \frac12)`,
+as a beam centre wrong by half a pixel: at 75 µm pixels and :math:`L = 150` mm, :math:`2.5 \times 10^{-4}` rad in a
+ray's direction, more than the strains measured.
 
 What is left out
 ----------------
@@ -551,6 +566,7 @@ What is left out
 - **The roll of dty** against the rotation axis is taken as zero, and the polarisation plane as normal to
   :math:`\hat{z}_l` (above).
 - **A lens's convergence** is written as a value; working it out from the lens's description is left for later.
-- **ImageD11's half pixel** (above): :func:`anri.io.imaged11.read_spatial` keeps ImageD11's zero, so that centres
-  fitted with it stay right; an ImageD11 centre fitted with an HDF5 map, used with an imported map, must lose half a
-  pixel on each axis. Whether ID11's EDF maps (``e2dx``, ``e2dy``) carry the half pixel depends on how each was made.
+- **A detector's distortion file is named, not copied**: its table points to it, with the file's kind (EDF maps, or
+  a corner file and its convention). The reader of that pointer is not built: for now
+  :func:`anri.io.imaged11.read_spatial` reads a DataSet's files as ImageD11 does, right for EDF maps and for corner
+  files of pixel centres, half a pixel too large for corner files of pixel edges (above).
