@@ -284,10 +284,12 @@ stage's defaults:
     convergence = { value = [8e-5, 8e-5], unit = "rad", source = "nominal" }    # sd of the beam's direction (h, v)
     profile = "gaussian"                                                        # a focused beam; "box": slits (DCT)
     fwhm = { value = 0.5, unit = "um", source = "measured" }                    # the profile's Gaussian blur
+    polarisation = { value = 0.99, unit = "1", source = "nominal" }             # degree of horizontal polarisation
 
     [detector.eiger]
     shape = [2162, 2068]
     sensor = { value = [111.0, 750.0], unit = "um", source = "nominal" }         # absorption length, thickness
+    threshold = { value = 27.0, unit = "keV", source = "imported" }             # the counting threshold
 
     [detector.eiger.psf]                                                        # the point spread
     core = { value = 0.29, unit = "px" }
@@ -304,6 +306,14 @@ stage's defaults:
   dty, or ``"box"``, a flat top of ``size`` (horizontal, vertical) cut by slits, lighting the sample in one rotation
   (DCT, 3DXRD). ``fwhm`` is the FWHM of the profile's Gaussian blur: across dty, the whole of a focused beam, or the
   edges of a box. One key means one thing for both.
+- ``polarisation`` is the beam's degree of linear polarisation in the horizontal plane (the plane normal to
+  :math:`\hat{z}_l`, below): 1 for a beam polarised wholly horizontally, 0 for an unpolarised one, as the
+  polarisation factor takes it (:eq:`int-pol`). An undulator's beam is close to 1, not exactly 1.
+- ``threshold`` is a photon-counting detector's counting threshold: a photon depositing less energy in a pixel is not
+  counted there. ``upper_threshold``, where the detector also counts below a second threshold (an Eiger2 in
+  difference mode), is that one. Set at the beamline per experiment, usually half the photon energy; against the
+  sensor's fluorescence lines it decides the point spread's wing (AGENTS.md, "The instrument"), so it is recorded
+  with it. ``python -m anri.io import`` reads them from a Bliss master file (Lima's ``camera_settings``).
 - ``shape`` is the detector's (slow, fast) pixels. ``sensor`` is its absorption length and thickness: a spot is
   smeared outward along its ray by where its photons stop. ``psf`` is its point spread: a Gaussian core of sd ``core``
   pixels and, with ``wing`` and ``fraction`` (both or neither), a wider Gaussian of sd ``wing`` holding that fraction
@@ -791,5 +801,4 @@ What is left out
   :math:`\hat{z}_l` (above).
 - **A lens's convergence** is written as a value in ``[beam]``; ``[optics.<name>]`` tables that work it out from a
   lens's description are left for later.
-- **The polarisation** is not in ``[beam]`` yet: the simulator's ``pol_factor`` is an option (default 1.0).
 

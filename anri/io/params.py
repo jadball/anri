@@ -393,7 +393,7 @@ def _is_quantity(v: object) -> bool:
 
 def _check_quantity(name: str, q: dict, path: str) -> None:
     unit = q.get("unit")
-    if unit is None or (_kind(unit) is None and unit != "keV"):
+    if unit is None or _kind(unit) is None:
         msg = f"{path}: {name} has {'no unit' if unit is None else f'an unknown unit {unit!r}'}"
         raise ValueError(msg)
     if "su" in q and q["su"] is not None and isinstance(q["value"], list) != isinstance(q["su"], list):
@@ -604,6 +604,7 @@ _UNITS = {
     "angle": {"deg": 1.0, "rad": 180.0 / math.pi, "mrad": 0.18 / math.pi},
     "pixel": {"px": 1.0},
     "number": {"1": 1.0},
+    "energy": {"keV": 1.0, "eV": 1e-3},
 }
 
 
@@ -655,9 +656,9 @@ def value_in(q: dict, unit: str) -> np.ndarray:
 
 
 def wavelength(q: dict, unit: str = "angstrom") -> float:
-    """Return the beam's wavelength in a length unit, from a wavelength or an energy in keV (:eq:`par-energy`)."""
-    if q["unit"] == "keV":
-        return float(value_in({"value": HC / float(q["value"]), "unit": "angstrom"}, unit))
+    """Return the beam's wavelength in a length unit, from a wavelength or an energy (:eq:`par-energy`)."""
+    if _kind(q["unit"]) == "energy":
+        return float(value_in({"value": HC / float(value_in(q, "keV")), "unit": "angstrom"}, unit))
     return float(value_in(q, unit))
 
 
@@ -804,8 +805,9 @@ def response(tables: dict, name: str | None = None) -> dict:
     dict
         "bandwidth" (FWHM of d(lambda) / lambda), "convergence" ((h, v) sd, rad), "profile" ("gaussian" or "box"),
         "size" (a box's (h, v) width, um), "fwhm" (the FWHM of the profile's Gaussian blur, um),
-        "shape" ((slow, fast) pixels), "sensor" ((absorption length, thickness), um), "psf" (the core's sd, px) and
-        "psf_wing" ((fraction, sd px), or None for a core alone)
+        "polarisation" (the degree of horizontal polarisation), "shape" ((slow, fast) pixels), "sensor" ((absorption
+        length, thickness), um), "threshold" and "upper_threshold" (the detector's counting thresholds, keV),
+        "psf" (the core's sd, px) and "psf_wing" ((fraction, sd px), or None for a core alone)
     """
     beam = tables.get("beam") or {}
     det = detector(tables, name)[1] if tables.get("detector") else {}
@@ -822,8 +824,12 @@ def response(tables: dict, name: str | None = None) -> dict:
         raise KeyError(msg)
     wing = None if "wing" not in psf else (get(psf, "fraction", "1"), get(psf, "wing", "px"))
     return {"bandwidth": get(beam, "bandwidth", "1"), "convergence": get(beam, "convergence", "rad"),
-            "profile": beam.get("profile"), "size": get(beam, "size", "um"), "fwhm": get(beam, "fwhm", "um"), "shape": None if "shape" not in det else tuple(int(x) for x in det["shape"]),
-            "sensor": get(det, "sensor", "um"), "psf": get(psf, "core", "px"), "psf_wing": wing}  # fmt: skip
+            "profile": beam.get("profile"), "size": get(beam, "size", "um"), "fwhm": get(beam, "fwhm", "um"),
+            "polarisation": get(beam, "polarisation", "1"),
+            "shape": None if "shape" not in det else tuple(int(x) for x in det["shape"]),
+            "sensor": get(det, "sensor", "um"), "threshold": get(det, "threshold", "keV"),
+            "upper_threshold": get(det, "upper_threshold", "keV"), "psf": get(psf, "core", "px"),
+            "psf_wing": wing}  # fmt: skip
 
 
 def given(name: str, option: T | None, file: dict, log: Callable | None = None) -> T:
@@ -844,10 +850,10 @@ def given(name: str, option: T | None, file: dict, log: Callable | None = None) 
 
 def load_geometry(path: str, instrument: str | None = None, omega: str | None = None, dty: str | None = None,
                   detector_name: str | None = None, log: Callable | None = None) -> dict:  # fmt: skip
-    """Return a scan's geometry from an anri parameter file (``.toml``) or ImageD11's (``pars.json``, ``.par``).
+    """Return a scan's geometry from an anri parameter file (``.toml``): its experiment tables only.
 
-    From an anri file, the geometry is its experiment tables only (:ref:`theory_parameters`, "A scan's geometry");
-    from ImageD11's, its wedge and chi become the instrument's offsets (:func:`anri.io.imaged11.gonio_from_pars`).
+    (:ref:`theory_parameters`, "A scan's geometry".) ImageD11's files are refused: ``python -m anri.io import``
+    converts them, with their length unit given (:func:`anri.io.imaged11.import_files`).
 
     Parameters
     ----------
@@ -855,10 +861,10 @@ def load_geometry(path: str, instrument: str | None = None, omega: str | None = 
         The geometry file
     instrument, omega, dty
         The instrument (a key of :data:`anri.geom.instrument.INSTRUMENTS` or a path) and the stages the scan turns
-        and steps; instrument None: the geometry in the lab only ("gonio" None). An anri file's ``gonio.instrument``,
+        and steps; instrument None: the geometry in the lab only ("gonio" None). The file's ``gonio.instrument``,
         if any, must be the same instrument
     detector_name
-        The detector of an anri file (None: its only one)
+        The detector (None: the file's only one)
     log
         Where overrides between the files of a chain are reported
 
@@ -866,21 +872,18 @@ def load_geometry(path: str, instrument: str | None = None, omega: str | None = 
     -------
     dict
         "pars" (ImageD11's keys; with an instrument, wedge and chi zero and the detector turned by chi), "geo" (the
-        parameters as read), "gonio" (:func:`scan_gonio`'s description, or None), "y0" (minus the ``dty`` stage's
-        offset, or None), "spatial" (the detector's distortion table, or None), "mask" (its mask's path, or None),
-        "shape" (its shape, or None), "detector" (its name, or None), "phases" (an anri file's ``[phases]``, or None),
-        "text" (the merged parameter file, or None) and "response" (:func:`response`; empty for ImageD11's files)
+        same), "gonio" (:func:`scan_gonio`'s description, or None), "y0" (minus the ``dty`` stage's offset, or None),
+        "spatial" (the detector's distortion table, or None), "mask" (its mask's path, or None), "shape" (its shape,
+        or None), "detector" (its name), "phases" (the file's ``[phases]``, or None), "text" (the merged parameter
+        file) and "response" (:func:`response`)
     """
     from anri.geom import instrument as instrument_mod
 
-    inst = None if instrument is None else instrument_mod.load(instrument)
     if not path.endswith(".toml"):
-        from anri.io import imaged11
-
-        geo = imaged11.read_geometry(path)
-        gonio, pars = (None, geo) if inst is None else imaged11.gonio_from_pars(geo, inst, str(omega), str(dty))
-        return {"pars": pars, "geo": geo, "gonio": gonio, "y0": None, "spatial": None, "mask": None, "shape": None,
-                "detector": None, "phases": None, "text": None, "response": {}}  # fmt: skip
+        msg = (f"{path}: the stages read anri parameter files (.toml) only; convert ImageD11's with python -m anri.io "
+               "import (its length unit given, never inferred)")  # fmt: skip
+        raise ValueError(msg)
+    inst = None if instrument is None else instrument_mod.load(instrument)
     tables, text = read(path, log)
     check_files(tables, missing="error")  # a stage reads them: they must exist, and be the files the hashes name
     name, pars = lab_pars(tables, detector_name)
@@ -899,15 +902,13 @@ def load_geometry(path: str, instrument: str | None = None, omega: str | None = 
             "response": response(tables, name)}  # fmt: skip
 
 
-def detector_files(geometry: dict, ds: dict | None) -> dict:
-    """Return a detector's distortion maps and mask: an anri parameter file's own, else an ImageD11 DataSet's.
+def detector_files(geometry: dict) -> dict:
+    """Return a detector's distortion maps and mask, from its parameter file (:func:`load_geometry`).
 
     Parameters
     ----------
     geometry
         From :func:`load_geometry`
-    ds
-        The DataSet (:func:`anri.io.imaged11.read_dataset`), or None
 
     Returns
     -------
@@ -915,16 +916,11 @@ def detector_files(geometry: dict, ds: dict | None) -> dict:
         "spatial" (the maps, :func:`anri.io.spatial.read`, or None), "spatial_source" (where they came from; "" for
         none) and "mask" (the mask's path; "" for none)
     """
-    from anri.io import imaged11, spatial
+    from anri.io import spatial
 
-    if geometry["text"] is None:
-        if ds is None:
-            return {"spatial": None, "spatial_source": "", "mask": ""}
-        maps = imaged11.read_spatial(ds)  # in its order: a corner file, else EDF maps, else a spline
-        edf = f"{ds['e2dxfile']}, {ds['e2dyfile']}" if ds["e2dxfile"] and ds["e2dyfile"] else ""
-        src = (ds["detectorh5"] or edf or ds["splinefile"]) if maps is not None else ""
-        return {"spatial": maps, "spatial_source": src, "mask": ds["maskfile"] or ""}
     table = geometry["spatial"]
     return {"spatial": None if table is None else spatial.read(table),
             "spatial_source": "" if table is None else f"{table['kind']} {table['file']}",
             "mask": geometry["mask"] or ""}  # fmt: skip
+
+

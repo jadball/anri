@@ -29,10 +29,12 @@ value and where it came from, the parameter file's text, the values resolved fro
 from (checked by id when read) and the anri version and git commit; ``show --params`` prints the parameter file that
 makes a stage file again. Re-run a stage with other options and a different ``--out`` to keep
 variants side by side. Paths follow ImageD11's layout: ``{analysisroot}/{sample}/{sample}_{dataset}/
-{sample}_{dataset}_dataset.h5`` and ``_sparse.h5``; the geometry comes from ``pars.json``. The phases are one table,
+{sample}_{dataset}_dataset.h5`` and ``_sparse.h5``, which give the scan only; the geometry comes from an anri
+parameter file (``--parfile``, or ``[beam]`` and a detector table in ``--params``; ``python -m anri.io import``
+converts ImageD11's files). The phases are one table,
 name to CIF, that every stage shares: ``[phases]`` in the parameter file (``Ni = "Ni.cif"``), or ``--phases
 Ni=Ni.cif,TiN=TiN.cif``; the first is the main phase, and the one indexed unless ``--phase`` names another. A phase
-with no CIF may be an ImageD11 ``.par`` (``|F|^2 = 1``, no attenuation); with no table, pars.json's phases are used.
+with no CIF may be an ImageD11 ``.par`` (``|F|^2 = 1``, no attenuation).
 """
 
 from __future__ import annotations

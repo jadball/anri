@@ -446,6 +446,12 @@ def import_files(parfile: str, length_unit: str, detector: str, instrument: str,
         det["spatial"] = {"kind": "spline", "file": ds["splinefile"]}
     if ds["maskfile"]:
         det["mask"] = ds["maskfile"]
+    if ds["masterfile"] and ds["scans"] and ds["detector"] and os.path.exists(ds["masterfile"]):
+        from anri.io import bliss
+
+        for k, v in bliss.thresholds(ds["masterfile"], ds["scans"][0], ds["detector"]).items():
+            if v is not None:  # the detector's counting thresholds, as Lima recorded them
+                det[k] = params.quantity(v, "keV", "imported")
     tables["detector"][detector] = det
     if ds["y0"] is not None:  # in micrometres (read_dataset): the dty stage's offset is -y0
         offsets[dty] = params.quantity(-float(ds["y0"]), "um", "imported")

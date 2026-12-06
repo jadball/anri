@@ -82,7 +82,10 @@ def load_inputs(fit_file: str, peaks: str | None = None, min_occ: float = 0.01) 
     hist_file = upstream(fit_file, "histogram")
     hr = read_provenance(hist_file)["resolved"]
     fr = prov["resolved"]
-    ds = io.read_dataset(hr["dataset_file"])
+    ds = io.read_dataset(hr["dataset_file"])  # the scan; its distortion is the histogram's parameter file's
+    from anri.io import params as io_params
+
+    spatial = io_params.detector_files(io_params.load_geometry(hr["parfile"]))["spatial"]
     pks_file = peaks or ds["pksfile"]
     if not pks_file:
         msg = f"{hr['dataset_file']} names no peaks table: give it with peaks"
@@ -99,7 +102,7 @@ def load_inputs(fit_file: str, peaks: str | None = None, min_occ: float = 0.01) 
     order = np.argsort(grid_o < 0, axis=1, kind="stable")[:, :n_used]
     grid_o, f = np.take_along_axis(grid_o, order, 1), np.take_along_axis(f, order, 1)
     return {
-        "peaks": io.read_peaks(pks_file, ds["omega"], ds["dty"], io.read_spatial(ds)),
+        "peaks": io.read_peaks(pks_file, ds["omega"], ds["dty"], spatial),
         "peaks_file": pks_file,
         "ubi": np.linalg.inv(U @ B),
         "grid_o": grid_o,
@@ -121,7 +124,7 @@ def stage_fit(
 ) -> str:  # fmt: skip
     """Calibrate the geometry on a scan of an indexed sample.
 
-    The starting geometry and the phase are those the map was indexed with (the histogram stage's ``pars.json`` and
+    The starting geometry and the phase are those the map was indexed with (the histogram stage's parameter file and
     phase). The reference lattice is the phase's, from its CIF: a calibrant's certified lattice is a CIF of its own
     (:func:`anri.io.phases.write_cif`), indexed with.
     Its orientations and occupancies place each peak's scattering origin; each orientation is refitted with the
@@ -246,7 +249,7 @@ def stage_fit(
 
 def stage_rings(
     source: str, out: str | None = None, *, parfile: str | None = None, phases: str | dict | None = None,
-    phase: str | None = None, detector_mask: str | None = None, spatial: tuple | None = None, scans: int | None = None, threshold: float = 0.0,
+    phase: str | None = None, detector_mask: str | None = None, scans: int | None = None, threshold: float = 0.0,
     free: tuple = ("distance", "y_center", "z_center", "tilt_y", "tilt_z"), tols: tuple = (0.2, 0.1),
     n_iter: int = 30, n_eta: int = 360, clip: float = 4.0, merge: float = 1e-4, search: bool = True,
     max_shift: float = 200.0, span: tuple = (0.7, 1.4), command: str | None = None,
@@ -268,16 +271,16 @@ def stage_rings(
         directory)
     parfile
         The starting geometry: an anri parameter file (``.toml``, with its detector's distortion and mask, and its
-        ``[phases]``) or ImageD11's ``pars.json`` or ``.par`` (default: the DataSet's; needed for an image)
+        ``[phases]``). Required, for an image as for a DataSet, whose geometry is not read (``python -m anri.io
+        import`` converts ImageD11's files)
     phases
         The phases, name to CIF (:mod:`anri.io.phases`: a dict, ``NAME=PATH,NAME=PATH`` or a parameter file's
-        ``[phases]``); a ``.par`` for a phase without one. Default: pars.json's phases
+        ``[phases]``); a ``.par`` for a phase without one. Default: the parameter file's ``[phases]``
     phase
         The phase whose rings are fitted (default: the first)
     detector_mask
-        Detector mask, non-zero for masked pixels (default: the DataSet's maskfile; none: every pixel measured)
-    spatial
-        (e2dx, e2dy) distortion files for an image (a DataSet's own are used for its pixels)
+        Detector mask, non-zero for masked pixels (default: the parameter file's; none: every pixel measured). The
+        distortion is the parameter file's detector's
     scans
         Sum only this many of the DataSet's scans, spread evenly (default: all)
     threshold
@@ -315,38 +318,32 @@ def stage_rings(
     table = io_phases.parse(phases)
     options = {"source": source, "parfile": parfile, "phases": table if table is not None else phases, "phase": phase,
                "detector_mask": detector_mask,
-               "spatial": list(spatial) if spatial else None, "scans": scans, "threshold": threshold,
+               "scans": scans, "threshold": threshold,
                "free": list(free), "tols": list(tols), "n_iter": n_iter, "n_eta": n_eta, "clip": clip,
                "merge": merge, "search": search, "max_shift": max_shift, "span": list(span)}  # fmt: skip
     is_ds = source.endswith("_dataset.h5")
     inputs = [source]
+    if not parfile:
+        msg = "give parfile: an anri parameter file with the starting geometry (python -m anri.io import converts ImageD11's)"
+        raise ValueError(msg)
+    files = io_params.detector_files(io_params.load_geometry(parfile))  # the parameter file's distortion and mask
+    mask_file = detector_mask or files["mask"]
+    dmaps, spatial_src = files["spatial"], files["spatial_source"]
     if is_ds:
         ds = io.read_dataset(source)
-        parfile = parfile or ds["parfile"]
-        files = io_params.detector_files(io_params.load_geometry(parfile), ds)  # the parameter file's, or the DataSet's
-        mask_file = detector_mask or files["mask"]
         with h5py.File(ds["sparsefile"], "r") as h:
             groups = list(h.keys())
             a = h[groups[0]].attrs
             shape = (int(a["shape0"]), int(a["shape1"])) if "shape0" in a and "shape1" in a else None
         if scans:
             groups = [groups[i] for i in np.unique(np.linspace(0, len(groups) - 1, scans).round().astype(int))]
-        dmaps, spatial_src = files["spatial"], files["spatial_source"]
         inputs.append(ds["sparsefile"])
         default_out = os.path.basename(source)[: -len("_dataset.h5")] + "_rings.h5"
     else:
         import fabio
 
-        if not parfile:
-            msg = "an image needs parfile (pars.json, or a .par, with the starting geometry)"
-            raise ValueError(msg)
-        mask_file = detector_mask
         image = np.asarray(fabio.open(source).data, np.float64)
         shape = image.shape
-        dmaps = None
-        if spatial:
-            dmaps = tuple(np.asarray(fabio.open(f).data, np.float32) for f in spatial)
-        spatial_src = ", ".join(spatial) if spatial else ""
         default_out = os.path.splitext(os.path.basename(source))[0] + "_rings.h5"
     good = io.read_mask(mask_file) if mask_file else None
     shape = shape or (good.shape if good is not None else None)
@@ -359,11 +356,8 @@ def stage_rings(
     geo = g["pars"]
     table = table if table is not None else io_phases.parse(g["phases"])
     if table is None:
-        if not parfile.endswith(".json"):
-            msg = f"no phases: give them (a table of CIFs), or a pars.json that names them, not {parfile}"
-            raise ValueError(msg)
-        table = io_phases.from_pars(parfile)
-        log(f"phases: none given, those of {parfile} (no CIFs)")
+        msg = f"no phases: name each phase's CIF in {parfile}'s [phases], or give phases"
+        raise ValueError(msg)
     loaded = io_phases.load(table, log)
     phase = phase or next(iter(loaded))
     if phase not in loaded:
@@ -461,8 +455,8 @@ def stage_detector(
     out
         Output file (default: ``<sample>_<dataset>_detector.h5`` in the working directory)
     parfile
-        Geometry: an anri parameter file (``.toml``, with its detector's distortion and mask) or ImageD11's ``.par``
-        or ``pars.json`` (default: the DataSet's)
+        Geometry: an anri parameter file (``.toml``, with its detector's distortion and mask). Required: a DataSet's
+        geometry is not read (``python -m anri.io import`` converts ImageD11's files)
     scans
         Number of the DataSet's scans to take spots from, spread over its interior
     min_counts, max_spots, window
@@ -511,7 +505,10 @@ def stage_detector(
                "split_tth": split_tth,
                "seed": seed}  # fmt: skip
     ds = io.read_dataset(source)
-    parfile = os.path.abspath(parfile or ds["parfile"])
+    if not parfile:
+        msg = "give parfile: an anri parameter file with the geometry (python -m anri.io import converts ImageD11's)"
+        raise ValueError(msg)
+    parfile = os.path.abspath(parfile)
     out = out or os.path.basename(source)[: -len("_dataset.h5")] + "_detector.h5"
     check_out(out, [source, ds["sparsefile"], ds["masterfile"], parfile])
     g = io_params.load_geometry(parfile, log=log)
@@ -527,7 +524,7 @@ def stage_detector(
             msg = "one rotation (a single dty row): give voxel, the beam's width across"
             raise ValueError(msg)
         voxel = float(np.median(np.diff(ds["ybincens"])))
-    files = io_params.detector_files(g, ds)  # the parameter file's distortion and mask, or the DataSet's
+    files = io_params.detector_files(g)  # the parameter file's distortion and mask
     spatial = files["spatial"]
     good_mask = io.read_mask(files["mask"]) if files["mask"] else None
     names = ds["scans"]
@@ -568,10 +565,10 @@ def stage_detector(
         "(python -m anri.calib params writes it as the detector's psf)")  # fmt: skip
     resolved = {"dataset_file": os.path.abspath(source), "sparsefile": ds["sparsefile"],
                 "masterfile": ds["masterfile"], "parfile": parfile, "scans": picks, "voxel": voxel,
-                "split_tth": split, "detector_mask": ds["maskfile"], "bandwidth": bandwidth,
+                "split_tth": split, "detector_mask": files["mask"], "bandwidth": bandwidth,
                 "convergence": list(convergence), "sensor": None if sensor is None else list(sensor),
                 "detector": g["detector"],
-                "spatial_correction": ds["detectorh5"] or ds["e2dxfile"]}  # fmt: skip
+                "spatial_correction": files["spatial_source"]}  # fmt: skip
     with h5py.File(out, "w") as hf:
         write_provenance(hf, "detector", None, options, resolved, command)
         for name in ("all", "low", "high"):

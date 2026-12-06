@@ -212,7 +212,7 @@ def stage_prepare(
     phases: str | dict | None = None, convergence: tuple | None = None,
     bandwidth: float | None = None, profile: str | None = None, beam_size: tuple | None = None,
     beam_fwhm: float | None = None, beam_z: float | None = None, layer: int | None = None, psf: float | None = None,
-    psf_wing: tuple | None = None, sensor: tuple | None = None, pol_factor: float = 1.0,
+    psf_wing: tuple | None = None, sensor: tuple | None = None, pol_factor: float | None = None,
     y0: float | None = None, omega_range: tuple = (0.0, 180.0), omega_step: float = 0.05,
     dty_step: float | None = None, margin: float = 3.0, density: float = 1.0, det_shape: tuple | None = None,
     tth_max: float | None = None, absorption: bool = True, mu: float | dict | None = None, mu_map: str | None = None,
@@ -229,14 +229,13 @@ def stage_prepare(
         See :func:`read_map`
     pars_file
         The geometry: an anri parameter file (``.toml``: its ``[beam]``, detector and ``[gonio.offsets]``, the
-        offset on dty giving y0; its beam's spreads and detector's response, :func:`anri.io.params.response`) or
-        ImageD11's ``.par`` or ``pars.json``. Required: never a DataSet's
+        offset on dty giving y0; its beam's spreads and detector's response, :func:`anri.io.params.response`).
+        Required: never a DataSet's (``python -m anri.io import`` converts ImageD11's files)
     out
         Output file
     instrument
         The station's instrument: a key of ``anri.geom.instrument.INSTRUMENTS`` (e.g. ESRF_ID11_NSCOPE) or the path of an
-        instrument file. Required, never inferred: the parameters' wedge and chi become its stages' offsets
-        (:func:`anri.io.imaged11.gonio_from_pars`)
+        instrument file. Required, never inferred: the parameter file's ``[gonio.offsets]`` are its stages' offsets
     omega, dty
         The names of its stages the scan turns and moves across the beam. Required
     scan_dataset
@@ -286,7 +285,7 @@ def stage_prepare(
         photons stop (``geom["sensor"]``), e.g. (111, 750) for 750 um of CdTe at 43.6 keV. Default: the detector's
         ``sensor``, else none (logged)
     pol_factor
-        Degree of horizontal polarisation
+        Degree of horizontal polarisation (default: the parameter file's ``[beam] polarisation``; one is needed)
     y0
         dty where the rotation axis is in the beam (default: minus the parameter file's offset on dty; without one,
         0 for a scan of the map's own, and refused for a scan_dataset's); a map from the indexer is centred on the y0
@@ -337,12 +336,12 @@ def stage_prepare(
             grp = h[ds["scans"][0].partition("::")[0]]
             frame_shape = (int(grp.attrs["shape0"]), int(grp.attrs["shape1"]))
     if pars_file is None:
-        msg = "give pars_file, the geometry (an anri parameter file, or ImageD11's)"
+        msg = "give pars_file, the geometry (an anri parameter file; python -m anri.io import converts ImageD11's)"
         raise ValueError(msg)
     if instrument is None or omega is None or dty is None:
         msg = "give instrument, omega and dty (the stages the scan turns and moves across the beam): never inferred"
         raise ValueError(msg)
-    geometry = load_geometry(pars_file, instrument, omega, dty, log=log)  # an anri parameter file, or ImageD11's
+    geometry = load_geometry(pars_file, instrument, omega, dty, log=log)  # an anri parameter file
     # y0: as given, else the parameter file's (minus its offset on dty), else 0 for a scan of the map's own
     y0_given = y0
     y0 = next((v for v in (y0, geometry["y0"], None if ds is not None else 0.0) if v is not None), None)
@@ -358,6 +357,7 @@ def stage_prepare(
     bandwidth = io_params.given("bandwidth", bandwidth, resp, log)
     convergence = tuple(io_params.given("convergence", None if convergence is None else tuple(convergence), resp, log))
     psf = io_params.given("psf", psf, resp, log)
+    pol = io_params.given("polarisation", pol_factor, resp, log)
     psf_wing = psf_wing if psf_wing is not None else resp.get("psf_wing")
     sensor = sensor if sensor is not None else resp.get("sensor")
     beam = io_params.given("profile", profile, resp, log)
@@ -469,7 +469,7 @@ def stage_prepare(
 
     resolved = {"wavelength": wl, "voxel_size": voxel, "dty_step": ystep, "beam_fwhm": fwhm, "convergence": list(convergence), "y0": y0, "profile": beam,
                 "bandwidth": bandwidth, "psf": psf, "psf_wing": None if psf_wing is None else list(psf_wing),
-                "sensor": None if sensor is None else list(sensor), "det_shape": list(det_shape),
+                "sensor": None if sensor is None else list(sensor), "det_shape": list(det_shape), "polarisation": pol,
                 "sig_wavelength": wl * fwhm_to_sigma(bandwidth), "sig_beam": fwhm_to_sigma(fwhm), "tth_max": tth,
                 "n_rows": om.shape[0], "n_frames": om.shape[1], "sample_radius": radius,
                 "phases": [p["name"] for p in map_phases], "voxel_3d": bool(voxel_3d)}  # fmt: skip
@@ -578,7 +578,7 @@ def load_prepare(path: str) -> dict:
         refuse_old(path, "prepare", "no resolved convergence, point spread or detector shape")
     sensor = r.get("sensor")
     geom = geom_from_pars(pars_g, gonio, r["y0"], r["sig_wavelength"], *r["convergence"], r["sig_beam"],
-                          r["voxel_size"], pol_factor=o["pol_factor"], sig_psf=r["psf"], psf_mix=_psf_mix(r),
+                          r["voxel_size"], pol_factor=r["polarisation"] if "polarisation" in r else o["pol_factor"], sig_psf=r["psf"], psf_mix=_psf_mix(r),
                           sensor=None if sensor is None else (1.0 / sensor[0], sensor[1]),
                           width_beam=r.get("width_beam", 0.0), sig_beam_v=r.get("sig_beam_v", 0.0),
                           width_beam_v=r.get("width_beam_v", 0.0), voxel_3d=r.get("voxel_3d", False))  # fmt: skip
@@ -689,7 +689,9 @@ def stage_assemble(
     """Gather rendered rows into an ImageD11 dataset: the sparse file, ``pars/`` and the DataSet (needs ImageD11).
 
     Writes ``{analysisroot}/{sample}/{sample}_{dataset}/{sample}_{dataset}_sparse.h5`` and ``_dataset.h5`` (refusing
-    to overwrite a sparse file), and ``{analysisroot}/pars/`` (geometry, one ``.par`` per phase, ``pars.json``).
+    to overwrite a sparse file), and ``{analysisroot}/pars/``: ``geometry.toml``, the anri parameter file it was
+    rendered with (what anri's stages read), and, for ImageD11's tools, its geometry, one ``.par`` per phase and
+    ``pars.json``.
 
     Parameters
     ----------
@@ -745,14 +747,19 @@ def stage_assemble(
                         h.copy(name, hout)
                 n_pixels += int(h["stats/n_pixels"][()].sum())
     pars_dir = os.path.join(analysisroot, "pars")
-    parfile = write_pars(pars_dir, p["pars"], p["cells"])
+    parfile = write_pars(pars_dir, p["pars"], p["cells"])  # for ImageD11
+    with h5py.File(prepare_file, "r") as h:  # for anri: the merged parameter file the scan was prepared with
+        geometry_text = h["provenance"].attrs["geometry_file"]
+    params_file = os.path.join(pars_dir, "geometry.toml")
+    with open(params_file, "w", encoding="utf-8") as f:
+        f.write(geometry_text)
     e2dx = e2dy = None
     if peaks_table:
         e2dx, e2dy = write_zero_distortion(pars_dir, p["det_shape"])
     dsfile = write_dataset(sparse, analysisroot, sample, dataset, y0=p["prov"]["resolved"]["y0"], parfile=parfile,
                            e2dxfile=e2dx, e2dyfile=e2dy)  # fmt: skip
     log(f"{len(parts)} part(s), {n_rows} rows, {n_pixels} pixels -> {sparse}, {dsfile}, {parfile}")
-    resolved = {"sparse_file": sparse, "dataset_file": dsfile, "parfile": parfile,
+    resolved = {"sparse_file": sparse, "dataset_file": dsfile, "parfile": parfile, "params_file": params_file,
                 "parts": [os.path.abspath(f) for f in parts], "part_ids": [read_provenance(f)["id"] for f in parts]}  # fmt: skip
     if peaks_table:
         resolved["peaks_table"] = write_peaks_table(dsfile)

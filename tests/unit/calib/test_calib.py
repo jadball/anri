@@ -175,8 +175,8 @@ class TestRunCommand(unittest.TestCase):
         from anri.calib.stages import run_command, stage_rings
         from anri.io.provenance import write_provenance
 
-        values = {"parfile": "start/pars.json", "phase": "Si", "detector_mask": "/m/mask.edf",
-                  "spatial": ["/m/e2dx.edf", "/m/e2dy.edf"], "scans": 5, "threshold": 2.0, "free": ["distance"],
+        values = {"parfile": "start/geometry.toml", "phase": "Si", "detector_mask": "/m/mask.edf",
+                  "scans": 5, "threshold": 2.0, "free": ["distance"],
                   "tols": [0.3, 0.1], "n_iter": 12, "n_eta": 180, "clip": 3.0, "merge": 2e-4, "search": False,
                   "max_shift": 50.0, "span": [0.8, 1.2]}  # fmt: skip
         params = inspect.signature(stage_rings).parameters
@@ -187,13 +187,11 @@ class TestRunCommand(unittest.TestCase):
             path = os.path.join(tmp, "si_rings.h5")
             with h5py.File(path, "w") as h:
                 write_provenance(h, "rings", None, {"source": "si.edf", **opts},
-                                 {"dataset_file": "", "image": "/x/si.edf", "parfile": "/x/start/pars.json"})  # fmt: skip
+                                 {"dataset_file": "", "image": "/x/si.edf", "parfile": "/x/start/geometry.toml"})  # fmt: skip
             args = parse_args(shlex.split(run_command(path))[3:])
         self.assertEqual((args.command, args.source, args.out), ("rings", "/x/si.edf", path))
-        self.assertEqual(args.parfile, "/x/start/pars.json")  # as resolved: absolute
-        self.assertEqual(
-            (args.detector_mask, args.spatial, args.span), (opts["detector_mask"], opts["spatial"], opts["span"])
-        )
+        self.assertEqual(args.parfile, "/x/start/geometry.toml")  # as resolved: absolute
+        self.assertEqual((args.detector_mask, args.span), (opts["detector_mask"], opts["span"]))
         self.assertEqual((args.free, args.tols), (opts["free"], opts["tols"]))
         self.assertIs(args.search, False)
         for k in ("phase", "scans", "threshold", "n_iter", "n_eta", "clip", "merge", "max_shift"):

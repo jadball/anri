@@ -15,7 +15,7 @@ import anri.io
 import anri.maths.rotation
 import anri.simulate
 from anri.io.provenance import read_attrs
-from tests.gonio import ROLES, nscope_frame, nscope_gonio, nscope_pars
+from tests.gonio import ROLES, nscope_frame, nscope_gonio, nscope_params, nscope_pars
 
 PARS = {
     "y_center": 1049.9, "y_size": 75.0, "tilt_y": 0.0, "z_center": 1116.5, "z_size": 75.0, "tilt_z": 0.0,
@@ -694,27 +694,27 @@ class TestFitStage(unittest.TestCase):
             )  # fmt: skip (spots of 1-2 pixels: see test_two_grains)
             parfile = anri.io.imaged11.write_pars(os.path.join(tmp, "pars"), PARS, {"Fe": cell})
             anri.io.imaged11.write_dataset(sparse, tmp, "fe", "half", y0=0.0, parfile=parfile)
-            hist = ix.stages.stage_histogram(tmp, "fe", "half", os.path.join(tmp, "h.h5"), **ROLES, rings=3, log=quiet)
+            dsfile = os.path.join(tmp, "fe", "fe_half", "fe_half_dataset.h5")
+            toml = nscope_params(os.path.join(tmp, "params"), PARS, {"Fe": cell}, dataset=dsfile)  # imported: y0 too
+            with self.assertRaisesRegex(ValueError, "anri.io import"):  # the stages read no ImageD11 file
+                ix.stages.stage_histogram(tmp, "fe", "half", os.path.join(tmp, "x.h5"), **ROLES, rings=3, parfile=parfile,
+                                          log=quiet)  # fmt: skip
+            with self.assertRaisesRegex(ValueError, "give parfile"):  # nor a DataSet's geometry
+                ix.stages.stage_histogram(tmp, "fe", "half", os.path.join(tmp, "x.h5"), **ROLES, rings=3, log=quiet)
+            hist = ix.stages.stage_histogram(tmp, "fe", "half", os.path.join(tmp, "h.h5"), **ROLES, rings=3, parfile=toml,
+                                             log=quiet)  # fmt: skip
             # load_histogram: the data as recorded, or the fit's data with the bins out of reach zeroed (idx-reachable)
             raw, fit_data = ix.stages.load_histogram(hist), ix.stages.load_histogram(hist, etacut=0.3)
             with h5py.File(hist, "r") as h:
                 np.testing.assert_array_equal(np.asarray(raw["H"]), h["H"][()])
-            # the same scan from an anri parameter file imported from those files: the same geometry and histogram
-            dsfile = os.path.join(tmp, "fe", "fe_half", "fe_half_dataset.h5")
-            tables = anri.io.imaged11.import_files(parfile, "um", "eiger", **ROLES, dataset=dsfile)
-            toml = os.path.join(tmp, "half.toml")
-            with open(toml, "w") as f:
-                f.write(anri.io.params.dumps_tables(anri.io.params.relative(tables, tmp)))
-            from_toml = ix.stages.stage_histogram(tmp, "fe", "half", os.path.join(tmp, "t.h5"), **ROLES, rings=3,
-                                                  parfile=toml, log=quiet)  # fmt: skip
-            with h5py.File(hist, "r") as a, h5py.File(from_toml, "r") as b:
-                np.testing.assert_array_equal(a["H"][()], b["H"][()])
-                ga, gb = read_attrs(a["geometry"]), read_attrs(b["geometry"])
-                self.assertEqual({k: ga[k] for k in gb}, gb)  # the ImageD11 file's other keys aside
-                self.assertEqual(read_attrs(a["gonio/offsets"]), {k: v for k, v in read_attrs(b["gonio/offsets"]).items()
-                                                                  if k != "dty"})  # fmt: skip
+            # what the stage read: the parameter file's geometry, its offsets with -y0 on dty, the file itself
+            with h5py.File(hist, "r") as b:
+                gb = read_attrs(b["geometry"])
+                self.assertEqual({k: gb[k] for k in ("distance", "y_center", "z_center")},
+                                 {k: PARS[k] for k in ("distance", "y_center", "z_center")})  # fmt: skip
                 self.assertEqual(read_attrs(b["gonio/offsets"])["dty"], 0.0)  # -y0
                 self.assertIn("[detector.eiger.pose]", b["provenance"].attrs["geometry_file"])
+                self.assertEqual(anri.io.provenance.read_provenance(hist)["resolved"]["polarisation"], 1.0)
             sc = raw["scan"]
             b_e, _, n_e, _ = ix.data.scan_bins(sc)
             reach = ix.data.reachable_eta(b_e, n_e, 0.3)
@@ -723,7 +723,8 @@ class TestFitStage(unittest.TestCase):
             np.testing.assert_array_equal(np.asarray(fit_data["H"]), want.reshape(-1))
             self.assertEqual(ix.data.scan_bins(sc), (1.0, 1.0, 360, sc["n_o"] // 4))  # the defaults, recorded
             # other bins and intensity model: recorded, and the histograms sized by them
-            other = ix.stages.stage_histogram(tmp, "fe", "half", os.path.join(tmp, "h2.h5"), **ROLES, rings=3, bins=(1.0, 0.5),
+            other = ix.stages.stage_histogram(tmp, "fe", "half", os.path.join(tmp, "h2.h5"), **ROLES, rings=3, parfile=toml,
+                                              bins=(1.0, 0.5),
                                               fit_factor=(3, 2), intensity="none", log=quiet)  # fmt: skip
             d2 = ix.stages.load_histogram(other)
             b2 = ix.data.scan_bins(d2["scan"])
@@ -732,7 +733,8 @@ class TestFitStage(unittest.TestCase):
             self.assertEqual(d2["H_lit"].size, d2["n_rings"] * 360 * d2["scan"]["n_o"])
             self.assertEqual((float(d2["geom"]["lorentz"]), float(d2["geom"]["polarisation"])), (0.0, 0.0))
             with self.assertRaises(ValueError):  # 360 deg must be whole fit bins
-                ix.stages.stage_histogram(tmp, "fe", "half", os.path.join(tmp, "h3.h5"), **ROLES, rings=3, bins=(1.0, 0.5),
+                ix.stages.stage_histogram(tmp, "fe", "half", os.path.join(tmp, "h3.h5"), **ROLES, rings=3, parfile=toml,
+                                          bins=(1.0, 0.5),
                                           fit_factor=(7, 1), log=quiet)  # fmt: skip
             with h5py.File(other, "r+") as h:  # a file from before the bins were recorded is refused
                 del h["scan"].attrs["b_e"]
@@ -1453,19 +1455,23 @@ class TestPhases(unittest.TestCase):
                                                  omega, dty, (2162, 2068), window=(5, 9, 9), pixels_in_spot=1)  # fmt: skip
             parfile = anri.io.imaged11.write_pars(os.path.join(tmp, "pars"), PARS, cells)
             anri.io.imaged11.write_dataset(sparse, tmp, "fe", "full", y0=0.0, parfile=parfile)
+            toml = nscope_params(os.path.join(tmp, "params"), PARS, cells,
+                                 dataset=os.path.join(tmp, "fe", "fe_full", "fe_full_dataset.h5"))  # fmt: skip
             cif = os.path.join(os.path.dirname(__file__), "..", "..", "data", "cif", "Fe.cif")
             p0 = np.asarray(anri.geom.scan.recon_positions(9, 1.0))  # load_mask centres it on the stage's grid
             sample = ((np.abs(p0[:, 0]) < 4) & (np.abs(p0[:, 1]) < 4)).reshape(9, 9)
             mask_file = os.path.join(tmp, "sample_mask.npz")
             ix.mask.save_mask(mask_file, sample, 1.0)
             table = {"Fe": cif, "Cu": os.path.join(tmp, "pars", "Cu.par")}  # Cu without a CIF: its .par
-            out = ix.stages.stage_phases(tmp, "fe", "full", os.path.join(tmp, "p.h5"), **ROLES, phases=table, mask=mask_file,
+            out = ix.stages.stage_phases(tmp, "fe", "full", os.path.join(tmp, "p.h5"), **ROLES, parfile=toml, phases=table,
+                                         mask=mask_file,
                                          tth_max=12.0, log=lambda m: None)  # fmt: skip
             with h5py.File(out, "r") as h:  # no volume outside the mask
                 self.assertEqual(float(np.abs(h["rho"][()][:, ~h["mask"][()]]).max()), 0.0)
                 self.assertEqual(int(h["mask"][()].sum()), int(sample.sum()))
             # the powder stage reads the detector the same way (the shared helper), check only
-            self.assertEqual(ix.stages.stage_powder(tmp, "fe", "full", **ROLES, phase="Fe", check=True, log=lambda m: None), "")
+            self.assertEqual(ix.stages.stage_powder(tmp, "fe", "full", **ROLES, parfile=toml, phase="Fe", check=True,
+                                                    log=lambda m: None), "")  # fmt: skip
             prov = anri.io.provenance.read_provenance(out)
             self.assertEqual(prov["options"]["phases"], [f"{k}={v}" for k, v in table.items()])
             with h5py.File(out, "r") as h:  # what was read, in the provenance

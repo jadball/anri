@@ -6,6 +6,7 @@ import jax
 import numpy as np
 
 from anri.calib import fit, rings
+from tests.gonio import nscope_params
 
 jax.config.update("jax_enable_x64", True)
 
@@ -71,7 +72,7 @@ class TestFitRings(unittest.TestCase):
                 "cell_beta": 90.0, "cell_gamma": 90.0, "cell_lattice_[P,A,B,C,I,F,R]": SI[1]}  # fmt: skip
         with tempfile.TemporaryDirectory() as tmp:
             start = fit.imaged11_pars(_start(), 0.0, 0.0)
-            parfile = io.write_pars(os.path.join(tmp, "start"), start, {"Si": cell})
+            parfile = nscope_params(os.path.join(tmp, "start"), start, {"Si": cell})  # the stage reads TOML only
             img = os.path.join(tmp, "si.edf")
             fabio.edfimage.EdfImage(data=_image().astype(np.float32)).write(img)
             out = stage_rings(img, os.path.join(tmp, "si_rings.h5"), parfile=parfile, log=lambda _: None)

@@ -10,7 +10,7 @@ import numpy as np
 
 import anri.index as ix
 import anri.io
-from tests.gonio import ROLES, nscope_frame, nscope_pars
+from tests.gonio import ROLES, nscope_frame, nscope_params, nscope_pars
 
 A_FE = 2.8665
 PARS = {
@@ -151,7 +151,12 @@ class TestRawStage(unittest.TestCase):
         quiet = lambda m: None
         with tempfile.TemporaryDirectory() as tmp:
             frames, flux, tth, lam, sat_px = _write_raw(tmp)
-            out = ix.stages.stage_histogram(tmp, "fe", "raw", os.path.join(tmp, "h.h5"), **ROLES, rings=3, tth_tol=0.15,
+            cell = {"cell__a": A_FE, "cell__b": A_FE, "cell__c": A_FE, "cell_alpha": 90.0, "cell_beta": 90.0,
+                    "cell_gamma": 90.0, "cell_lattice_[P,A,B,C,I,F,R]": 229}  # fmt: skip
+            toml = nscope_params(os.path.join(tmp, "params"), PARS, {"Fe": cell},
+                                 dataset=os.path.join(tmp, "fe", "fe_raw", "fe_raw_dataset.h5"))  # fmt: skip
+            out = ix.stages.stage_histogram(tmp, "fe", "raw", os.path.join(tmp, "h.h5"), **ROLES, parfile=toml, rings=3,
+                                            tth_tol=0.15,
                                             data="raw", monitor="mon", saturation=65535, workers=2,
                                             log=quiet)  # fmt: skip
             d = ix.stages.load_histogram(out)

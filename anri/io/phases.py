@@ -8,7 +8,8 @@ table, name to file, the first the main phase:
 - from Python, a dict.
 
 A ``.par`` file (lattice and space-group number alone) stands in for a missing CIF: every ``|F|^2`` is 1 and there is
-no attenuation. With no table, the phases are those of ImageD11's ``pars.json`` (:func:`from_pars`). A stage stores
+no attenuation. A stage needs a table: ImageD11's ``pars.json`` is read only by ``python -m anri.io import``
+(:func:`from_pars`). A stage stores
 what it read, each file's text and hash included, in its provenance (:func:`write`).
 """
 
@@ -69,7 +70,7 @@ def parse(value: str | list | dict | None) -> dict | None:
 
 
 def from_pars(parfile: str) -> dict:
-    """Return the phases ImageD11's ``pars.json`` names, as a table of their ``.par`` files.
+    """Return the phases ImageD11's ``pars.json`` names, as a table of their ``.par`` files (for the import only).
 
     A file is looked up relative to ``pars.json``, or, if missing there (e.g. an absolute path from another machine),
     by its name beside ``pars.json``, as :func:`anri.io.imaged11.read_pars_json` does.
