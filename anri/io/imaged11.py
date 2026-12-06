@@ -9,6 +9,7 @@ ImageD11 itself is only imported by the functions that need it.
 
 from __future__ import annotations
 
+import math
 import os
 from collections.abc import Iterable, Iterator
 from typing import TYPE_CHECKING
@@ -19,6 +20,8 @@ import numpy as np
 from jax.typing import ArrayLike
 
 import anri.geom
+from anri.maths import rotation
+from anri.maths.utils import float64
 
 if TYPE_CHECKING:
     from ImageD11.sinograms.tensor_map import TensorMap
@@ -248,6 +251,104 @@ def read_par(path: str) -> dict:
                 except ValueError:
                     out[parts[0]] = parts[1]
     return out
+
+
+def import_pars(pars: dict, length_unit: str, detector: str, axis: tuple = (0.0, 0.0, 1.0),
+                wavelength_unit: str = "angstrom") -> dict:  # fmt: skip
+    r"""Convert ImageD11's parameters to anri's tables (:eq:`par-imaged11`, :eq:`par-imaged11-chi`).
+
+    ImageD11's chi is turned away about the beam, into the detector's tilt_x and the axis's tilt towards the beam,
+    then the whole geometry is turned about the beam to bring ImageD11's z onto the instrument's axis (:eq:`par-roll`).
+    The grain position (``t_x``, ``t_y``, ``t_z``), the fit's settings and the cell are left out.
+
+    Parameters
+    ----------
+    pars
+        From :func:`read_par`
+    length_unit
+        The unit of the file's lengths (``"um"``, ``"mm"`` ...): never worked out from their sizes
+    detector
+        The name of the detector table to make
+    axis
+        [3] The instrument's rotation axis with every stage at zero, across the beam (:math:`\hat{n}_0` of
+        :eq:`par-lab`); one more than 90 degrees from ImageD11's z is refused
+    wavelength_unit
+        The unit of the file's wavelength: that of the cells it is used with
+
+    Returns
+    -------
+    dict
+        Tables ``beam`` (wavelength), ``gonio`` (``axis``: its ``direction`` in anri's lab and the ``sample_turn``
+        about it, the :math:`\phi` of :eq:`par-roll-stack`) and ``detector`` ({detector: its table})
+    """
+    from anri.io import params
+
+    if float(pars.get("omegasign", 1.0)) != 1.0:
+        msg = "omegasign other than 1 is refused: say the motor's sense in the instrument file instead"
+        raise ValueError(msg)
+    n0 = np.asarray(axis, np.float64).reshape(3)
+    if abs(n0[0]) > 1e-12 or abs(np.linalg.norm(n0) - 1.0) > 1e-12:
+        msg = f"the instrument's axis {n0.tolist()} must be a unit vector across the beam"
+        raise ValueError(msg)
+    gamma = math.atan2(-n0[1], n0[2])
+    if abs(gamma) > math.pi / 2 + 1e-12:
+        msg = f"the instrument's axis {n0.tolist()} points the opposite way from ImageD11's z"
+        raise ValueError(msg)
+    w, c = math.radians(-float(pars.get("wedge", 0.0))), math.radians(float(pars.get("chi", 0.0)))
+    n = (math.sin(w) * math.cos(c), -math.sin(c), math.cos(w) * math.cos(c))
+    r = math.hypot(n[1], n[2])
+    alpha, w2 = math.atan2(n[1], n[2]), math.atan2(n[0], r)
+    with float64():  # par-roll-stack's M = R_y(w')^T Q R_y(w) R_x(c), a turn about z
+        deg = [math.degrees(x) for x in (-w2, alpha, w, c)]
+        turn = np.asarray(rotation.rot_y(deg[0]) @ rotation.rot_x(deg[1]) @ rotation.rot_y(deg[2]) @ rotation.rot_x(deg[3]))
+    scale = float(params.value_in({"value": 1.0, "unit": length_unit}, "um"))
+    det = {k: float(pars[k]) for k in (*_GEOMETRY_KEYS, *_ORIENTATION_KEYS)}
+    for k in ("distance", "y_size", "z_size"):
+        det[k] *= scale
+    det["tilt_x"] += alpha + gamma
+    return {
+        "beam": {"wavelength": params.quantity(float(pars["wavelength"]), wavelength_unit, "imported")},
+        "gonio": {"axis": {"direction": params.quantity([n[0], -r * math.sin(gamma), r * math.cos(gamma)], "1",
+                                                        "imported"),
+                           "sample_turn": params.quantity(math.degrees(math.atan2(turn[1, 0], turn[0, 0])), "deg",
+                                                          "imported")}},
+        "detector": {detector: params.detector_table(det, None, "imported")},
+    }  # fmt: skip
+
+
+def export_pars(tables: dict, detector: str, length_unit: str, wavelength_unit: str = "angstrom") -> dict:
+    """Convert anri's tables to ImageD11's parameters for one detector (the inverse of :func:`import_pars`, chi 0).
+
+    ImageD11 knows one detector: write one file per detector. The axis must lie in the plane of the beam and z
+    (ImageD11's wedge); another is refused.
+
+    Parameters
+    ----------
+    tables
+        With ``beam``, ``gonio.axis.direction`` (default z) and ``detector``
+    detector
+        The detector table to write
+    length_unit, wavelength_unit
+        The units to write the lengths and the wavelength in
+
+    Returns
+    -------
+    dict
+        ImageD11's parameters, for :func:`write_par`
+    """
+    from anri.io import params
+
+    pars = params.detector_pars(tables["detector"][detector])
+    scale = float(params.value_in({"value": 1.0, "unit": length_unit}, "um"))
+    for k in ("distance", "y_size", "z_size"):
+        pars[k] /= scale
+    d = tables.get("gonio", {}).get("axis", {}).get("direction", {"value": [0.0, 0.0, 1.0]})["value"]
+    if abs(d[1]) > 1e-12 * math.hypot(*d) or d[2] <= 0:
+        msg = f"the axis {d} is not in the plane of the beam and z, pointing up: ImageD11's wedge cannot hold it"
+        raise ValueError(msg)
+    pars |= {"wedge": -math.degrees(math.atan2(d[0], d[2])), "chi": 0.0, "t_x": 0.0, "t_y": 0.0, "t_z": 0.0,
+             "omegasign": 1.0, "wavelength": params.wavelength(tables["beam"]["wavelength"], wavelength_unit)}  # fmt: skip
+    return pars
 
 
 def lattice_from_cell(cell: dict) -> tuple[np.ndarray, int]:

@@ -18,10 +18,13 @@ from __future__ import annotations
 
 import argparse
 import inspect
+import math
 import re
 import sys
 from collections.abc import Callable
 from functools import partial
+
+import numpy as np
 
 if sys.version_info >= (3, 11):
     import tomllib
@@ -251,3 +254,88 @@ def dumps(tables: dict) -> str:
         return "none" if v is None else list(v) if isinstance(v, tuple) else v
 
     return tomli_w.dumps({s: {k: value(v) for k, v in t.items()} for s, t in tables.items()})
+
+
+# the size of each unit in anri's units (docs/source/theory/parameters.rst, par-quantity), by kind: lengths in
+# micrometres, angles in degrees, pixels and plain numbers as they are
+_UNITS = {
+    "length": {"um": 1.0, "mm": 1e3, "m": 1e6, "nm": 1e-3, "angstrom": 1e-4},
+    "angle": {"deg": 1.0, "rad": 180.0 / math.pi, "mrad": 0.18 / math.pi},
+    "pixel": {"px": 1.0},
+    "number": {"1": 1.0},
+}
+
+
+def quantity(value: object, unit: str, source: str = "set", su: object = None) -> dict:
+    """Return a quantity as a parameter file writes it (:eq:`par-quantity`): its value, unit, source and su.
+
+    Arrays are written as lists; ``su`` is left out when None (unknown).
+    """
+    if _kind(unit) is None:
+        msg = f"unknown unit {unit!r} (known: {[u for k in _UNITS.values() for u in k]})"
+        raise ValueError(msg)
+    out = {"value": _plain(value), "unit": unit, "source": source}
+    if su is not None:
+        out["su"] = _plain(su)
+    return out
+
+
+def value_in(q: dict, unit: str) -> np.ndarray:
+    """Return a quantity's value in another unit of the same kind (:eq:`par-quantity`), as a float64 array."""
+    kind = _kind(q["unit"])
+    if kind is None or kind != _kind(unit):
+        msg = f"cannot give a quantity in {q['unit']!r} in {unit!r}"
+        raise ValueError(msg)
+    scale = _UNITS[kind][q["unit"]] / _UNITS[kind][unit]
+    return np.asarray(q["value"], np.float64) * scale
+
+
+def wavelength(q: dict, unit: str = "angstrom") -> float:
+    """Return the beam's wavelength in a length unit, from a wavelength or an energy in keV (:eq:`par-energy`)."""
+    if q["unit"] == "keV":
+        return float(value_in({"value": HC / float(q["value"]), "unit": "angstrom"}, unit))
+    return float(value_in(q, unit))
+
+
+HC = 12.398419843320026  # keV angstrom, exact from the SI (2019): par-energy
+
+
+def _kind(unit: str) -> str | None:
+    return next((k for k, units in _UNITS.items() if unit in units), None)
+
+
+def _plain(v: object) -> object:
+    """Return a value as TOML takes it: floats and lists of floats (numpy arrays and scalars converted)."""
+    if isinstance(v, (np.ndarray, np.generic)):
+        v = v.tolist()
+    return [_plain(x) for x in v] if isinstance(v, (list, tuple)) else v
+
+
+def detector_table(det: dict, shape: tuple | None, source: str) -> dict:
+    """Return a ``[detector.<name>]`` table from :eq:`frm-det`'s parameters (ImageD11's keys, lengths in micrometres).
+
+    The table holds the detector's shape (slow, fast), o-matrix (o11, o12, o21, o22) and pixel size (p_z, p_y: slow,
+    fast), and its pose: the group a calibration fits (distance, the beam centre (z_c, y_c) in raw pixels, the tilts).
+    A shape of None (an ImageD11 file has none) is left out.
+    """
+    out = {} if shape is None else {"shape": [int(shape[0]), int(shape[1])]}
+    return out | {
+        "orientation": [int(det[k]) for k in ("o11", "o12", "o21", "o22")],
+        "pixel_size": quantity([det["z_size"], det["y_size"]], "um", source),
+        "pose": {
+            "distance": quantity(det["distance"], "um", source),
+            "centre": quantity([det["z_center"], det["y_center"]], "px", source),
+            "tilts": quantity([det["tilt_x"], det["tilt_y"], det["tilt_z"]], "rad", source),
+        },
+    }
+
+
+def detector_pars(table: dict) -> dict:
+    """Return :eq:`frm-det`'s parameters (ImageD11's keys, micrometres and radians) from a ``[detector.<name>]`` table."""
+    pose = table["pose"]
+    (z_size, y_size), (z_c, y_c) = value_in(table["pixel_size"], "um").tolist(), value_in(pose["centre"], "px").tolist()
+    tilt_x, tilt_y, tilt_z = value_in(pose["tilts"], "rad").tolist()
+    o11, o12, o21, o22 = table["orientation"]
+    return {"distance": float(value_in(pose["distance"], "um")), "y_center": y_c, "z_center": z_c, "y_size": y_size,
+            "z_size": z_size, "tilt_x": tilt_x, "tilt_y": tilt_y, "tilt_z": tilt_z, "o11": o11, "o12": o12,
+            "o21": o21, "o22": o22}  # fmt: skip
