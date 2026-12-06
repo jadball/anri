@@ -247,6 +247,201 @@ def stage_fit(
     return out
 
 
+def stage_rotation(
+    source: str, out: str | None = None, *, parfile: str | None = None, instrument: str | None = None,
+    omega: str | None = None, dty: str | None = None, phases: str | dict | None = None, phase: str | None = None,
+    peaks: str | None = None, exclude: str | None = None, free: tuple = FREE, heights: bool = True,
+    frac: float = 0.985, ds_max: float | None = None, ds_tol: float = 0.01, gen_rings: tuple = (0, 1),
+    score_rings: tuple | None = None, index_tols: tuple = (0.01, 0.02, 0.03, 0.04), index_fracs: tuple = (0.9, 0.75),
+    cosine_tol: float = 0.25, max_grains: int = 1000, tols: tuple = (0.05, 0.025, 0.01), n_iter: int = 10,
+    clip: float = 4.0, extra_rounds: int = 6, min_peaks: int = 20, command: str | None = None, log: Callable = print,
+) -> str:  # fmt: skip
+    """Calibrate the geometry on a single rotation: one crystal in a focused beam, or many grains in a box beam.
+
+    (:ref:`theory_calibration`, "A single rotation"; the scope of ImageD11's TDXRD calibration notebook.) The peaks
+    (ImageD11's, merged per label, corrected with the parameter file's distortion) are indexed as the notebook does:
+    the strongest of each ring (``ImageD11.peakselect.select_ring_peaks_by_intensity``) by ``ImageD11.indexing.do_index``
+    (needs ImageD11). Each grain, at the reference lattice, then has its rotation and centre fitted with the geometry
+    (:func:`anri.calib.fit.calibrate_grains`), and its lattice freed with the geometry fixed for the strain left.
+    Wedge and chi stay the parameter file's.
+
+    Parameters
+    ----------
+    source
+        The single rotation's ImageD11 DataSet (``..._dataset.h5``): the scan only
+    out
+        Output file (default ``<sample>_<dataset>_rotation.h5`` in the working directory)
+    parfile
+        The starting geometry: an anri parameter file (``.toml``), with ``[phases]``. Required
+    instrument, omega, dty
+        The station's instrument and the stages the scan turns and steps (default: the parameter file's ``[gonio]``)
+    phases, phase
+        The phases (default the parameter file's ``[phases]``) and the one indexed (default the first): its CIF is
+        the reference lattice (a calibrant's certified one)
+    peaks
+        ImageD11 peaks table (default: the DataSet's)
+    exclude
+        A ``.npy`` of ImageD11 2D peak indices (rows of the table's ``pks2d``) whose merged peaks are left out, e.g.
+        those with a saturated pixel
+    free
+        Free parameters (:data:`anri.calib.fit.GEOMETRY`): a calibrant frees "wavelength", any other sample "lattice"
+    heights
+        Free the grains' heights, their mean at the beam's (a box beam); False holds each at 0 (one crystal in a beam
+        narrower than it, e.g. a silicon cube in a focused beam)
+    frac, ds_max, ds_tol
+        The strong peaks for indexing: the fraction of each ring's normalised intensity kept, the largest d* (1 /
+        angstrom; default the peaks'), and the d* tolerance assigning peaks to rings (as the notebook's
+        ``select_ring_peaks_by_intensity``)
+    gen_rings, score_rings, index_tols, index_fracs, cosine_tol, max_grains
+        ``ImageD11.indexing.do_index``'s rings generating orientations and scoring them (default: the generating
+        ones and the next two), hkl tolerances, fractions of the expected peaks a grain needs, angle tolerance
+        (degrees) and grains per pair of rings at most
+    tols, n_iter, clip, extra_rounds
+        As :func:`stage_fit`: each round's (h, k, l) tolerance (for the grains' matching, :func:`anri.calib.fit.match_grains`)
+    min_peaks
+        Peaks a grain needs for its strain left
+    command, log
+        The command line, if run from one (recorded), and progress messages
+
+    Returns
+    -------
+    str
+        The file written: as :func:`stage_fit`'s (``geometry``, ``free``, ``cov``, ``ubi``, ``strain``, ``matched``),
+        with each grain's centre ``t``
+    """
+    import ImageD11.columnfile
+    import ImageD11.indexing
+    import ImageD11.peakselect
+
+    import anri.io.imaged11 as io
+    import anri.io.params as io_params
+    import anri.io.phases as io_phases
+    from anri.crystal.lattice import lpars_to_B
+
+    from . import fit
+
+    log, lines = recorder(log)
+    options = {"source": source, "parfile": parfile, "instrument": instrument, "omega": omega, "dty": dty,
+               "phases": phases, "phase": phase, "peaks": peaks, "exclude": exclude, "free": list(free),
+               "heights": heights, "frac": frac, "ds_max": ds_max, "ds_tol": ds_tol, "gen_rings": list(gen_rings),
+               "score_rings": None if score_rings is None else list(score_rings), "index_tols": list(index_tols),
+               "index_fracs": list(index_fracs), "cosine_tol": cosine_tol, "max_grains": max_grains,
+               "tols": list(tols), "n_iter": n_iter, "clip": clip, "extra_rounds": extra_rounds,
+               "min_peaks": min_peaks}  # fmt: skip
+    if not parfile:
+        msg = "give parfile: an anri parameter file with the starting geometry (python -m anri.io import converts ImageD11's)"
+        raise ValueError(msg)
+    parfile = os.path.abspath(parfile)
+    tables, _ = io_params.read(parfile)
+    gonio_t = tables.get("gonio") or {}
+    instrument, omega, dty = (instrument or gonio_t.get("instrument"), omega or gonio_t.get("omega"),
+                              dty or gonio_t.get("dty"))  # fmt: skip
+    if instrument is None or omega is None or dty is None:
+        msg = "give instrument, omega and dty (or [gonio] in the parameter file): never inferred"
+        raise ValueError(msg)
+    g = io_params.load_geometry(parfile, instrument, omega, dty, log=log)
+    ds = io.read_dataset(source)
+    if ds["omega"].shape[0] != 1:
+        msg = f"{source} has {ds['omega'].shape[0]} dty rows: a single rotation has one (a scan: python -m anri.calib fit)"
+        raise ValueError(msg)
+    pks_file = peaks or ds["pksfile"]
+    if not pks_file:
+        msg = f"{source} names no peaks table: give peaks"
+        raise ValueError(msg)
+    table = io_phases.parse(phases if phases is not None else g["phases"])
+    if table is None:
+        msg = f"no phases: name each phase's CIF in {parfile}'s [phases], or give phases"
+        raise ValueError(msg)
+    loaded = io_phases.load(table, log)
+    phase = phase or next(iter(loaded))
+    lpars, sg = np.asarray(loaded[phase]["lattice"], float), int(loaded[phase]["space_group"])
+    B = np.asarray(lpars_to_B(lpars))
+    out = out or os.path.basename(source)[: -len("_dataset.h5")] + "_rotation.h5"
+    check_out(out, [source, pks_file, parfile, *([exclude] if exclude else [])])
+
+    spatial = io_params.detector_files(g)["spatial"]
+    pk = io.read_peaks(pks_file, ds["omega"], ds["dty"], spatial)
+    if exclude:
+        with h5py.File(pks_file, "r") as h:
+            glabel = h["pks2d/glabel"][()]
+        drop = np.isin(np.unique(glabel), glabel[np.load(exclude)])  # the merged peaks are the sorted labels (one row)
+        pk = {k: v[~drop] for k, v in pk.items()}
+        log(f"{drop.sum()} merged peaks left out ({exclude})")
+    log(f"{len(pk['sc'])} peaks from {pks_file}; phase {phase} {np.round(lpars, 6).tolist()}, space group {sg}")
+
+    # the notebook's indexing: the strongest peaks of each ring, ImageD11's indexer
+    ipars = {**g["pars"], **io.cell_from_lattice(list(lpars), sg)}
+    cf = ImageD11.columnfile.colfile_from_dict({"sc": pk["sc"], "fc": pk["fc"], "omega": pk["omega"],
+                                                "sum_intensity": pk["intensity"], "Number_of_pixels": pk["npix"]})  # fmt: skip
+    for k, v in ipars.items():
+        cf.parameters.parameters[k] = v
+    cf.updateGeometry()
+    strong = ImageD11.peakselect.select_ring_peaks_by_intensity(cf, dstol=ds_tol, dsmax=ds_max, frac=frac)
+    foridx = tuple(score_rings) if score_rings is not None else tuple(range(max(gen_rings) + 3))
+    found, _ = ImageD11.indexing.do_index(strong, dstol=ds_tol, hkl_tols=tuple(index_tols), fracs=tuple(index_fracs),
+                                          cosine_tol=np.cos(np.radians(90 - cosine_tol)), max_grains=max_grains,
+                                          forgen=tuple(gen_rings), foridx=foridx)  # fmt: skip
+    if not found:
+        msg = f"no grains indexed from {strong.nrows} strong peaks: check the geometry (python -m anri.calib rings), frac and the rings"
+        raise ValueError(msg)
+    _, U = fit.lattice_strain(np.asarray([gr.ubi for gr in found]), B)  # each orientation, at the reference lattice
+    ubi = np.linalg.inv(U @ B)
+    log(f"indexed {len(found)} grains from {strong.nrows} strong peaks")
+
+    pars0 = fit.base_pars(g["pars"], g["gonio"], 0.0)
+    t0 = np.zeros((len(ubi), 3))
+    log("start (" + parfile + "): " + ", ".join(f"{k} {pars0[k]:.7g}" for k in free))
+    res = fit.calibrate_grains(pk, ubi, t0, pars0, tuple(free), tuple(tols), n_iter, clip, extra_rounds, heights,
+                               log=log)  # fmt: skip
+    st = fit.strain_left(pk, res["matched"], res["ubi"], B, res["pars"], res["sig"], min_peaks, n_iter, log=log)
+    E = st["strain"]
+    parts = fit.split_strain(E, st["n_peaks"])
+    ok = parts["fitted"]
+    err = np.sqrt(np.diag(res["cov"]))
+    log("fitted: " + ", ".join(f"{k} {res['pars'][k]:.8g} +- {e:.2g}" for k, e in zip(free, err)))
+    if res["moved"].max() > 1:
+        log(f"WARNING: the last round still moved {free[int(np.argmax(res['moved']))]} by {res['moved'].max():.1f} "
+            "sigma: the errors above are too small; raise extra_rounds")  # fmt: skip
+    if ok.any():
+        mean_dev = parts["mean_deviatoric"]
+        log(f"strain left with free lattices ({ok.sum()} grains, peak-weighted mean, 1e-5): hydrostatic "
+            f"{parts['mean_hydrostatic'] * 1e5:+.1f}; deviatoric "
+            + ", ".join(f"{c} {mean_dev[i, j] * 1e5:+.1f}" for c, (i, j) in zip(COMPONENTS, IJ))
+            + f"; chi2 x {st['chi2_ratio']:.3f}")  # fmt: skip
+
+    resolved = {"dataset_file": os.path.abspath(source), "peaks_file": pks_file, "parfile": parfile,
+                "phase": phase, "phase_file": loaded[phase]["file"], "space_group": sg, "lattice": lpars.tolist(),
+                "instrument": instrument, "omega": omega, "dty": dty, "n_grains": len(ubi),
+                "n_strong": int(strong.nrows), **{f"start_{k}": pars0[k] for k in fit.GEOMETRY}}  # fmt: skip
+    m = res["matched"]
+    with h5py.File(out, "w") as h:
+        write_provenance(h, "rotation", None, options, resolved, command)
+        gg = h.create_group("geometry")
+        wedge = io.axis_wedge(res["pars"]["frame"]["R_L"][:, 2])  # the axis's tilt, chi 0: in the detector's tilt_x
+        for k, v in fit.imaged11_pars(res["pars"], wedge, 0.0).items():
+            gg.attrs[k] = v
+        gg.attrs["lattice_scale"] = res["pars"]["lattice"]
+        write_gonio(h, g["gonio"])
+        h["free"] = np.array(free, dtype="S")
+        h["cov"], h["sig"], h["ubi"], h["t"] = res["cov"], res["sig"], res["ubi"], res["t"]
+        h["strain"], h["n_peaks"] = E, st["n_peaks"]
+        for k, v in m.items():
+            h.create_dataset(f"matched/{k}", data=np.asarray(v), compression="lzf" if np.asarray(v).size > 1000 else None)
+        for k in ("sc", "fc", "omega", "dty", "row", "intensity"):
+            h[f"matched/{k}"] = pk[k][m["index"]]
+    results = {**{k: res["pars"][k] for k in free}, **{f"{k}_err": float(e) for k, e in zip(free, err)},
+               "grains": len(ubi), "peaks_matched": len(m["index"]), "sigma_sc_px": float(res["sig"][0]),
+               "sigma_fc_px": float(res["sig"][1]), "sigma_omega_deg": float(res["sig"][2]),
+               "last_round_moved_sigma": float(res["moved"].max())}  # fmt: skip
+    if ok.any():
+        results["strain_left_hydrostatic"] = parts["mean_hydrostatic"]
+        results["strain_left_deviatoric_max"] = float(np.abs(parts["mean_deviatoric"]).max())
+    write_results(out, results)
+    log(f"-> {out}")
+    write_log(out, lines)
+    return out
+
+
 def stage_rings(
     source: str, out: str | None = None, *, parfile: str | None = None, phases: str | dict | None = None,
     phase: str | None = None, detector_mask: str | None = None, scans: int | None = None, threshold: float = 0.0,

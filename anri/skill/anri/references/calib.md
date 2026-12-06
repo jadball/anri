@@ -21,6 +21,21 @@ python -m anri.calib pars <..._calib.h5> <folder>                          # Ima
 python -m anri.calib show <any stage file> --log
 ```
 
+A single rotation (a calibrant crystal in a focused beam, or a box beam's grains; the scope of ImageD11's TDXRD
+calibration notebook) is calibrated without the indexer's chain, from the rings' parameter file:
+
+```
+python -m anri.calib rotation <..._dataset.h5> --parfile rings.toml [--exclude saturated.npy] [--no-heights]
+python -m anri.calib params <..._rotation.h5> calib.toml
+```
+
+It indexes the strongest peaks of each ring with ImageD11 (`--frac`, `--ds-max`, `--ds-tol`, `--gen-rings`,
+`--score-rings`, `--index-tols`, `--index-fracs`, `--cosine-tol`, `--max-grains`, as the notebook's cells), then fits
+each grain's rotation and centre with the geometry. `--heights` (the default) frees the grains' heights with their
+mean at the beam's (a box beam); `--no-heights` holds them at 0, for one crystal in a beam narrower than it (a Si
+cube in a focused beam). `--exclude` leaves out ImageD11 2D peaks given by index, e.g. those with a saturated pixel.
+Its checks are the scan fit's (the log, the residuals, the strain left, below).
+
 Separately, once per detector and energy: `python -m anri.calib detector <..._dataset.h5> --parfile block.toml`
 (-> `<sample>_<dataset>_detector.h5`) fits the detector's point spread, a core and a wing, to isolated spots in the raw
 frames, around the beam's bandwidth and convergence and the sensor (`[beam]` and the detector's `sensor` in the

@@ -99,7 +99,7 @@ class TestSkill(unittest.TestCase):
         """Each command names a real subcommand and its own options; every other option is one of some subcommand."""
         subs = {"index": ("histogram", "search", "filter", "fit", "localsearch", "populations", "run", "show",
                           "powder", "phases", "lattice"),
-                "calib": ("rings", "detector", "fit", "pars", "params", "show"),
+                "calib": ("rings", "detector", "fit", "rotation", "pars", "params", "show"),
                 "simulate": ("prepare", "render", "assemble", "run", "show"), "io": ("import", "export")}  # fmt: skip
         known = {(cli, sub): options(cli, sub) for cli, names in subs.items() for sub in names}
         every = set().union(*known.values())

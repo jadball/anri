@@ -2,16 +2,18 @@
 
     python -m anri.calib rings <..._dataset.h5 | image> [options] -> <...>_rings.h5
     python -m anri.calib fit <..._fit.h5> [options]      -> <...>_calib.h5
+    python -m anri.calib rotation <..._dataset.h5> [options] -> <...>_rotation.h5 (one rotation: a crystal or grains)
     python -m anri.calib pars <..._calib.h5> <folder>    ImageD11 parameter files (geometry.par, <phase>.par,
                                                          pars.json) and <phase>.cif at the calibrated lattice
     python -m anri.calib params <..._calib.h5> <out.toml> an anri parameter file: the fitted groups (and the CIF)
     python -m anri.calib show <any stage file> [--log]   how it was made, back to the dataset
 
 rings fits the distance, beam centre, tilt_y and tilt_z to a known phase's powder rings (ImageD11's powder
-calibration), so that the sample indexes; ``pars`` turns the result into the pars.json (and the phase's CIF, its
-lattice scaled where the lattice scale was free) to index with. That pars.json
-names the file it came from, and the indexer's histogram stage records it as its source, so ``show`` goes back
-through the indexing and the rings to the dataset.
+calibration), so that the sample indexes; ``params`` writes the result as an anri parameter file (and the phase's
+CIF, its lattice scaled where the lattice scale was free) to index with, which names the file it came from: the
+indexer's histogram stage records it as its source, so ``show`` goes back through the indexing and the rings to the
+dataset. ``pars`` writes ImageD11's files, for ImageD11's tools. ``rotation`` calibrates on a single rotation (a
+calibrant crystal in a focused beam, or a box beam's grains), as ImageD11's TDXRD calibration notebook does.
 
 The map comes from ``python -m anri.index`` (its fit stage), indexed with a geometry good enough to index; the peaks
 from ImageD11's peaks table (the DataSet's). A calibrant frees the wavelength (``--free`` default); any other sample
@@ -41,6 +43,7 @@ T0 = time.perf_counter()
 STAGES = {
     "rings": (_stages.stage_rings, ("source",)),
     "fit": (_stages.stage_fit, ("fit_file",)),
+    "rotation": (_stages.stage_rotation, ("source",)),
     "detector": (_stages.stage_detector, ("source",)),
 }
 # command-line arguments that are not stage options
@@ -62,9 +65,11 @@ def parser() -> argparse.ArgumentParser:
     common.add_argument("--params", help="TOML parameter file, one table per stage; the command line wins over it")
     helps = {"rings": "fit the geometry to powder rings, close enough to index",
              "fit": "fit the geometry to an indexed map and the scan's peaks",
+             "rotation": "fit the geometry to a single rotation's grains (a crystal, or a box beam's grains)",
              "detector": "fit the detector's point spread (a core and a wing) to isolated spots in raw frames"}  # fmt: skip
     sources = {"rings": "ImageD11 DataSet (..._dataset.h5; its sparse pixels are summed) or a detector image",
-               "fit": "anri.index fit stage file", "detector": "ImageD11 DataSet (..._dataset.h5) with its raw frames"}  # fmt: skip
+               "fit": "anri.index fit stage file", "rotation": "ImageD11 DataSet (..._dataset.h5) of one rotation",
+               "detector": "ImageD11 DataSet (..._dataset.h5) with its raw frames"}  # fmt: skip
     for name, (func, skip) in STAGES.items():
         q = sub.add_parser(name, parents=[common], help=helps[name])
         q.add_argument("source", help=sources[name])
