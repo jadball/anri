@@ -500,23 +500,24 @@ def test_instruments_code():
 
 
 def test_axis_tilt():
-    """frm-axis-tilt: for unit axes a_t and a_o and q_t the angle about a_t from u to w (their parts across a_t), the
-    tilt R(a_t, q_t) takes a_o to n whenever a_t . n = a_t . a_o and |n| = 1. u and w have one length (|n| = |a_o| and
-    equal parts along a_t), so with cos q_t = u . w / |u|^2 and sin q_t = a_t . (u x w) / |u|^2 (atan2's angle),
-    Rodrigues gives R a_o = (a_t . a_o) a_t + cos q_t u + sin q_t a_t x u, which is n; and the dty offset delta a_d . e
-    is minus y0: the axis at (dty - y0) a_d + its tilt's turn, at dty = 0, is -y0 a_d, at delta e from the origin."""
-    a_t, a_o = unit(vec("k")), unit(vec("j"))
-    th = sp.Symbol("theta", real=True)
-    n = rod(a_t, sp.cos(th), sp.sin(th)) * a_o  # any n with a_t . n = a_t . a_o and |n| = 1
-    assert is_zero(a_t.dot(n) - a_t.dot(a_o))
+    """frm-axis-tilt: for a unit a_o and q_t the angle about a_t from u to w (their parts across a_t), the tilt
+    R(a_t, q_t) takes a_o to n whenever a_t . n = a_t . a_o and |n| = 1. Dot and cross products and the Rodrigues
+    matrix keep their form under a rotation of the frame, so a_t = z loses no generality. Every such n is a_o turned
+    about z, by an angle of cosine (1 - t^2) / (1 + t^2) and sine 2t / (1 + t^2) (all rational). u and w have one length,
+    so cos q_t = u . w / |u|^2 and sin q_t = a_t . (u x w) / |u|^2 (atan2's angle), and Rodrigues gives R a_o = n.
+    The dty offset: the axis at a dty reading of zero is at -y0 a_d; with a_d = +-e and -y0 a_d = delta e, -y0 =
+    delta a_d . e."""
+    a_t, a_o = sp.Matrix([0, 0, 1]), unit(vec("j"))
+    t = sp.Symbol("t", real=True)
+    c, s_ = (1 - t**2) / (1 + t**2), 2 * t / (1 + t**2)
+    n = sp.Matrix([[c, -s_, 0], [s_, c, 0], [0, 0, 1]]) * a_o
+    assert is_zero(a_t.dot(n) - a_t.dot(a_o)) and is_zero(n.dot(n) - 1)
     u, w = a_o - a_t.dot(a_o) * a_t, n - a_t.dot(n) * a_t
     uu = u.dot(u)
     assert is_zero(w.dot(w) - uu)
     cq, sq = u.dot(w) / uu, a_t.dot(u.cross(w)) / uu
-    R = rod(a_t, cq, sq)
-    assert is_zero(R * a_o - n)
-    # the dty offset: the axis at a dty reading of zero is at -y0 a_d; with a_d = +-e (a unit e) and -y0 a_d = delta e,
-    # -y0 = delta a_d . e
+    assert is_zero(cq**2 + sq**2 - 1)  # an angle: atan2 of (sq, cq) has this cosine and sine
+    assert is_zero(rod(a_t, cq, sq) * a_o - n)
     delta = sp.Symbol("delta", real=True)
     e = unit(vec("m"))
     for sign in (1, -1):
