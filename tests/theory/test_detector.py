@@ -16,6 +16,7 @@ import sympy as sp
 
 from anri.fwd.render import _map_shape, _peak_shape, _sensor_kernel, _undistort
 from anri.maths.utils import bin_fractions, exponential_slices, float64
+from tests.gonio import nscope_frame
 from tests.theory.common import (
     EPS,
     evaluate,
@@ -173,7 +174,7 @@ def test_box_once():
 def _geom() -> dict:
     """Beam along x, a detector of 75 um pixels normal to it at 150 mm (call inside float64())."""
     px = 75.0
-    return {"wavelength": 0.3, "k_in_lab": jnp.array([1.0, 0.0, 0.0]), "wedge": 0.0, "chi": 0.0, "y0": 0.0,
+    return {"wavelength": 0.3, "k_in_lab": jnp.array([1.0, 0.0, 0.0]), "frame": nscope_frame(), "y0": 0.0,
             "s_step_lab": jnp.array([0.0, 0.0, -px]), "f_step_lab": jnp.array([0.0, -px, 0.0]),
             "det_origin_lab": jnp.array([150e3, 1000 * px, 1000 * px]), "voxel_3d": False,
             "sig_wavelength": 3e-4, "sig_ky": 1e-4, "sig_kz": 1e-4, "sig_psf": 0.0}  # fmt: skip
