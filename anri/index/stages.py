@@ -198,7 +198,7 @@ def _scan_geometry(parfile: str, ds: dict, instrument: str | None, omega: str | 
     return g, ds
 
 
-def _geometry(pars: dict, gonio: dict, y0: float, ystep: float, pol_factor: float,
+def _geometry(pars: dict, gonio: dict, y0: float, ystep: float, pol_factor: float | None,
               intensity: str = INTENSITY[0]) -> dict:  # fmt: skip
     """Build the indexer's geometry dict (float32 JAX scalars and arrays) from parameters and a goniometer.
 
@@ -207,10 +207,14 @@ def _geometry(pars: dict, gonio: dict, y0: float, ystep: float, pol_factor: floa
     y0 does not enter the binning or the predictions (no parallax), only where a voxel is in the beam, which takes
     its y0 from the scan dict. The beam's spreads (wavelength, divergence) are zero: only the renderer uses them.
     ``intensity`` sets the factors of the predicted intensities besides ``|F|^2`` (as "lorentz" and "polarisation", 1 or
-    0: :func:`anri.index.search.predict`).
+    0: :func:`anri.index.search.predict`). ``pol_factor`` may be None only with ``intensity="none"``, which does not
+    use it.
     """
     if intensity not in INTENSITY:
         msg = f"intensity {intensity!r}: one of {', '.join(INTENSITY)}"
+        raise ValueError(msg)
+    if pol_factor is None and intensity != "none":
+        msg = f"intensity {intensity!r} needs the beam's polarisation"
         raise ValueError(msg)
     import jax.numpy as jnp
 
@@ -218,7 +222,8 @@ def _geometry(pars: dict, gonio: dict, y0: float, ystep: float, pol_factor: floa
     from anri.maths.utils import fwhm_to_sigma
 
     geom = anri.io.imaged11.geom_from_pars(
-        pars, gonio, y0, 0.0, 0.0, 0.0, sig_beam=fwhm_to_sigma(ystep), voxel_size=ystep, pol_factor=pol_factor
+        pars, gonio, y0, 0.0, 0.0, 0.0, sig_beam=fwhm_to_sigma(ystep), voxel_size=ystep,
+        pol_factor=0.0 if pol_factor is None else pol_factor,  # None: unused (intensity "none")
     )
     geom["lorentz"] = float(intensity == "lorentz_polarisation")
     geom["polarisation"] = float(intensity != "none")
@@ -281,7 +286,7 @@ def load_histogram(path: str, etacut: float | None = None) -> dict:
         sino = h["H_sino"][()], float(h["H_sino"].attrs["omega_step"])  # the frames' omega step
     o = prov["options"]
     pol = r.get("polarisation", o.get("pol_factor"))  # resolved from [beam]; files before it: the option
-    if pol is None or "intensity" not in o or "b_e" not in scan:
+    if (pol is None and o.get("intensity") != "none") or "intensity" not in o or "b_e" not in scan:
         refuse_old(path, "histogram", "no polarisation, intensity model or recorded bins")
     gonio = read_gonio(path)
     geom = _geometry(geo, gonio, r.get("y0_dataset", 0.0), r["voxel_size"], pol, o["intensity"])
@@ -337,7 +342,8 @@ def open_dataset(
     ``[phases]``, a table of CIFs (:mod:`anri.io.phases`); ``phase`` is the one indexed, the table's first by
     default. The goniometer is ``instrument``'s, with ``omega`` and ``dty`` the stages the scan turns and moves
     across the beam (all three required: never read from the files), with the parameter file's offsets. The beam's
-    polarisation is ``pol_factor``, else the parameter file's ``[beam] polarisation``: never assumed. Pixels are
+    polarisation is ``pol_factor``, else the parameter file's ``[beam] polarisation``: never assumed, and not needed
+    with ``intensity="none"`` (e.g. the powder stage's pattern, which corrects for no polarisation). Pixels are
     corrected for detector distortion as ImageD11 corrects its peaks, with the parameter file's maps. Options as
     :func:`stage_histogram`.
 
@@ -374,7 +380,8 @@ def open_dataset(
     if table is None:
         msg = f"no phases: name each phase's CIF in {parfile}'s [phases], or give phases"
         raise ValueError(msg)
-    pol_factor = anri.io.params.given("polarisation", pol_factor, g["response"], log)
+    if intensity != "none":  # the model's intensities need the beam's polarisation; "none" uses none
+        pol_factor = anri.io.params.given("polarisation", pol_factor, g["response"], log)
     loaded = anri.io.phases.load(table, log)
     if phase is None and len(loaded) > 1:
         log(f"phase: none chosen, the first of {list(loaded)}")
@@ -561,7 +568,7 @@ def stage_histogram(
     pol_factor
         Degree of horizontal polarisation of the beam, for the predicted intensities of the later stages
         (:func:`anri.diffract.factors.polarisation`); default the parameter file's ``[beam] polarisation`` (never
-        assumed)
+        assumed; not needed with ``intensity="none"``)
     intensity
         The predicted intensities' factors besides ``|F|^2``, for the later stages: "lorentz_polarisation" (the
         physics), "polarisation" or "none" (e.g. simulated data without a Lorentz factor)
@@ -868,7 +875,7 @@ def stage_powder(
     log, lines = recorder(log)
     options, sources, parameter_file = record(stage_powder, locals(), origin, skip=())
     d = open_dataset(analysisroot, sample, dataset, phases=phases, phase=phase, parfile=parfile,
-                     instrument=instrument, omega=omega, dty=dty, monitor=monitor,
+                     instrument=instrument, omega=omega, dty=dty, monitor=monitor, intensity="none",
                      log=log)  # fmt: skip
     geom = d["geom"]
     good, mask_file, tth_max = _detector(d, detector_mask)

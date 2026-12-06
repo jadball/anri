@@ -732,6 +732,16 @@ class TestFitStage(unittest.TestCase):
             self.assertEqual(d2["H"].size, d2["n_rings"] * b2[2] * b2[3] * d2["scan"]["n_rows"])
             self.assertEqual(d2["H_lit"].size, d2["n_rings"] * 360 * d2["scan"]["n_o"])
             self.assertEqual((float(d2["geom"]["lorentz"]), float(d2["geom"]["polarisation"])), (0.0, 0.0))
+            # no [beam] polarisation: needed by the intensity models that use it, not by "none" (nor the powder stage)
+            no_pol = nscope_params(os.path.join(tmp, "params_np"), PARS, {"Fe": cell}, dataset=dsfile, polarisation=None)
+            with self.assertRaisesRegex(ValueError, "give polarisation"):
+                ix.stages.stage_histogram(tmp, "fe", "half", os.path.join(tmp, "h4.h5"), **ROLES, rings=3, parfile=no_pol,
+                                          log=quiet)  # fmt: skip
+            h4 = ix.stages.stage_histogram(tmp, "fe", "half", os.path.join(tmp, "h4.h5"), **ROLES, rings=3,
+                                           parfile=no_pol, intensity="none", log=quiet)  # fmt: skip
+            self.assertNotIn("polarisation", anri.io.provenance.read_provenance(h4)["resolved"])
+            self.assertEqual(float(ix.stages.load_histogram(h4)["geom"]["polarisation"]), 0.0)
+            self.assertEqual(ix.stages.stage_powder(tmp, "fe", "half", **ROLES, parfile=no_pol, check=True, log=quiet), "")
             with self.assertRaises(ValueError):  # 360 deg must be whole fit bins
                 ix.stages.stage_histogram(tmp, "fe", "half", os.path.join(tmp, "h3.h5"), **ROLES, rings=3, parfile=toml,
                                           bins=(1.0, 0.5),
