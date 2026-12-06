@@ -433,3 +433,54 @@ def test_spatial_code(tmp_path):
         atol = 16 * float(np.finfo(np.float32).eps) * n[1]
         np.testing.assert_allclose(dy, a * s, rtol=0, atol=atol)
         np.testing.assert_allclose(dx, b * f, rtol=0, atol=atol)
+
+
+def _flat(t: dict, prefix: str = "") -> dict:
+    """A file's quantities by full name (par-merge's q): a value, or a table with a value, is one quantity."""
+    out = {}
+    for k, v in t.items():
+        if isinstance(v, dict) and "value" not in v:
+            out |= _flat(v, f"{prefix}{k}.")
+        else:
+            out[f"{prefix}{k}"] = v
+    return out
+
+
+def test_merge_code(tmp_path):
+    """load against par-merge: P(F) = P(B_1) + ... + P(B_n) + T(F), (A + B)(q) = B(q) for q in B, else A(q), each
+    base resolved the same way first. Computed here on flat names from each file's own quantities, in the order the
+    definition gives (a base's bases first), and compared with load's tables and origins, exactly."""
+    from anri.io import params
+
+    files = {
+        "beamline.toml": 'name = "id11"\n[beam]\nwavelength = { value = 0.2, unit = "angstrom" }\n'
+                         '[gonio.offsets]\ndty = { value = 0.0, unit = "um" }\n',
+        "eiger.toml": 'base = ["beamline.toml"]\n[detector.eiger]\nshape = [2162, 2068]\n'
+                      'pixel_size = { value = [75.0, 75.0], unit = "um" }\n',
+        "lens.toml": '[beam]\nwavelength = { value = 0.17, unit = "angstrom", source = "fitted" }\n',
+        "block.toml": 'base = ["eiger.toml", "lens.toml"]\n[gonio.offsets]\ndty = { value = -12.3, unit = "um" }\n'
+                      '[fit]\nn = 4\n',
+    }  # fmt: skip
+    for name, text in files.items():
+        (tmp_path / name).write_text(text)
+    bases = {"beamline.toml": [], "eiger.toml": ["beamline.toml"], "lens.toml": [], "block.toml": ["eiger.toml",
+             "lens.toml"]}  # fmt: skip
+    own = {name: _flat({k: v for k, v in params.tomllib.loads(text).items() if k != "base"})
+           for name, text in files.items()}  # fmt: skip
+
+    def P(name: str) -> tuple[dict, dict]:  # par-merge: values and the file each came from
+        values, origins = {}, {}
+        for b in bases[name]:
+            v, o = P(b)
+            values, origins = {**values, **v}, {**origins, **o}
+        values = {**values, **own[name]}
+        origins = {**origins, **{q: str(tmp_path / name) for q in own[name]}}
+        return values, origins
+
+    want, want_origins = P("block.toml")
+    got = params.load(str(tmp_path / "block.toml"))
+    assert _flat(got["tables"]) == want
+    assert got["origins"] == want_origins
+    assert [p for p, _ in got["files"]] == [str(tmp_path / n) for n in ("beamline.toml", "eiger.toml", "lens.toml",
+                                                                          "block.toml")]  # fmt: skip
+    assert sorted(n for n, _, _ in got["overrides"]) == ["beam.wavelength", "gonio.offsets.dty"]

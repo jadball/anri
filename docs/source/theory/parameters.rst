@@ -128,7 +128,9 @@ with :math:`\mathcal{T}(F)` the quantities written in :math:`F`, :math:`B_1 \dot
 quantity's full name (``detector.eiger.pose.distance``). A stage takes the defaults, then :math:`\mathcal{P}` of its
 parameter file, then the command line: the order the stage options already follow.
 
-**Definition:** a file's parameters.
+**Definition:** a file's parameters. **Proof:** ``tests/theory/test_parameters.py::test_merge_code``.
+
+**Code:** :func:`anri.io.params.load`, :func:`anri.io.params.read`.
 
 - Paths are relative to the file that names them. A file that is its own base, through any chain, is refused.
 - A quantity set by two files of a chain is allowed (the later wins), and the stage logs it, so that an accidental

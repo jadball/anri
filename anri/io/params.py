@@ -6,7 +6,9 @@ their names, types and defaults; its numpy docstring describes them. Everything 
 - the command line (:func:`add_options`): ``--name`` per option, its help the docstring's;
 - the parameter file: TOML, one table per stage (``[histogram]``, ``[fit]`` ...), the same names and values
   (:func:`read`); ``"none"`` gives None to an option that takes it. A shared table (:data:`SHARED`: ``[phases]``) is
-  the option of that name of every stage that takes it (:func:`stage_table`);
+  the option of that name of every stage that takes it (:func:`stage_table`). The experiment's tables
+  (:data:`EXPERIMENT`: ``[gonio]``, ``[beam]``, ``[detector.<name>]``, ``[optics.<name>]``) hold quantities with
+  their units (:func:`quantity`). A file may build on others (``base = [...]``), merged by :func:`load`;
 - the record (:func:`resolve`): every option's value, defaults included, and where each came from: ``"default"``,
   ``"file"``, ``"command line"`` or ``"call"`` (a Python call). The stage stores both in its file's provenance
   (:func:`anri.io.provenance.write_provenance`), and :func:`dumps` writes them back as a parameter file.
@@ -19,6 +21,7 @@ from __future__ import annotations
 import argparse
 import inspect
 import math
+import os
 import re
 import sys
 from collections.abc import Callable
@@ -36,6 +39,8 @@ NOT_OPTIONS = ("out", "command", "log", "callback", "origin", "check")
 SOURCES = ("default", "file", "command line", "call")
 # tables of a parameter file that are not a stage's: each is the option of its name of every stage that takes it
 SHARED = ("phases",)
+# tables of a parameter file that describe the experiment, not a stage's options (docs/source/theory/parameters.rst)
+EXPERIMENT = ("gonio", "beam", "detector", "optics")
 
 
 def _descriptions(func: Callable) -> dict:
@@ -144,11 +149,181 @@ def add_options(parser: argparse.ArgumentParser, *funcs: Callable, skip: tuple =
                 parser.add_argument(flag, type=convert, default=argparse.SUPPRESS, help=text)
 
 
-def read(path: str) -> tuple[dict, str]:
-    """Read a parameter file: its tables (stage name to options) and its text, for the record."""
+def read(path: str, log: Callable | None = None) -> tuple[dict, str]:
+    """Read a parameter file, its bases merged (:func:`load`): its tables and, for the record, the merged file.
+
+    The text is the merged tables as TOML, then, as comments, the files read and where each value came from: one
+    file that remakes the result. Each override of a value by a later file is logged.
+    """
+    loaded = load(path)
+    for name, old, new in loaded["overrides"]:
+        if log is not None:
+            log(f"parameters: {name} from {new} overrides {old}")
+    return loaded["tables"], merged_text(loaded)
+
+
+def load(path: str) -> dict:
+    """Read a parameter file and the files it builds on (``base``), merged (:eq:`par-merge`).
+
+    The bases are read first, in order, each with its own bases, then the file itself; a later value of a quantity
+    replaces an earlier one. A fitted group (a table with a ``group`` key) goes together: a later file may replace it
+    whole (its own group, or every quantity of it), but not some of its quantities. Relative paths are taken from the
+    file that names them (bases, ``[phases]`` and a ``spatial`` table's ``file``). Every quantity (a table with a
+    ``value``) needs a known unit.
+
+    Parameters
+    ----------
+    path
+        The parameter file
+
+    Returns
+    -------
+    dict
+        "tables" (merged, without ``base``), "origins" (each value's full name, e.g. ``detector.eiger.pose.distance``,
+        to the file it came from), "overrides" ((name, earlier file, later file) for each value replaced) and
+        "files" ((path, text) of each file read, in order)
+    """
+    acc: dict = {"tables": {}, "origins": {}, "overrides": [], "files": []}
+    _load(os.path.abspath(path), (), acc)
+    return acc
+
+
+def _load(path: str, chain: tuple, acc: dict) -> None:
+    if path in chain:
+        msg = f"parameter files build on themselves: {' -> '.join((*chain, path))}"
+        raise ValueError(msg)
     with open(path, encoding="utf-8") as f:
         text = f.read()
-    return tomllib.loads(text), text
+    tables = tomllib.loads(text)
+    bases = tables.pop("base", [])
+    if isinstance(bases, str) or not all(isinstance(b, str) for b in bases):
+        msg = f"{path}: base must be a list of files, e.g. base = [\"id11.toml\"]"
+        raise ValueError(msg)
+    folder = os.path.dirname(path)
+    for b in bases:
+        _load(os.path.normpath(os.path.join(folder, b)), (*chain, path), acc)
+    _absolute(tables, folder)
+    _merge(acc, acc["tables"], tables, path, "")
+    acc["files"].append((path, text))
+
+
+def _absolute(tables: dict, folder: str) -> None:
+    """Make the paths a file names absolute, from its folder: ``[phases]`` and every ``spatial`` table's ``file``."""
+
+    def fix(p: object) -> object:
+        return p if not isinstance(p, str) or os.path.isabs(p) else os.path.normpath(os.path.join(folder, p))
+
+    phases = tables.get("phases")
+    if isinstance(phases, dict):
+        for k, v in phases.items():
+            phases[k] = fix(v)
+
+    def walk(t: dict) -> None:
+        for k, v in t.items():
+            if isinstance(v, dict):
+                if k == "spatial" and "file" in v:
+                    v["file"] = [fix(x) for x in v["file"]] if isinstance(v["file"], list) else fix(v["file"])
+                walk(v)
+
+    walk(tables)
+
+
+def _is_quantity(v: object) -> bool:
+    return isinstance(v, dict) and "value" in v
+
+
+def _check_quantity(name: str, q: dict, path: str) -> None:
+    unit = q.get("unit")
+    if unit is None or (_kind(unit) is None and unit != "keV"):
+        msg = f"{path}: {name} has {'no unit' if unit is None else f'an unknown unit {unit!r}'}"
+        raise ValueError(msg)
+    if "su" in q and q["su"] is not None and isinstance(q["value"], list) != isinstance(q["su"], list):
+        msg = f"{path}: {name}'s su must have its value's shape"
+        raise ValueError(msg)
+
+
+# tables that are one value: a group's record, and a distortion file's pointer (replaced whole, never merged)
+_ATOMIC = ("group", "spatial")
+_GROUP_KEYS = ("group", "correlation")
+
+
+def _is_leaf(k: str, v: object) -> bool:
+    return not isinstance(v, dict) or _is_quantity(v) or k in _ATOMIC
+
+
+def _leaves(t: dict, prefix: str) -> list:
+    out = []
+    for k, v in t.items():
+        out += [f"{prefix}{k}"] if _is_leaf(k, v) else _leaves(v, f"{prefix}{k}.")
+    return out
+
+
+def _merge(acc: dict, into: dict, new: dict, path: str, prefix: str) -> None:
+    """Merge a file's tables into the accumulated ones (par-merge), recording origins and overrides."""
+    for k, v in new.items():
+        name = f"{prefix}{k}"
+        old = into.get(k)
+        if _is_leaf(k, v):
+            if _is_quantity(v):
+                _check_quantity(name, v, path)
+            if k in into and not _is_leaf(k, old):
+                msg = f"{path}: {name} is a value here and a table in an earlier file"
+                raise ValueError(msg)
+            if k in into:
+                acc["overrides"].append((name, acc["origins"][name], path))
+            into[k], acc["origins"][name] = v, path
+            continue
+        if k in into and _is_leaf(k, old):
+            msg = f"{path}: {name} is a table here and a value in {acc['origins'][name]}"
+            raise ValueError(msg)
+        if isinstance(old, dict) and "group" in old:
+            quantities = set(old) - set(_GROUP_KEYS)
+            given = set(v) - set(_GROUP_KEYS)
+            if "group" not in v and not quantities <= given:
+                msg = (f"{path}: sets {sorted(given & quantities)} of the group {name} (from "
+                       f"{acc['origins'][name + '.group']}) but not {sorted(quantities - given)}: a fitted group is "
+                       "replaced whole or not at all")  # fmt: skip
+                raise ValueError(msg)
+            for leaf in _leaves(old, name + "."):  # replaced whole: the old group's record goes with it
+                origin = acc["origins"].pop(leaf)
+                if leaf.rsplit(".", 1)[1] in v:
+                    acc["overrides"].append((leaf, origin, path))
+                else:
+                    acc["overrides"].append((f"{leaf} (dropped with its group)", origin, path))
+            into[k] = {}
+        _merge(acc, into.setdefault(k, {}), v, path, name + ".")
+
+
+def merged_text(loaded: dict) -> str:
+    """Write a loaded parameter file (:func:`load`) back as one TOML file, with where each value came from."""
+    import tomli_w
+
+    lines = ["# merged by anri from, in order:", *[f"#   {p}" for p, _ in loaded["files"]]]
+    body = tomli_w.dumps(loaded["tables"])
+    origins = ["", "# where each value came from:", *[f"#   {k} <- {v}" for k, v in sorted(loaded["origins"].items())]]
+    return "\n".join(lines) + "\n\n" + body + "\n".join(origins) + "\n"
+
+
+def detector(tables: dict, name: str | None = None) -> tuple[str, dict]:
+    """Return a parameter file's detector table by name, or its only one: (name, table).
+
+    Parameters
+    ----------
+    tables
+        From :func:`load`
+    name
+        The detector (``[detector.<name>]``); None: the only one, refused if there are several
+    """
+    dets = tables.get("detector", {})
+    if name is None:
+        if len(dets) != 1:
+            msg = f"name the detector: the parameters have {sorted(dets) or 'none'}"
+            raise KeyError(msg)
+        name = str(next(iter(dets)))
+    if name not in dets:
+        msg = f"no detector {name!r} (the parameters have {sorted(dets)})"
+        raise KeyError(msg)
+    return str(name), dets[name]
 
 
 def stage_table(tables: dict, stage: str, func: Callable) -> dict:

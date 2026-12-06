@@ -203,8 +203,10 @@ Every option of a stage is its function's (`anri.index.stages.stage_fit` and so 
 so `-h` shows each option's help and default, and `None` is given as `none` (e.g. `--price-rounds none`). Options
 can also come from a TOML parameter file, one table per stage (`[histogram]`, `[search]`, `[filter]`, `[fit]`,
 `[populations]`, `[powder]`, `[lattice]`), given with `--params run.toml`; the command line wins over the file, and the file
-over the defaults. A stage file records every option's value and its source (`default`, `file`, `command line` or
-`call`) and the parameter file's text; `python -m anri.index show <file>` prints them.
+over the defaults. A parameter file may build on others (`base = ["id11.toml", "eiger.toml"]`, merged in order,
+later wins; `anri.io.params.load`): the log names every value a later file overrides, so check it. A stage file
+records every option's value and its source (`default`, `file`, `command line` or `call`) and the merged parameter
+file, with where each value came from; `python -m anri.index show <file>` prints them.
 
 `python -m anri.index show --params <file>` (or `anri.index.stages.run_parameters(path)`) prints the parameter file
 that remakes a file and every stage before it, one table per stage, for `python -m anri.index run --params`. Prefer

@@ -125,10 +125,11 @@ def main() -> None:
     anri.utils.setup(n_cpu=args.n_cpu)
     cmd = args.command
     command = "python -m anri.index " + shlex.join(sys.argv[1:])
-    tables, text = params.read(args.params) if args.params else ({}, None)
-    unknown = set(tables) - set(STAGES) - set(params.SHARED)
+    tables, text = params.read(args.params, log=log) if args.params else ({}, None)
+    unknown = set(tables) - set(STAGES) - set(params.SHARED) - set(params.EXPERIMENT)
     if unknown:
-        msg = f"{args.params}: no stages {sorted(unknown)} (the tables are {sorted(STAGES)} and {list(params.SHARED)})"
+        msg = (f"{args.params}: no stages {sorted(unknown)} (the tables are {sorted(STAGES)}, "
+               f"{list(params.SHARED)} and {list(params.EXPERIMENT)})")  # fmt: skip
         raise SystemExit(msg)
     given = {k: v for k, v in vars(args).items() if k not in NOT_OPTIONS}
 
