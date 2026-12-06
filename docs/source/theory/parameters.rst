@@ -112,7 +112,7 @@ in a file of their own, and a file names the files it builds on:
     base = ["id11.toml", "nscope.toml", "eiger.toml", "al_crl.toml", "al_crl_43kev.toml"]
 
     [gonio.offsets]
-    dty = { value = -12.3, unit = "um", source = "fitted" }     # y0 = 12.3 um, this block only
+    dty = { value = -12.3, unit = "um", source = "fitted" }     # the offset is -y0: y0 = 12.3 um, this block only
 
 A file's values are those of its bases, in order, then its own; each base is resolved the same way first:
 
@@ -158,8 +158,10 @@ the ``name`` its instrument file gives it (e.g. ``tilt_x``). Its coordinate is i
 A technique names the **roles** it needs: a scanning 3DXRD scan needs ``omega``, the rotation it turns, and ``dty``,
 the translation it steps between rows, below ``omega``; a box-beam scan needs ``omega`` only. A scan says which stage
 plays each role, as ImageD11's ``omegamotor`` and ``dtymotor`` do. y0, the dty at which the ``omega`` axis is in the
-beam, is minus the offset of the ``dty`` stage. It changes whenever the beam or the rotation axis moves (a lens moved
-in and out, a stage moved), so it is written per block.
+beam, is **minus** the offset of the ``dty`` stage: the stage's coordinate is :math:`\text{dty} - y_0`, so its offset
+is :math:`o = -y_0`, and y0 = 12.3 µm is written ``dty = { value = -12.3, unit = "um" }``. There is no separate y0 key:
+one way to give it. It changes whenever the beam or the rotation axis moves (a lens moved in and out, a stage moved),
+so it is written per block.
 
 What no measurement separates
 -----------------------------
