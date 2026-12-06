@@ -158,3 +158,21 @@ def p_group(p: tuple, k: int, a: dict) -> sp.Expr:
         term *= sp.Mul(*[1 - a[q] for q in boundary(s) if q in a])
         tot += term
     return tot
+
+
+def write_spline(path, region: tuple, tck_x: tuple, tck_y: tuple) -> None:
+    """Write a Fit2D spline file (as pyFAI's Spline.write: 14-character fields, five a line)."""
+
+    def block(values) -> list:
+        text = [f"{v:14.7E}" for v in values]
+        return ["".join(text[i : i + 5]) for i in range(0, len(text), 5)]
+
+    lines = ["SPATIAL DISTORTION SPLINE INTERPOLATION COEFFICIENTS", "", "  VALID REGION",
+             "".join(f"{v:14.7E}" for v in region), "", "  GRID SPACING, X-PIXEL SIZE, Y-PIXEL SIZE",
+             f"{100.0:14.7E}{75.0:14.7E}{75.0:14.7E}", ""]  # fmt: skip
+    for title, (tx, ty, c) in (("X-DISTORTION", tck_x), ("Y-DISTORTION", tck_y)):
+        lines += [f"  {title}", f"{len(tx):6d}{len(ty):6d}"]
+        for values in (tx, ty, c):
+            lines += block(values)
+        lines.append("")
+    path.write_text("\n".join(lines) + "\n")

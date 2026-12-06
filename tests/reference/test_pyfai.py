@@ -47,7 +47,7 @@ class TestPyFAI(unittest.TestCase):
             with tempfile.TemporaryDirectory() as d:
                 path = os.path.join(d, "g.poni")
                 g.save(path)
-                tables, _ = pyfai.read_poni(path, "d")
+                tables = pyfai.read_poni(path, "d")
             ours = _lab(params.detector_pars(tables["detector"]["d"]), s, f)
             z, y, x = g.calc_pos_zyx(d1=s, d2=f, corners=False)
             np.testing.assert_allclose(ours, 1e6 * np.stack([z, -x, y], 1), rtol=0, atol=atol)
@@ -55,30 +55,59 @@ class TestPyFAI(unittest.TestCase):
             np.testing.assert_allclose(ours, _lab(params.detector_pars(theirs), s, f), rtol=0, atol=atol)
 
     def test_spatial(self):
-        """A NexusDetector file (orientation 3) with one pixel moved: anri's maps are zero elsewhere and the move
-        there; ImageD11's reading of the same file (anri.io.imaged11.read_spatial's) is half a pixel more everywhere.
-        Orientation 2 is refused."""
+        """A NexusDetector file with two pixels moved (orientation 3): pyFAI's pixel positions are anri's imported
+        detector at the maps of its pointer, with the file read as pyFAI reads it (centre_offset 0.5); and ImageD11's
+        reading of the same file (anri.io.imaged11.read_spatial's) is half a pixel more everywhere. Orientation 2 is
+        refused."""
+        from anri.io import spatial
+
         for orientation in (3, 2):
             det = pyFAI.detectors.Detector(pixel1=75e-6, pixel2=75e-6, max_shape=(4, 5), orientation=orientation)
             c = det.get_pixel_corners().copy()
             c[1, 2, :, 1] += 0.3 * 75e-6  # raw pixel (1, 2) moved by 0.3 pixel along slow
             c[2, 3, :, 2] -= 0.2 * 75e-6  # raw pixel (2, 3) by -0.2 pixel along fast
             det._pixel_corners, det.uniform_pixel = c, False
-            g = pyFAI.geometry.Geometry(dist=0.1, poni1=1e-4, poni2=2e-4, detector=det)
+            g = pyFAI.geometry.Geometry(dist=0.1, poni1=1e-4, poni2=2e-4, rot1=0.01, detector=det)
             with tempfile.TemporaryDirectory() as d:
                 det.save(os.path.join(d, "det.h5"))
-                nexus = pyFAI.detectors.NexusDetector(os.path.join(d, "det.h5"))
-                g.detector = nexus
+                g.detector = pyFAI.detectors.NexusDetector(os.path.join(d, "det.h5"))
                 g.save(os.path.join(d, "g.poni"))
                 if orientation != 3:
                     with self.assertRaises(ValueError):
-                        pyfai.read_poni(os.path.join(d, "g.poni"), "d")
+                        pyfai.read_poni(os.path.join(d, "g.poni"), "d", centre_offset=0.5)
                     continue
-                _, (dx, dy) = pyfai.read_poni(os.path.join(d, "g.poni"), "d")
-            want_y, want_x = np.zeros((4, 5)), np.zeros((4, 5))
-            want_y[1, 2], want_x[2, 3] = 0.3, -0.2
-            np.testing.assert_allclose(dy, want_y, rtol=0, atol=1e-6)  # float32 corners
-            np.testing.assert_allclose(dx, want_x, rtol=0, atol=1e-6)
-            s = np.mgrid[0:4, 0:5][0]
-            i_dy = c[:, :, :, 1].mean(2) / 75e-6 - s  # ImageD11's get_e2dx_from_h5
+                table = pyfai.read_poni(os.path.join(d, "g.poni"), "d", centre_offset=0.5)["detector"]["d"]
+                dx, dy = spatial.read(table["spatial"], shape=(4, 5))
+                # ImageD11's reading (as read_spatial, which needs ID11's group name: here pyFAI's own)
+                i_dx, i_dy = spatial.read({"kind": "nexus", "file": os.path.join(d, "det.h5"), "centre_offset": 0.0},
+                                          check=False)  # fmt: skip
+            s, f = (x.ravel().astype(float) for x in np.mgrid[0:4, 0:5])
+            ours = _lab(params.detector_pars(table), s + dy.ravel(), f + dx.ravel())
+            z, y, x = g.calc_pos_zyx(d1=s, d2=f, corners=False)
+            np.testing.assert_allclose(ours, 1e6 * np.stack([z, -x, y], 1), rtol=0, atol=1e-3)  # float32 corners
             np.testing.assert_allclose(i_dy - dy, 0.5, rtol=0, atol=1e-6)
+            np.testing.assert_allclose(i_dx - dx, 0.5, rtol=0, atol=1e-6)
+
+    def test_spline(self):
+        """A Fit2D spline in a PONI file: pyFAI's pixel positions are anri's imported detector at the spline's maps
+        (par-spatial: the splines at each pixel's centre, f + 1/2, s + 1/2)."""
+        import pathlib
+
+        from anri.io import spatial
+        from tests.theory.common import write_spline
+
+        r = np.random.default_rng(2)
+        knots = [0.0] * 4 + [6.0] * 4
+        with tempfile.TemporaryDirectory() as d:
+            write_spline(pathlib.Path(d) / "d.spline", (0.0, 0.0, 6.0, 4.0),
+                         (knots, knots, list(r.integers(-8, 8, 16) / 8)), (knots, knots, list(r.integers(-8, 8, 16) / 8)))  # fmt: skip
+            det = pyFAI.detectors.Detector(pixel1=75e-6, pixel2=75e-6, splinefile=os.path.join(d, "d.spline"))
+            g = pyFAI.geometry.Geometry(dist=0.1, poni1=1e-4, poni2=2e-4, rot2=0.02, detector=det)
+            g.save(os.path.join(d, "g.poni"))
+            table = pyfai.read_poni(os.path.join(d, "g.poni"), "d")["detector"]["d"]
+            dx, dy = spatial.read(table["spatial"], shape=table["shape"])
+        n = tuple(table["shape"])
+        s, f = (x.ravel().astype(float) for x in np.mgrid[0 : n[0], 0 : n[1]])
+        ours = _lab(params.detector_pars(table), s + dy.ravel(), f + dx.ravel())
+        z, y, x = g.calc_pos_zyx(d1=s, d2=f, corners=False)
+        np.testing.assert_allclose(ours, 1e6 * np.stack([z, -x, y], 1), rtol=0, atol=1e-3)  # float32 splines

@@ -8,9 +8,10 @@
 - :mod:`anri.io.params`: a stage's options, from its signature to the command line, a TOML parameter file and the
   record
 - :mod:`anri.io.pyfai`: pyFAI's geometry (PONI files) and detector files, as anri's tables
+- :mod:`anri.io.spatial`: a detector's distortion file (pyFAI corners, EDF maps, Fit2D splines) as anri's maps
 - :mod:`anri.io.provenance`: what made each stage file and from what (:func:`anri.io.provenance.show` prints it)
 """
 
-from . import bliss, dct, imaged11, params, phases, provenance, pyfai
+from . import bliss, dct, imaged11, params, phases, provenance, pyfai, spatial
 
-__all__ = ["bliss", "dct", "imaged11", "params", "phases", "provenance", "pyfai"]
+__all__ = ["bliss", "dct", "imaged11", "params", "phases", "provenance", "pyfai", "spatial"]

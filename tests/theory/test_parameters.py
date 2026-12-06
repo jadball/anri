@@ -9,7 +9,7 @@ import sympy as sp
 
 from anri.geom import detector, gonio
 from anri.maths.utils import float64
-from tests.theory.common import agree, cayley, evaluate, is_zero, rng, rounds_to, rx, ry, rz, tol, vec
+from tests.theory.common import agree, cayley, evaluate, is_zero, rng, rounds_to, rx, ry, rz, tol, vec, write_spline
 
 
 def test_hc():
@@ -308,8 +308,8 @@ def test_pyfai_code(tmp_path):
         path.write_text("poni_version: 2.1\nDetector: Detector\nDetector_config: " + json.dumps(config) +
                         "\nDistance: 0.15\nPoni1: 0.0071\nPoni2: 0.0102\nRot1: 0.02\nRot2: -0.03\nRot3: 0.05\n"
                         "Wavelength: 1.5e-11\n")  # fmt: skip
-        tables, spatial = pyfai.read_poni(str(path), "d")
-        assert spatial is None
+        tables = pyfai.read_poni(str(path), "d")
+        assert "spatial" not in tables["detector"]["d"]
         want = np.array([evaluate(_pyfai_page(s, f, n, p, poni, L, rot, flip), {}).reshape(-1) for s, f in pixels])
         np.testing.assert_allclose(_lab_points(tables["detector"]["d"], pixels), want, **tol(150000.0, 64))
         assert tables["beam"]["wavelength"]["value"] == 1.5e-11 * 1e10
@@ -388,3 +388,48 @@ def test_imaged11_code():
     assert abs(horizontal["detector"]["eiger"]["pose"]["tilts"]["value"][0] - (0.001 - np.pi / 2)) <= 16 * 2.2e-16
     np.testing.assert_allclose(horizontal["gonio"]["axis"]["direction"]["value"][1:], [np.cos(np.radians(0.3)), 0.0],
                                rtol=0, atol=16 * 2.2e-16)  # fmt: skip
+
+
+def _bernstein(i: int, t: sp.Expr) -> sp.Expr:
+    return sp.binomial(3, i) * t**i * (1 - t) ** (3 - i)
+
+
+def test_spatial_code(tmp_path):
+    """anri.io.spatial.read against par-spatial. A spline with only its end knots (0 and W, four each) is the
+    Bernstein polynomial sum c_ij B_i(x / W) B_j(y / W) (fitpack orders c with i along x): evaluated exactly at
+    (f + 1/2, s + 1/2), with coefficients that Fit2D's 8 digits hold exactly. A corner file of known corners gives
+    their mean over p, less the offset and the pixel. The maps are float32: 16 ulps of float32 of their size."""
+    from anri.io import spatial
+
+    W, n = 8, (5, 7)  # a region of 8 x 8 pixels, a detector of 5 x 7
+    x, y = sp.symbols("x y", real=True)
+    rng_ = rng(11)
+    coeffs = {k: [sp.Rational(int(v), 8) for v in rng_.integers(-16, 16, 16)] for k in ("x", "y")}
+    poly = {k: sum(c[4 * i + j] * _bernstein(i, x / W) * _bernstein(j, y / W) for i in range(4) for j in range(4))
+            for k, c in coeffs.items()}  # fmt: skip
+    knots = [0.0] * 4 + [float(W)] * 4
+    write_spline(tmp_path / "d.spline", (0.0, 0.0, float(W), float(W)),
+                 *[(knots, knots, [float(v) for v in coeffs[k]]) for k in ("x", "y")])  # fmt: skip
+    dx, dy = spatial.read({"kind": "spline", "file": str(tmp_path / "d.spline")}, shape=n)
+    half = sp.Rational(1, 2)
+    for got, k in ((dx, "x"), (dy, "y")):
+        want = np.array([[float(poly[k].subs({x: f + half, y: s + half})) for f in range(n[1])] for s in range(n[0])])
+        np.testing.assert_allclose(got, want, rtol=0, atol=16 * float(np.finfo(np.float32).eps) * np.abs(want).max())
+    # corners: pixel (s, f) moved by (a s, b f) from the pixel centred at (s + o, f + o), half a pixel to each side
+    import h5py
+
+    p, a, b = 75e-6, 0.01, -0.02
+    for o in (0.5, 0.0):
+        s, f = np.mgrid[0 : n[0], 0 : n[1]].astype(np.float64)
+        cs, cf = s + o + a * s, f + o + b * f
+        corners = np.zeros((*n, 4, 3))
+        for k, (u, v) in enumerate(((-0.5, -0.5), (0.5, -0.5), (0.5, 0.5), (-0.5, 0.5))):
+            corners[:, :, k, 1], corners[:, :, k, 2] = (cs + u) * p, (cf + v) * p
+        path = str(tmp_path / f"c{o}.h5")
+        with h5py.File(path, "w") as h:
+            h["entry_0000/pyFAI/det/pixel_size"] = [p, p]
+            h["entry_0000/pyFAI/det/pixel_corners"] = corners
+        dx, dy = spatial.read({"kind": "nexus", "file": path, "centre_offset": o}, shape=n)
+        atol = 16 * float(np.finfo(np.float32).eps) * n[1]
+        np.testing.assert_allclose(dy, a * s, rtol=0, atol=atol)
+        np.testing.assert_allclose(dx, b * f, rtol=0, atol=atol)

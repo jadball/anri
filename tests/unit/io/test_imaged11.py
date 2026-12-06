@@ -126,8 +126,8 @@ class TestSpatial(unittest.TestCase):
             np.testing.assert_allclose(slow, s0 + dy[s0, f0], rtol=e32)
             np.testing.assert_allclose(fast, f0 + dx[s0, f0], rtol=e32)
             self.assertIsNone(read_spatial({"e2dxfile": "", "e2dyfile": "", "detectorh5": "", "splinefile": ""}))
-            with self.assertRaises(ValueError):
-                read_spatial({"splinefile": "x.spline"})
+            with self.assertRaises(FileNotFoundError):  # splines are read now (tests/unit/io/test_imports.py)
+                read_spatial({"splinefile": os.path.join(tmp, "missing.spline")})
 
 
 class TestEntriesFromTensorMap(unittest.TestCase):

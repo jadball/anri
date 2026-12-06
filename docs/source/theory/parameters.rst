@@ -494,7 +494,9 @@ with :math:`d_i' = N_i - 1 - d_i` along an axis that the orientation flips (1: b
 and :math:`d_i' = d_i` otherwise. pyFAI's :math:`t_3` is along the beam and :math:`t_1` up; :math:`\vec{v}_l` maps
 them to anri's lab (beam through the sample, so the lab is pyFAI's turned, :eq:`par-lab` with
 :math:`\hat{n}_0 = \hat{z}_l`: pyFAI has no rotation axis, and powder rings do not see it). The detector is then
-read by :eq:`par-det-basis`, and :math:`\lambda` from metres to Å.
+read by :eq:`par-det-basis` (untilted, orientation 3: :math:`(z_c, y_c) = (\text{poni}_1/p_1 - \frac12,
+\text{poni}_2/p_2 - \frac12)`, the pixel whose centre is the point of normal incidence), and :math:`\lambda` from
+metres to Å.
 
 **Definition:** pyFAI's geometry, from its source (``pyFAI.geometry.core``, ``pyFAI.detectors``).
 **Proof:** ``tests/theory/test_parameters.py::test_pyfai_code``.
@@ -503,60 +505,93 @@ ImageD11.
 
 **Code:** :func:`anri.io.pyfai.read_poni`.
 
-**Distortion.** A PONI file may name a detector file (pyFAI's NexusDetector, HDF5) holding each pixel's four corners
-:math:`\vec{c}_k` in metres, in pyFAI's coordinates (:math:`z`, then :math:`t_1`, :math:`t_2`). An undistorted pixel
-:math:`d'` has its corners at :math:`d'p` and :math:`(d'+1)p`, so their mean is at :math:`(d' + \frac12)p`: the
-centre of :eq:`par-pyfai`. Anri's distortion maps are zero for an undistorted detector, with the beam centre in the
-same pixels, so the import takes
+Distortion files
+^^^^^^^^^^^^^^^^
+
+A detector's table names its distortion file, and says what kind it is; the file is never copied into the TOML:
+
+.. code-block:: toml
+
+    [detector.eiger.spatial]
+    kind = "nexus"              # "nexus", "edf" or "spline"
+    file = "newSpatial.h5"      # for "edf": file = ["e2dx.edf", "e2dy.edf"], dx along fast, dy along slow
+    centre_offset = 0.0         # "nexus" only: where an undistorted pixel d's corners centre, less d, in pixels
+
+The path is relative to the TOML file that names it. Each kind is read into anri's maps (:eq:`det-spatial`): raw
+pixel :math:`(s, f)` is at :math:`(s + \Delta s, f + \Delta f)` on the ideal detector, zero where undistorted, with
+the beam centre in the same pixels (:eq:`frm-det`).
+
+- **edf**: two images, :math:`\Delta f` and :math:`\Delta s`, read as they are: ImageD11's ``e2dx``, ``e2dy``.
+- **nexus**: pyFAI's NexusDetector file (HDF5), each pixel's four corners :math:`\vec{c}_k` in metres (:math:`z`,
+  then :math:`t_1`, :math:`t_2` of :eq:`par-pyfai`), with the pixel sizes :math:`p_1`, :math:`p_2`.
+- **spline**: Fit2D's spatial distortion file: two bicubic B-splines, :math:`D_X` (along fast) and :math:`D_Y` (along
+  slow), of Fit2D's pixel coordinates :math:`(x, y)` = (fast, slow), in which pixel :math:`d` spans
+  :math:`[d, d + 1]`; a pixel's corrected position is its centre plus the splines there.
 
 .. math::
-    :label: par-pyfai-spatial
+    :label: par-spatial
 
-    \Delta s = \phi_1\!\left(\frac{\bar{c}_1}{p_1} - \tfrac12\right) - s, \qquad
-    \Delta f = \phi_2\!\left(\frac{\bar{c}_2}{p_2} - \tfrac12\right) - f, \qquad
-    (z_c, y_c) = \left(\phi_1\!\left(\frac{\text{poni}_1}{p_1} - \tfrac12\right),
-    \phi_2\!\left(\frac{\text{poni}_2}{p_2} - \tfrac12\right)\right)
+    \text{nexus:}\quad \Delta s = \frac{\bar{c}_1}{p_1} - o - s, \quad \Delta f = \frac{\bar{c}_2}{p_2} - o - f;
+    \qquad
+    \text{spline:}\quad \Delta s = D_Y(f + \tfrac12, s + \tfrac12), \quad \Delta f = D_X(f + \tfrac12, s + \tfrac12),
 
-for an untilted detector (the tilted one by :eq:`par-det-basis`), with :math:`\bar{c}` the mean of a pixel's corners
-and :math:`\phi_i` the orientation's flip (:math:`\phi(d) = N - 1 - d` or :math:`d`). Maps are read for orientation 3
-only (below).
+with :math:`\bar{c}` the mean of a pixel's corners and :math:`o` the file's ``centre_offset``: :math:`\frac12` in
+pyFAI's convention (an undistorted pixel :math:`d` has corners at :math:`dp` and :math:`(d + 1)p`), 0 in the files
+that put pixel centres at the integers (below). A spline's centre :math:`d + \frac12` plus its displacement is, less
+the constant :math:`\frac12`, anri's position: pyFAI evaluates it there (``Detector.calc_cartesian_positions``).
+
+**Definition:** the distortion files' maps, from pyFAI's and Fit2D's conventions. **Proof:**
+``tests/theory/test_parameters.py::test_half_pixel``, ``tests/theory/test_parameters.py::test_spatial_code``.
+
+**Code:** :func:`anri.io.spatial.read`, :func:`anri.io.imaged11.read_spatial` (a DataSet's files),
+:func:`anri.io.pyfai.read_poni` (a PONI file's pointer).
+
+**The half pixel is in the file.** Nothing in a corner file says where its pixel centres are, and ID11 has files of
+both kinds. J. Kieffer's grid fit of the Eiger2 CdTe 4M (``Eiger2CdTe_4M_ID11.h5``) follows pyFAI: the last pixel,
+(2161, 2067), has its corners at 2161.22 and 2162.22 pixels along slow and 2067.21 and 2068.21 along fast, pixel
+edges plus a distortion of about 0.2 (:math:`o = \frac12`). J. Wright's module fit (the EigerPowderSpatial notebooks,
+Zenodo 10.5281/zenodo.6344000) moves each module of 512 × 513 pixels rigidly, in coordinates whose pixel centres are
+the integers (the peaks' centres of mass), and writes the corners of ``newSpatial.h5`` at that motion of :math:`s \pm
+\frac12`, :math:`f \pm \frac12`: their mean is the moved centre (:math:`o = 0`). ID11's datasets use files of this
+second kind. The same notebooks write ``e2dx.edf`` and ``e2dy.edf`` as the moved centre less :math:`(s, f)`: anri's
+maps, with no half pixel.
+
+So :math:`o` is stated with the pointer, with no default, and never worked out from the file, as the length unit of
+ImageD11's files is not. It is cross-checked: :math:`\bar{c}/p - d` averages near :math:`o` over the detector (a fit's
+distortion is a fraction of a pixel on average), and a file more than a quarter of a pixel from it is refused. A
+distortion map and a beam centre are one group: a centre is used only with the map it was fitted with. Mixing two
+readings of one file shifts every pixel by :math:`(\frac12, \frac12)`, as a beam centre wrong by half a pixel: at
+75 µm pixels and :math:`L = 150` mm, :math:`2.5 \times 10^{-4}` rad in a ray's direction, more than the strains
+measured.
+
+**What the other programs read.**
+
+- ImageD11 reads every corner file with :math:`o = 0` (``get_e2dx_from_h5``): right for ID11's files, half a pixel
+  large for pyFAI's. :func:`anri.io.imaged11.read_spatial`, which reads a DataSet's files as ImageD11 does, reads
+  ``detectorh5`` the same way, without the cross-check: a centre ImageD11 fitted with such a file is consistent with
+  it either way.
+- ImageD11 evaluates a spline at :math:`(f, s)`, not :math:`(f + \frac12, s + \frac12)` (``make_pixel_lut``), so its
+  maps are the spline half a pixel off: wrong by about :math:`\frac12` times the distortion's gradient, a small
+  fraction of a pixel for a smooth spline. :func:`anri.io.imaged11.read_spatial` reads splines by
+  :eq:`par-spatial`, as pyFAI and Fit2D do. (ImageD11 also takes the spline's slow size from its x range, which is
+  wrong for a detector that is not square.)
+- pyFAI reads every corner file with :math:`o = \frac12`, so a PONI fitted with a file of :math:`o = 0` has its
+  point of normal incidence half a pixel low to match. Where pyFAI puts pixel :math:`d`, :math:`\bar{c}/p`, anri
+  puts it at :math:`\bar{c}/p - o`, so the import of a PONI file naming a corner file is told the file's :math:`o`,
+  which it writes in the pointer, and takes the beam centre :math:`\text{poni}/p - o` (for an untilted detector;
+  generally :eq:`par-pyfai` with :math:`d' + o` for :math:`d' + \frac12`): every pixel is where pyFAI puts it, and
+  the map's cross-check holds. A spline, or no distortion, is :math:`o = \frac12`.
 
 **Distortion, then the flip.** In anri the order is fixed: a distortion map belongs to the raw pixels, as the sensor
 reads them out (:eq:`det-spatial`), and the o-matrix of :eq:`frm-det` acts on the corrected position. A map written in
 flipped pixels must be flipped back twice over: its index (which raw pixel it belongs to) and the sign of its
-displacement along a flipped axis; :math:`\phi_i` in :eq:`par-pyfai-spatial` does the second. pyFAI does not keep
-one order. For a detector of orientation 2 with explicit corners (pyFAI 2026.9.0), the corners it stores already hold
-flipped positions, and its ``calc_cartesian_positions`` looks them up by the flipped index as well: the flip is
-applied twice, so the raw pixel :math:`d` comes out at :math:`d + \frac12` (unflipped), and a distortion given for raw
-pixel 1 of 4 lands on raw pixel 2, its mirror, both in memory and after the file is saved and read back. So the
-import reads maps for orientation 3 (no flip) only and refuses the others, rather than pick which of pyFAI's two
-readings was meant.
-
-**Definition:** the distortion map's zero. **Proof:** ``tests/theory/test_parameters.py::test_half_pixel``.
-
-**The half pixel is in the file.** Nothing in a corner file says where its pixel centres are, and ID11 has files of
-both kinds. J. Kieffer's grid fit of the Eiger2 CdTe 4M (``Eiger2CdTe_4M_ID11.h5``) follows pyFAI: the last
-pixel, (2161, 2067), has its corners at 2161.22 and 2162.22 pixels along slow and 2067.21 and 2068.21 along fast,
-pixel edges plus a distortion of about 0.2. Jon Wright's module fit (the EigerPowderSpatial notebooks, Zenodo
-10.5281/zenodo.6344000) moves each module of 512 × 513 pixels rigidly, in coordinates whose pixel centres are the
-integers (the peaks' centres of mass), and writes the corners of ``newSpatial.h5`` at that motion of :math:`s \pm
-\frac12`, :math:`f \pm \frac12`: their mean is the moved centre, :math:`c(s)`, half a pixel less than pyFAI's
-convention. ImageD11 reads every file as :math:`\bar{c}/p - d` (``get_e2dx_from_h5``, and
-:func:`anri.io.imaged11.read_spatial` as it), which is right for the second kind and half a pixel too large, along
-both axes, for the first; pyFAI reads every file the other way. The same notebooks write ``e2dx.edf`` and
-``e2dy.edf`` as :math:`c(s, f) - (s, f)` at the integer pixels: zero where undistorted, anri's convention, with no
-half pixel.
-
-So a corner file is read only with its convention stated (pixel edges, as pyFAI; or pixel centres, as
-``newSpatial.h5``), never worked out from its values, as the length unit of ImageD11's files is not. A cross-check is
-allowed: :math:`\bar{c}/p - d` averages near :math:`\frac12` over a file of pixel edges, near 0 over one of centres
-(a fit's distortion is a fraction of a pixel on average), and a file that disagrees with its stated convention is
-refused. A PONI file's own NexusDetector is read as pyFAI reads it, edges; a PONI fitted with a file of centres has
-its point of normal incidence half a pixel low to match, so the pair still places every pixel right, but its beam
-centre is half a pixel off any other map's. A distortion map and a beam centre are one group: a centre is used only
-with the map, and the convention, it was fitted with. Mixing them shifts every pixel by :math:`(\frac12, \frac12)`,
-as a beam centre wrong by half a pixel: at 75 µm pixels and :math:`L = 150` mm, :math:`2.5 \times 10^{-4}` rad in a
-ray's direction, more than the strains measured.
+displacement along a flipped axis. pyFAI does not keep one order. For a detector of orientation 2 with explicit
+corners (pyFAI 2026.9.0), the corners it stores already hold flipped positions, and its ``calc_cartesian_positions``
+looks them up by the flipped index as well: the flip is applied twice, so the raw pixel :math:`d` comes out at
+:math:`d + \frac12` (unflipped), and a distortion given for raw pixel 1 of 4 lands on raw pixel 2, its mirror, both in
+memory and after the file is saved and read back. For a spline, pyFAI evaluates it at the flipped pixel. So a PONI
+file's distortion is read for orientation 3 (no flip) only, and the others are refused rather than pick which of
+pyFAI's readings was meant.
 
 What is left out
 ----------------
@@ -566,7 +601,4 @@ What is left out
 - **The roll of dty** against the rotation axis is taken as zero, and the polarisation plane as normal to
   :math:`\hat{z}_l` (above).
 - **A lens's convergence** is written as a value; working it out from the lens's description is left for later.
-- **A detector's distortion file is named, not copied**: its table points to it, with the file's kind (EDF maps, or
-  a corner file and its convention). The reader of that pointer is not built: for now
-  :func:`anri.io.imaged11.read_spatial` reads a DataSet's files as ImageD11 does, right for EDF maps and for corner
-  files of pixel centres, half a pixel too large for corner files of pixel edges (above).
+

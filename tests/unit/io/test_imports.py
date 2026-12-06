@@ -60,7 +60,7 @@ def test_dct_mat_and_h5_agree(tmp_path):
             dct.read_parameters(h5, (0, 0, 1), names=["a", "b", "c"])
 
 
-def test_refusals(tmp_path):
+def test_refusals():
     with pytest.raises(ValueError, match="across the beam"):
         gonio.lab_rotation((1, 0, 0), (0, 0, 1), (0.5, 0, 0.5))
     with pytest.raises(ValueError, match="along the beam"):
@@ -79,12 +79,6 @@ def test_refusals(tmp_path):
         imaged11.import_pars(pars | {"omegasign": -1.0}, "mm", "d")
     with pytest.raises(ValueError, match="cannot hold"):
         imaged11.export_pars(imaged11.import_pars(pars, "mm", "d", axis=(0, 1, 0)), "d", "mm")
-    poni = tmp_path / "s.poni"
-    poni.write_text("poni_version: 1\nPixelSize1: 7.5e-05\nPixelSize2: 7.5e-05\nDistance: 0.1\nPoni1: 0\nPoni2: 0\n"
-                    "Rot1: 0\nRot2: 0\nRot3: 0\nSplineFile: /x.spline\n")  # fmt: skip
-    with pytest.raises(ValueError, match="spline"):
-        pyfai.read_poni(str(poni), "d")
-
 
 def test_poni_generic(tmp_path):
     """A generic detector's PONI file is read without pyFAI; its wavelength is optional. pyFAI's fast axis runs to
@@ -92,9 +86,90 @@ def test_poni_generic(tmp_path):
     poni = tmp_path / "a.poni"
     poni.write_text('poni_version: 2\nDetector: Detector\nDetector_config: {"pixel1": 7.5e-05, "pixel2": 7.5e-05, '
                     '"max_shape": [10, 20]}\nDistance: 0.1\nPoni1: 0.0003\nPoni2: 0.0006\nRot1: 0\nRot2: 0\nRot3: 0\n')  # fmt: skip
-    tables, spatial = pyfai.read_poni(str(poni), "eiger")
-    assert spatial is None and "beam" not in tables
+    tables = pyfai.read_poni(str(poni), "eiger")
+    assert "spatial" not in tables["detector"]["eiger"] and "beam" not in tables
     pose = tables["detector"]["eiger"]["pose"]
     assert pose["centre"]["value"] == pytest.approx([3.5, 7.5], abs=1e-9)  # poni / p - 1/2, orientation 3
     assert tables["detector"]["eiger"]["orientation"] == [1, 0, 0, -1]
     assert tables["detector"]["eiger"]["shape"] == [10, 20]
+
+
+def _corner_file(path: str, n: tuple, offset: float, orientation: object = None) -> np.ndarray:
+    """A corner file of an undistorted detector, pixel centres at d + offset; returns the corners."""
+    import h5py
+
+    p = 75e-6
+    s, f = np.mgrid[0 : n[0], 0 : n[1]].astype(np.float64)
+    corners = np.zeros((*n, 4, 3), np.float32)
+    for k, (u, v) in enumerate(((-0.5, -0.5), (0.5, -0.5), (0.5, 0.5), (-0.5, 0.5))):
+        corners[:, :, k, 1], corners[:, :, k, 2] = (s + offset + u) * p, (f + offset + v) * p
+    with h5py.File(path, "w") as h:
+        g = h.create_group("entry_0000/pyFAI/Eiger2_CdTe_4M")
+        g["pixel_size"], g["pixel_corners"], g["max_shape"] = [p, p], corners, list(n)
+        if orientation is not None:
+            g["orientation"] = orientation
+    return corners
+
+
+def test_spatial_pointer(tmp_path):
+    """A corner file's centre_offset is required and cross-checked; read_spatial reads a DataSet's detectorh5 as
+    before this change (ImageD11's mean corner over the mean pixel size, less the pixel), and refuses corners of a
+    flipped orientation, which ImageD11 misreads."""
+    from anri.io import spatial
+
+    n = (4, 6)
+    path = str(tmp_path / "edges.h5")
+    corners = _corner_file(path, n, 0.5)
+    with pytest.raises(KeyError, match="centre_offset"):
+        spatial.read({"kind": "nexus", "file": path})
+    with pytest.raises(ValueError, match="not near the stated"):
+        spatial.read({"kind": "nexus", "file": path, "centre_offset": 0.0})
+    dx, dy = spatial.read({"kind": "nexus", "file": "edges.h5", "centre_offset": 0.5}, folder=str(tmp_path), shape=n)
+    assert np.abs(dx).max() < 1e-4 and np.abs(dy).max() < 1e-4
+    with pytest.raises(ValueError, match="shape"):
+        spatial.read({"kind": "nexus", "file": path, "centre_offset": 0.5}, shape=(5, 6))
+    with pytest.raises(ValueError, match="kind"):
+        spatial.read({"kind": "tiff", "file": path})
+    ds = {"detectorh5": path, "detector": "eiger"}
+    new_dx, new_dy = imaged11.read_spatial(ds)
+    s, f = np.mgrid[0 : n[0], 0 : n[1]]
+    old_dy = (corners[:, :, :, 1].mean(2) / np.mean([75e-6, 75e-6]) - s).astype(np.float32)  # the code before
+    old_dx = (corners[:, :, :, 2].mean(2) / np.mean([75e-6, 75e-6]) - f).astype(np.float32)
+    np.testing.assert_allclose(new_dy, old_dy, rtol=0, atol=4e-6)  # float32 corners: the mean now in float64
+    np.testing.assert_allclose(new_dx, old_dx, rtol=0, atol=4e-6)
+    np.testing.assert_allclose(new_dy, 0.5, rtol=0, atol=1e-4)  # ImageD11's half pixel, for a file of edges
+    flipped = str(tmp_path / "flipped.h5")
+    _corner_file(flipped, n, 0.5, orientation=2)
+    with pytest.raises(ValueError, match="orientation 2"):
+        imaged11.read_spatial({"detectorh5": flipped, "detector": "eiger"})
+
+
+def test_poni_pointer(tmp_path):
+    """A PONI file's distortion file becomes the detector table's pointer: a NexusDetector needs its centre_offset,
+    which places the beam centre (poni / p - offset); a spline is pointed to as it is."""
+    _corner_file(str(tmp_path / "newSpatial.h5"), (10, 20), 0.0)
+    text = ('poni_version: 2.1\\nDetector: NexusDetector\\nDetector_config: {"filename": "newSpatial.h5", '
+            '"orientation": 3}\\nDistance: 0.1\\nPoni1: 0.0003\\nPoni2: 0.0006\\nRot1: 0\\nRot2: 0\\nRot3: 0\\n')  # fmt: skip
+    (tmp_path / "a.poni").write_text(text.replace("\\n", "\n"))
+    with pytest.raises(ValueError, match="centre_offset"):
+        pyfai.read_poni(str(tmp_path / "a.poni"), "eiger")
+    for offset in (0.0, 0.5):
+        table = pyfai.read_poni(str(tmp_path / "a.poni"), "eiger", centre_offset=offset)["detector"]["eiger"]
+        assert table["pose"]["centre"]["value"] == pytest.approx([4.0 - offset, 8.0 - offset], abs=1e-9)
+        assert table["spatial"] == {"kind": "nexus", "file": str(tmp_path / "newSpatial.h5"),
+                                    "group": "entry_0000/pyFAI/Eiger2_CdTe_4M", "centre_offset": offset}  # fmt: skip
+    from anri.io import spatial
+
+    with pytest.raises(ValueError, match="not near"):
+        spatial.read(pyfai.read_poni(str(tmp_path / "a.poni"), "eiger", centre_offset=0.5)["detector"]["eiger"]["spatial"])
+    (tmp_path / "b.poni").write_text("poni_version: 1\nPixelSize1: 7.5e-05\nPixelSize2: 7.5e-05\nDistance: 0.1\n"
+                                     "Poni1: 0\nPoni2: 0\nRot1: 0\nRot2: 0\nRot3: 0\nSplineFile: d.spline\n")  # fmt: skip
+    from tests.theory.common import write_spline
+
+    knots = [0.0] * 4 + [8.0] * 4
+    write_spline(tmp_path / "d.spline", (0.0, 0.0, 8.0, 6.0), (knots, knots, [0.0] * 16), (knots, knots, [0.0] * 16))
+    table = pyfai.read_poni(str(tmp_path / "b.poni"), "eiger")["detector"]["eiger"]
+    assert table["spatial"] == {"kind": "spline", "file": str(tmp_path / "d.spline")}
+    assert table["shape"] == [6, 8]
+    dx, dy = spatial.read(table["spatial"], shape=table["shape"])
+    assert dx.shape == (6, 8) and not dx.any() and not dy.any()

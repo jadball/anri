@@ -568,12 +568,14 @@ _PYFAI_DETECTORS = {"pilatus": "Pilatus_CdTe_2M", "p3": "Pilatus_CdTe_2M", "eige
 
 
 def read_spatial(ds: dict) -> tuple[np.ndarray, np.ndarray] | None:
-    """Read a DataSet's detector distortion maps, as ImageD11 corrects its peaks with them.
+    """Read a DataSet's detector distortion maps, as ImageD11 corrects its peaks with them (:eq:`par-spatial`).
 
-    ImageD11's order: a pyFAI detector file ("detectorh5": dx, dy from the mean of each pixel's corners, as
-    ``ImageD11.blobcorrector.get_e2dx_from_h5``), else EDF maps ("e2dxfile", "e2dyfile", read with fabio). A pixel at
-    (row, col) is at (row + dy[row, col], col + dx[row, col]), in pixels: dx along the fast axis, dy along the slow.
-    Spline files are not supported.
+    ImageD11's order: a pyFAI detector file ("detectorh5"), else EDF maps ("e2dxfile", "e2dyfile"), else a Fit2D
+    spline ("splinefile"), each read by :func:`anri.io.spatial.read`. ImageD11 reads every corner file with its pixel
+    centres at the integers (``centre_offset`` 0: ID11's files; half a pixel large for a file in pyFAI's convention,
+    with which a centre fitted in ImageD11 is consistent), so this does too, without the cross-check. A spline is
+    read as Fit2D and pyFAI read it, at the pixels' centres, not half a pixel off as ImageD11 does. A pixel at (row,
+    col) is at (row + dy[row, col], col + dx[row, col]), in pixels: dx along the fast axis, dy along the slow.
 
     Parameters
     ----------
@@ -585,29 +587,20 @@ def read_spatial(ds: dict) -> tuple[np.ndarray, np.ndarray] | None:
     tuple or None
         (dx, dy) [n_slow, n_fast] float32, or None if the DataSet names no correction
     """
+    from anri.io import spatial
+
     if ds.get("detectorh5"):
         det = str(ds.get("detector", "")).lower()
         key = next((v for k, v in _PYFAI_DETECTORS.items() if k in det), None)
         if key is None:
             msg = f"{ds['detectorh5']}: unknown detector {ds.get('detector')!r} (known: {list(_PYFAI_DETECTORS)})"
             raise ValueError(msg)
-        with h5py.File(ds["detectorh5"], "r") as h:
-            ps = h[f"entry_0000/pyFAI/{key}/pixel_size"][()]
-            d = h[f"entry_0000/pyFAI/{key}/pixel_corners"][()]  # [n_slow, n_fast, 4 corners, (z, y, x)]
-        s, f = np.mgrid[0 : d.shape[0], 0 : d.shape[1]]
-        dy = d[:, :, :, 1].mean(2) / np.mean(ps) - s
-        dx = d[:, :, :, 2].mean(2) / np.mean(ps) - f
-        return dx.astype(np.float32), dy.astype(np.float32)
+        table = {"kind": "nexus", "file": ds["detectorh5"], "centre_offset": 0.0, "group": f"entry_0000/pyFAI/{key}"}
+        return spatial.read(table, check=False)
     if ds.get("e2dxfile") and ds.get("e2dyfile"):
-        import fabio
-
-        return (
-            np.asarray(fabio.open(ds["e2dxfile"]).data, np.float32),
-            np.asarray(fabio.open(ds["e2dyfile"]).data, np.float32),
-        )
+        return spatial.read({"kind": "edf", "file": [ds["e2dxfile"], ds["e2dyfile"]]})
     if ds.get("splinefile"):
-        msg = f"{ds['splinefile']}: spline distortion files are not supported; make e2dx/e2dy maps from it"
-        raise ValueError(msg)
+        return spatial.read({"kind": "spline", "file": ds["splinefile"]})
     return None
 
 
