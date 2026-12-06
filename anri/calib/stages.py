@@ -741,7 +741,7 @@ def write_params(calib_file: str, path: str, detector: str | None = None) -> str
             su = [float(sig[free.index(k)]) if k in free else 0.0 for k in nums]
             q["su"] = su if isinstance(q["value"], list) else su[0]
         idx = [free.index(k) for k in order]
-        corr = cov[np.ix_(idx, idx)] / np.outer(sig[idx], sig[idx])
+        _, corr = params.correlation(cov[np.ix_(idx, idx)])
         groups[t] = {"group": record, **g, "correlation": corr.tolist()}
     if "pose" in groups:
         tables.setdefault("detector", {}).setdefault(detector, {})["pose"] = groups["pose"]

@@ -69,6 +69,22 @@ correlation matrix :math:`\matr{C}`, so that no number is stored twice:
 
 **Definition:** the covariance of a group.
 
+From a fit's covariance the written numbers are
+
+.. math::
+    :label: par-corr
+
+    \sigma_i = \sqrt{\Sigma_{ii}}, \qquad C_{ik} = \frac{\Sigma_{ik} + \Sigma_{ki}}{2\,\sigma_i\sigma_k}\ (i \ne k),
+    \qquad C_{ii} = 1,
+
+which satisfy :eq:`par-cov` for a symmetric :math:`\matr{\Sigma}`. A computed covariance is symmetric only to its
+rounding (an inverse, a product of matrices), and the quotient leaves the diagonal a few ulps from 1: the written
+correlation is exactly symmetric, with an exact unit diagonal, as a correlation is.
+
+**Proof:** ``tests/theory/test_parameters.py::test_correlation``, ``tests/theory/test_parameters.py::test_correlation_code``.
+
+**Code:** :func:`anri.io.params.correlation`.
+
 A change of units scales each quantity by a positive factor, :math:`\vec{x}' = \matr{S}\vec{x}` with :math:`\matr{S}`
 diagonal: then :math:`\vec{\sigma}' = \matr{S}\vec{\sigma}` and :math:`\matr{C}` is unchanged. An energy given for a
 wavelength is not linear: to first order :math:`\sigma_\lambda = \lambda\,\sigma_E / E`, and since

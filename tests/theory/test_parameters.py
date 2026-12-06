@@ -22,6 +22,42 @@ def test_hc():
     assert float(hc) == 12.398419843320026
 
 
+def test_correlation():
+    """par-corr: from a symmetric Sigma = D C D (par-cov), sqrt(Sigma_ii) = sigma_i, the symmetrised quotient is
+    C_ik, and the diagonal is 1: the written numbers give Sigma back."""
+    s1, s2, s3 = sp.symbols("sigma1 sigma2 sigma3", positive=True)
+    c12, c13, c23 = sp.symbols("c12 c13 c23", real=True)
+    C = sp.Matrix([[1, c12, c13], [c12, 1, c23], [c13, c23, 1]])
+    S = sp.diag(s1, s2, s3) * C * sp.diag(s1, s2, s3)
+    su = [sp.sqrt(S[i, i]) for i in range(3)]
+    assert all(is_zero(a - b) for a, b in zip(su, (s1, s2, s3)))
+    W = sp.Matrix(3, 3, lambda i, k: 1 if i == k else (S[i, k] + S[k, i]) / (2 * su[i] * su[k]))
+    assert is_zero(W - C)
+    assert is_zero(sp.diag(*su) * W * sp.diag(*su) - S)
+
+
+def test_correlation_code():
+    """anri's correlation equals par-corr evaluated exactly (30 digits) on a float64 covariance that is symmetric only
+    to its rounding; its symmetry and unit diagonal are exact."""
+    from anri.io import params
+
+    r = rng(31)
+    a = r.normal(size=(5, 5)) * np.array([1.5, 0.004, 0.003, 2e-6, 9e-6])  # a fit's scales: um, px, px, rad, rad
+    cov = a @ a.T
+    cov = cov + np.triu(cov, 1) * 1e-15  # asymmetric at the level of a computed inverse's rounding
+    _, c = params.correlation(cov)
+    np.testing.assert_array_equal(c, c.T)
+    np.testing.assert_array_equal(np.diag(c), 1.0)
+    F = lambda x: sp.Float(float(x), 30)
+    exact = np.array([[1.0 if i == k else float((F(cov[i, k]) + F(cov[k, i])) / (2 * sp.sqrt(F(cov[i, i]) * F(cov[k, k]))))
+                       for k in range(5)] for i in range(5)])  # fmt: skip
+    exact_su = np.array([float(sp.sqrt(F(cov[i, i]))) for i in range(5)])
+    # su: one correctly rounded sqrt; C: a sum, a sqrt per factor, a product and a quotient, each <= 1/2 ulp, on
+    # values <= 1 in magnitude: 4 ulps of 1 bound it (tol's gamma_k with k = 4)
+    agree(exact_su, lambda x: params.correlation(x)[0], cov, rtol=2 * float(np.finfo(float).eps), atol=0.0)
+    agree(exact, lambda x: params.correlation(x)[1], cov, **tol(1.0, 4))
+
+
 def test_cov_units():
     """par-cov-units: with Sigma = D C D and J diagonal, J Sigma J^T = D' C' D' with D' = |J| D and C' = s C s,
     s = sgn J. And par-energy's derivative: d lambda / dE = -lambda / E, negative."""

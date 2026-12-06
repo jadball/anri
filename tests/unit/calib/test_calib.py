@@ -356,6 +356,9 @@ class TestWriteCif(unittest.TestCase):
             self.assertEqual(pose["centre"]["su"], [0.02, 0.01])  # z, y
             self.assertNotIn("su", pose["tilts"])  # held whole
             np.testing.assert_allclose(pose["correlation"], [[1, 0, 0], [0, 1, 0.5], [0, 0.5, 1]], atol=1e-15)
+            corr = np.asarray(pose["correlation"])  # as written: exactly symmetric, unit diagonal (par-corr)
+            np.testing.assert_array_equal(corr, corr.T)
+            np.testing.assert_array_equal(np.diag(corr), 1.0)
             self.assertEqual(tables["beam"]["wavelength"]["su"], 1e-5)
             got = params.load_geometry(whole)["pars"]
             _, want = io.gonio_from_pars(pars, nscope(), "rot", "dty")  # chi turned into the tilt_x

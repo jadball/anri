@@ -539,6 +539,29 @@ def quantity(value: object, unit: str, source: str = "set", su: object = None) -
     return out
 
 
+def correlation(cov: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Return a covariance as the standard uncertainties and correlation a parameter file writes (:eq:`par-corr`).
+
+    The correlation is exactly symmetric, with an exact unit diagonal: a computed covariance is symmetric only to
+    its rounding.
+
+    Parameters
+    ----------
+    cov
+        [n, n] covariance (float64)
+
+    Returns
+    -------
+    tuple
+        (su [n], correlation [n, n])
+    """
+    cov = np.asarray(cov, np.float64)
+    su = np.sqrt(np.diag(cov))
+    c = (cov + cov.T) / (2.0 * np.outer(su, su))
+    np.fill_diagonal(c, 1.0)
+    return su, c
+
+
 def value_in(q: dict, unit: str) -> np.ndarray:
     """Return a quantity's value in another unit of the same kind (:eq:`par-quantity`), as a float64 array."""
     kind = _kind(q["unit"])
