@@ -132,6 +132,8 @@ Lab frame and the goniometer
 The lab frame :math:`(\hat{x}_l, \hat{y}_l, \hat{z}_l)` has :math:`\hat{x}_l` along the beam, :math:`\hat{z}_l` up,
 along the untilted ω axis, and :math:`\hat{y}_l` completing a right-handed set: to the left, looking downstream. Its
 origin is where the ω axis crosses the beam (FABLE section 2: the beam is the reference beam of infinitesimal size).
+With the axis tilted, :math:`\hat{z}_l` is the ω axis's direction across the beam, so that the axis has no tilt about
+the beam: no measurement can tell a rotation of everything about the beam (:eq:`par-lab`, :eq:`par-roll`).
 
 .. figure:: figures/frames_lab.svg
     :width: 100%
@@ -305,7 +307,9 @@ with the four stages of ``anri.geom.gonio.DEFAULT_STACK``).
   as instruments by :func:`anri.io.dct.instrument`.
 
 **Instruments.** An instrument is a stack with its motors: for each stage, from the floor up, its kind, axis, pivot
-and motor (its name and unit in the data files), or no motor. Stages have no names: a stage is its place in the stack.
+and motor (its name and unit in the data files), or no motor. A stage is named by its motor, or, without one, by a
+``name`` of its own (e.g. ``tilt_x``): parameter files give each stage's offset by its name, and a scan says which
+stages play the roles its technique needs (``omega`` and ``dty`` for scanning 3DXRD, :doc:`parameters`).
 A reading is converted to degrees or micrometres when it is read, and a stage with no motor reads zero. Its coordinate
 is the reading plus a calibration offset (the :math:`-m_0` of :eq:`frm-stage`), one per stage. An instrument does not
 say which motors a scan moves: the scan does. A scanning 3DXRD scan turns one rotation (ω) and steps one translation
