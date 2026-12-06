@@ -7,8 +7,8 @@ Everything a result depends on, besides the data, is a parameter: the options of
 and the calibration of each stage of it, the beam, each detector, and the phases. This page says how a parameter is
 written, how the files that hold them are combined, and which combinations of them no measurement can separate.
 
-The code that reads and writes these files is not built yet: for now the stages read ImageD11's parameter files
-(:mod:`anri.io.imaged11`), which this page replaces. ImageD11's files will be read and written by a conversion only.
+The stages read a scan's geometry from an anri parameter file ("A scan's geometry", below), or still from ImageD11's
+parameter files (:mod:`anri.io.imaged11`), which this page replaces: ``python -m anri.io import`` converts them.
 
 A quantity
 ----------
@@ -213,6 +213,29 @@ them.
 - **Importers** name the detector they make: DCT's parameters may hold several (one table each), a PONI file or an
   ImageD11 file one (the name is given). ImageD11 knows one detector, so an export writes one file per detector.
 
+A scan's geometry
+-----------------
+
+A stage's geometry file (its ``parfile``) is an anri parameter file (``.toml``) or ImageD11's (``pars.json`` or a
+``.par``). From an anri file the geometry is its experiment tables, and nothing else:
+
+- the wavelength, from ``[beam]``;
+- the detector's table: its pose, pixel size and o-matrix, its distortion (``spatial``) and its mask (``mask``); with
+  several detectors the stage is told which (an anri file of one detector needs no name);
+- the offset of every stage of the instrument, from ``[gonio.offsets]``, in degrees for a rotation and micrometres for
+  a translation; a stage the instrument does not have is refused. The ``dty`` stage's offset is :math:`-y_0`.
+
+A DataSet's own distortion files and mask are not read then: the parameter file says which hold. Its y0 is used only
+where the file gives no offset on ``dty``, and the stage logs it. ImageD11's files are converted as below
+(:eq:`par-imaged11`), their wedge and chi into the instrument's offsets, with the DataSet's distortion files, mask and
+y0.
+
+A parameter file that has a ``[beam]`` or ``[detector]`` table is the ``parfile`` of every stage that takes one
+(:func:`anri.io.params.stage_table`), and a stage file stores the merged file it read (the attribute ``geometry_file`` of its
+``provenance``), so that the geometry a result used is in the result.
+
+**Code:** :func:`anri.io.params.load_geometry`, :func:`anri.io.params.scan_gonio`, :func:`anri.io.params.lab_pars`.
+
 What no measurement separates
 -----------------------------
 
@@ -398,6 +421,16 @@ it too. It is exact but for the roll of dty and the polarisation plane (above), 
 ``tests/theory/test_parameters.py::test_imaged11_round_trip``, ``tests/theory/test_parameters.py::test_imaged11_code``.
 
 **Code:** :func:`anri.io.imaged11.import_pars`, :func:`anri.io.imaged11.export_pars`.
+
+The commands are ``python -m anri.io import`` and ``python -m anri.io export``. ``import`` takes a ``pars.json`` or a
+``.par``, the length unit, the detector's name and the instrument with its roles, and writes the experiment's tables:
+``[gonio]`` with the offsets of :eq:`par-imaged11-chi` (:func:`anri.io.params.gonio_offsets`), ``[beam]``, the detector,
+and ``[phases]`` from the ``pars.json``'s ``.par`` files. Given a DataSet, it also writes the DataSet's distortion
+files, mask and detector shape into the detector's table and its y0 as the ``dty`` stage's offset; a pyFAI corner file
+needs its :math:`o` (below), stated. ``export`` writes the geometry back as a ``.par`` with ImageD11's wedge from the
+offsets' ω axis (:func:`anri.io.imaged11.axis_wedge`).
+
+**Code:** :func:`anri.io.imaged11.import_files`, :func:`anri.io.imaged11.export_file`.
 
 - **The detector** is named by the import (``[detector.<name>]``), and **the rotation axis** is the instrument's
   :math:`\hat{n}_0` (:eq:`par-lab`): ImageD11's axis is :math:`\hat{z}` at zero, so with :math:`\hat{n}_0 \ne
@@ -620,6 +653,22 @@ looks them up by the flipped index as well: the flip is applied twice, so the ra
 memory and after the file is saved and read back. For a spline, pyFAI evaluates it at the flipped pixel. So a PONI
 file's distortion is read for orientation 3 (no flip) only, and the others are refused rather than pick which of
 pyFAI's readings was meant.
+
+.. _par-mask:
+
+Masks
+^^^^^
+
+A detector's table names its mask, an image of the detector's shape that fabio reads (EDF, CBF, ...), non-zero where a
+pixel is masked, as ImageD11's segmenter reads it:
+
+.. code-block:: toml
+
+    [detector.eiger]
+    mask = "mask.edf"
+
+The path is relative to the TOML file that names it, and the file is never copied into the TOML. A stage's own
+``detector_mask`` option wins over it.
 
 What is left out
 ----------------

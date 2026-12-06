@@ -43,6 +43,8 @@ SHARED = ("phases",)
 EXPERIMENT = ("gonio", "beam", "detector", "optics")
 # keys of [gonio] that are the options of those names of every stage that takes them: the instrument and the roles
 GONIO_OPTIONS = ("instrument", "omega", "dty")
+# a stage's option naming its geometry file: a parameter file with [beam] or [detector] is it (stage_table)
+GEOMETRY_OPTIONS = ("parfile", "pars_file")
 
 
 def _descriptions(func: Callable) -> dict:
@@ -212,8 +214,8 @@ def _load(path: str, chain: tuple, acc: dict) -> None:
 def _absolute(tables: dict, folder: str) -> None:
     """Make the paths a file names absolute, from its folder.
 
-    They are ``[phases]``, every ``spatial`` table's ``file``, and ``gonio.instrument`` unless it names a built-in
-    instrument (:data:`anri.geom.instrument.INSTRUMENTS`).
+    They are ``[phases]``, every ``spatial`` table's ``file``, each detector's ``mask``, and ``gonio.instrument``
+    unless it names a built-in instrument (:data:`anri.geom.instrument.INSTRUMENTS`).
     """
     from anri.geom.instrument import INSTRUMENTS
 
@@ -227,6 +229,9 @@ def _absolute(tables: dict, folder: str) -> None:
     gonio = tables.get("gonio")
     if isinstance(gonio, dict) and gonio.get("instrument") not in (None, *INSTRUMENTS):
         gonio["instrument"] = fix(gonio["instrument"])
+    for det in (tables.get("detector") or {}).values():
+        if isinstance(det, dict) and isinstance(det.get("mask"), str):
+            det["mask"] = fix(det["mask"])
 
     def walk(t: dict) -> None:
         for k, v in t.items():
@@ -336,17 +341,22 @@ def detector(tables: dict, name: str | None = None) -> tuple[str, dict]:
     return str(name), dets[name]
 
 
-def stage_table(tables: dict, stage: str, func: Callable) -> dict:
+def stage_table(tables: dict, stage: str, func: Callable, path: str | None = None) -> dict:
     """Return a stage's table of a parameter file (:func:`read`), with the shared values it takes.
 
     Each shared table (:data:`SHARED`) is the option of its name of every stage that takes one, and so is each key of
-    ``[gonio]`` in :data:`GONIO_OPTIONS` (the instrument and the stages playing the roles).
+    ``[gonio]`` in :data:`GONIO_OPTIONS` (the instrument and the stages playing the roles). A file with a ``[beam]``
+    or ``[detector]`` table (its ``path``) is the geometry file of every stage that takes one
+    (:data:`GEOMETRY_OPTIONS`).
     """
     table = dict(tables.get(stage) or {})
     takes = options(func)
     shared = {name: (tables[name], f"the table [{name}]") for name in SHARED if name in tables}
     gonio = tables.get("gonio") or {}
     shared.update({name: (gonio[name], f"gonio.{name}") for name in GONIO_OPTIONS if name in gonio})
+    if path is not None and ("beam" in tables or "detector" in tables):
+        where = "the parameter file's [beam] and [detector]"
+        shared.update({name: (os.path.abspath(path), where) for name in GEOMETRY_OPTIONS})
     for name, (value, where) in shared.items():
         if name in takes:
             if name in table:
@@ -560,3 +570,138 @@ def gonio_offsets(gonio: dict, inst: dict, omega: str, tilt: str | None = None, 
     if "sample_turn" in axis:
         out[omega] = quantity(float(value_in(axis["sample_turn"], "deg")), "deg", "imported")
     return out
+
+
+def scan_gonio(tables: dict, inst: dict, omega: str, dty: str | None) -> dict:
+    """Return a scan's goniometer from a parameter file's ``[gonio.offsets]`` (:ref:`theory_parameters`).
+
+    Parameters
+    ----------
+    tables
+        From :func:`load`
+    inst
+        The instrument (:func:`anri.geom.instrument.load`); an offset of a stage it does not have is refused
+    omega, dty
+        The names of the stages the scan turns and steps
+
+    Returns
+    -------
+    dict
+        The description for :func:`anri.geom.instrument.gonio_frame`: "instrument", "omega", "dty", "offsets" (stage
+        name to offset, degrees for a rotation, micrometres for a translation)
+    """
+    from anri.geom import instrument
+
+    offs = {}
+    for name, q in ((tables.get("gonio") or {}).get("offsets") or {}).items():
+        stage = inst["stages"][instrument.index(inst, name)]
+        offs[name] = float(value_in(q, "deg" if stage["kind"] == "rotation" else "um"))
+    return {"instrument": inst, "omega": omega, "dty": dty, "offsets": offs}
+
+
+def lab_pars(tables: dict, name: str | None = None) -> tuple[str, dict]:
+    """Return a detector's parameters in the lab, from a parameter file: (its name, ImageD11's keys).
+
+    The detector's :eq:`frm-det` parameters (:func:`detector_pars`) and the wavelength in Å, with wedge and chi zero
+    (the goniometer is the instrument's: :func:`scan_gonio`), for the functions that take ImageD11's keys
+    (:func:`anri.io.imaged11.geom_from_pars`).
+
+    Parameters
+    ----------
+    tables
+        From :func:`load`, with ``[beam]`` and ``[detector.<name>]``
+    name
+        The detector; None: the only one
+    """
+    name, det = detector(tables, name)
+    if "wavelength" not in (tables.get("beam") or {}):
+        msg = "the parameters have no [beam] wavelength"
+        raise KeyError(msg)
+    pars = detector_pars(det) | {"wavelength": wavelength(tables["beam"]["wavelength"], "angstrom"), "wedge": 0.0,
+                                 "chi": 0.0, "omegasign": 1.0, "t_x": 0.0, "t_y": 0.0, "t_z": 0.0}  # fmt: skip
+    return name, pars
+
+
+def load_geometry(path: str, instrument: str | None = None, omega: str | None = None, dty: str | None = None,
+                  detector_name: str | None = None, log: Callable | None = None) -> dict:  # fmt: skip
+    """Return a scan's geometry from an anri parameter file (``.toml``) or ImageD11's (``pars.json``, ``.par``).
+
+    From an anri file, the geometry is its experiment tables only (:ref:`theory_parameters`, "A scan's geometry");
+    from ImageD11's, its wedge and chi become the instrument's offsets (:func:`anri.io.imaged11.gonio_from_pars`).
+
+    Parameters
+    ----------
+    path
+        The geometry file
+    instrument, omega, dty
+        The instrument (a key of :data:`anri.geom.instrument.INSTRUMENTS` or a path) and the stages the scan turns
+        and steps; instrument None: the geometry in the lab only ("gonio" None). An anri file's ``gonio.instrument``,
+        if any, must be the same instrument
+    detector_name
+        The detector of an anri file (None: its only one)
+    log
+        Where overrides between the files of a chain are reported
+
+    Returns
+    -------
+    dict
+        "pars" (ImageD11's keys; with an instrument, wedge and chi zero and the detector turned by chi), "geo" (the
+        parameters as read), "gonio" (:func:`scan_gonio`'s description, or None), "y0" (minus the ``dty`` stage's
+        offset, or None), "spatial" (the detector's distortion table, or None), "mask" (its mask's path, or None),
+        "shape" (its shape, or None), "detector" (its name, or None), "phases" (an anri file's ``[phases]``, or None)
+        and "text" (the merged parameter file, or None)
+    """
+    from anri.geom import instrument as instrument_mod
+
+    inst = None if instrument is None else instrument_mod.load(instrument)
+    if not path.endswith(".toml"):
+        from anri.io import imaged11
+
+        geo = imaged11.read_geometry(path)
+        gonio, pars = (None, geo) if inst is None else imaged11.gonio_from_pars(geo, inst, str(omega), str(dty))
+        return {"pars": pars, "geo": geo, "gonio": gonio, "y0": None, "spatial": None, "mask": None, "shape": None,
+                "detector": None, "phases": None, "text": None}  # fmt: skip
+    tables, text = read(path, log)
+    name, pars = lab_pars(tables, detector_name)
+    det = tables["detector"][name]
+    gonio, y0 = None, None
+    if inst is not None:
+        named = (tables.get("gonio") or {}).get("instrument")
+        if named is not None and instrument_mod.load(named)["text"] != inst["text"]:
+            msg = f"{path} is for the instrument {named}, not {instrument}"
+            raise ValueError(msg)
+        gonio = scan_gonio(tables, inst, str(omega), dty)
+        if dty in gonio["offsets"]:
+            y0 = -gonio["offsets"][dty]
+    return {"pars": pars, "geo": pars, "gonio": gonio, "y0": y0, "spatial": det.get("spatial"), "mask": det.get("mask"),
+            "shape": det.get("shape"), "detector": name, "phases": tables.get("phases"), "text": text}  # fmt: skip
+
+
+def detector_files(geometry: dict, ds: dict | None) -> dict:
+    """Return a detector's distortion maps and mask: an anri parameter file's own, else an ImageD11 DataSet's.
+
+    Parameters
+    ----------
+    geometry
+        From :func:`load_geometry`
+    ds
+        The DataSet (:func:`anri.io.imaged11.read_dataset`), or None
+
+    Returns
+    -------
+    dict
+        "spatial" (the maps, :func:`anri.io.spatial.read`, or None), "spatial_source" (where they came from; "" for
+        none) and "mask" (the mask's path; "" for none)
+    """
+    from anri.io import imaged11, spatial
+
+    if geometry["text"] is None:
+        if ds is None:
+            return {"spatial": None, "spatial_source": "", "mask": ""}
+        maps = imaged11.read_spatial(ds)
+        src = ds["detectorh5"] or (f"{ds['e2dxfile']}, {ds['e2dyfile']}" if maps is not None else ds["splinefile"])
+        return {"spatial": maps, "spatial_source": src if maps is not None else "", "mask": ds["maskfile"] or ""}
+    table = geometry["spatial"]
+    return {"spatial": None if table is None else spatial.read(table),
+            "spatial_source": "" if table is None else f"{table['kind']} {table['file']}",
+            "mask": geometry["mask"] or ""}  # fmt: skip

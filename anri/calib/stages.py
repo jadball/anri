@@ -267,7 +267,8 @@ def stage_rings(
         Output file (default: ``<sample>_<dataset>_rings.h5``, or the image's name with ``_rings.h5``, in the working
         directory)
     parfile
-        ``pars.json`` (or a ``.par``) with the starting geometry (default: the DataSet's; needed for an image)
+        The starting geometry: an anri parameter file (``.toml``, with its detector's distortion and mask, and its
+        ``[phases]``) or ImageD11's ``pars.json`` or ``.par`` (default: the DataSet's; needed for an image)
     phases
         The phases, name to CIF (:mod:`anri.io.phases`: a dict, ``NAME=PATH,NAME=PATH`` or a parameter file's
         ``[phases]``); a ``.par`` for a phase without one. Default: pars.json's phases
@@ -305,6 +306,7 @@ def stage_rings(
         searches' curves ("search"; :func:`anri.calib.diagnostics.read_rings` reads them all)
     """
     import anri.io.imaged11 as io
+    import anri.io.params as io_params
     import anri.io.phases as io_phases
 
     from . import fit, rings
@@ -321,15 +323,15 @@ def stage_rings(
     if is_ds:
         ds = io.read_dataset(source)
         parfile = parfile or ds["parfile"]
-        mask_file = detector_mask or ds["maskfile"]
+        files = io_params.detector_files(io_params.load_geometry(parfile), ds)  # the parameter file's, or the DataSet's
+        mask_file = detector_mask or files["mask"]
         with h5py.File(ds["sparsefile"], "r") as h:
             groups = list(h.keys())
             a = h[groups[0]].attrs
             shape = (int(a["shape0"]), int(a["shape1"])) if "shape0" in a and "shape1" in a else None
         if scans:
             groups = [groups[i] for i in np.unique(np.linspace(0, len(groups) - 1, scans).round().astype(int))]
-        dmaps = io.read_spatial(ds)
-        spatial_src = ds["detectorh5"] or (f"{ds['e2dxfile']}, {ds['e2dyfile']}" if dmaps is not None else "")
+        dmaps, spatial_src = files["spatial"], files["spatial_source"]
         inputs.append(ds["sparsefile"])
         default_out = os.path.basename(source)[: -len("_dataset.h5")] + "_rings.h5"
     else:
@@ -353,7 +355,9 @@ def stage_rings(
         raise ValueError(msg)
     out = out or default_out
     parfile = os.path.abspath(parfile)
-    geo = io.read_geometry(parfile)
+    g = io_params.load_geometry(parfile, log=log)
+    geo = g["pars"]
+    table = table if table is not None else io_phases.parse(g["phases"])
     if table is None:
         if not parfile.endswith(".json"):
             msg = f"no phases: give them (a table of CIFs), or a pars.json that names them, not {parfile}"
@@ -457,7 +461,8 @@ def stage_detector(
     out
         Output file (default: ``<sample>_<dataset>_detector.h5`` in the working directory)
     parfile
-        Geometry (``.par`` or ``pars.json``; default: the DataSet's)
+        Geometry: an anri parameter file (``.toml``, with its detector's distortion and mask) or ImageD11's ``.par``
+        or ``pars.json`` (default: the DataSet's)
     scans
         Number of the DataSet's scans to take spots from, spread over its interior
     min_counts, max_spots, window
@@ -493,6 +498,7 @@ def stage_detector(
         models ("windows": :func:`anri.calib.diagnostics.detector_profile` reads them)
     """
     import anri.io.imaged11 as io
+    import anri.io.params as io_params
 
     from . import detector
 
@@ -507,14 +513,16 @@ def stage_detector(
     parfile = os.path.abspath(parfile or ds["parfile"])
     out = out or os.path.basename(source)[: -len("_dataset.h5")] + "_detector.h5"
     check_out(out, [source, ds["sparsefile"], ds["masterfile"], parfile])
-    pars = io.read_geometry(parfile)
+    g = io_params.load_geometry(parfile, log=log)
+    pars = g["pars"]
     if voxel is None:
         if len(ds["ybincens"]) < 2:
             msg = "one rotation (a single dty row): give voxel, the beam's width across"
             raise ValueError(msg)
         voxel = float(np.median(np.diff(ds["ybincens"])))
-    spatial = io.read_spatial(ds)
-    good_mask = io.read_mask(ds["maskfile"]) if ds["maskfile"] else None
+    files = io_params.detector_files(g, ds)  # the parameter file's distortion and mask, or the DataSet's
+    spatial = files["spatial"]
+    good_mask = io.read_mask(files["mask"]) if files["mask"] else None
     names = ds["scans"]
     picks = [names[i] for i in np.unique(np.linspace(0, len(names) - 1, scans + 2)[1:-1].round().astype(int))]
     found = []

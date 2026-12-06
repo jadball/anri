@@ -135,14 +135,14 @@ def main() -> None:
 
     def call(name: str, source: str | None, out: str | None, **extra: object) -> str:
         func, skip = STAGES[name]
-        kwargs, sources = params.resolve(func, given, params.stage_table(tables, name, func), skip)
+        kwargs, sources = params.resolve(func, given, params.stage_table(tables, name, func, args.params), skip)
         first = () if source is None else (source,)
         return func(*first, out, **kwargs, **extra, command=command, origin={"sources": sources, "text": text},
                     log=log)  # fmt: skip
 
     if cmd in (*DATASET_STAGES, "run"):
         name = "histogram" if cmd == "run" else cmd
-        kw, _ = params.resolve(STAGES[name][0], given, params.stage_table(tables, name, STAGES[name][0]))
+        kw, _ = params.resolve(STAGES[name][0], given, params.stage_table(tables, name, STAGES[name][0], args.params))
         stem = f"{kw['sample']}_{kw['dataset']}"
         out = getattr(args, "out", None) or os.path.join(args.outdir, f"{stem}_{name}.h5")
         source = call(name, None, out, check=args.check)

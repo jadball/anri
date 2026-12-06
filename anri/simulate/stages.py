@@ -232,7 +232,8 @@ def stage_prepare(
     map_file
         See :func:`read_map`
     pars_file
-        ImageD11 geometry: a ``.par`` file, or a ``pars.json`` (None: the dataset's)
+        The geometry: an anri parameter file (``.toml``: its ``[beam]``, detector and ``[gonio.offsets]``, the
+        offset on dty giving y0) or ImageD11's ``.par`` or ``pars.json`` (None: the dataset's)
     out
         Output file
     instrument
@@ -322,8 +323,8 @@ def stage_prepare(
     """
     import anri.io.phases as io_phases
     from anri.crystal.structure import reflections
-    from anri.geom.instrument import load as load_instrument
-    from anri.io.imaged11 import gonio_from_pars, motor_grid, read_dataset, read_frame_dty, read_geometry
+    from anri.io.imaged11 import motor_grid, read_dataset, read_frame_dty
+    from anri.io.params import load_geometry
     from anri.maths.utils import fwhm_to_sigma
 
     log, lines = recorder(log)
@@ -332,20 +333,21 @@ def stage_prepare(
     if dataset is not None:
         ds = read_dataset(dataset, remap)
         pars_file = pars_file or ds["parfile"]
-        y0 = ds["y0"] if y0 is None else y0
         with h5py.File(ds["sparsefile"], "r") as h:
-            g = h[ds["scans"][0].partition("::")[0]]
-            det_shape = (int(g.attrs["shape0"]), int(g.attrs["shape1"]))
+            grp = h[ds["scans"][0].partition("::")[0]]
+            det_shape = (int(grp.attrs["shape0"]), int(grp.attrs["shape1"]))
     if pars_file is None:
         msg = "give pars_file, or a dataset whose parfile to use"
         raise ValueError(msg)
-    y0 = 0.0 if y0 is None else y0
     if beam not in ("pencil", "box"):
         msg = f'beam must be "pencil" or "box", not {beam!r}'
         raise ValueError(msg)
     if instrument is None or omega is None or dty is None:
         msg = "give instrument, omega and dty (the stages the scan turns and moves across the beam): never inferred"
         raise ValueError(msg)
+    geometry = load_geometry(pars_file, instrument, omega, dty, log=log)  # an anri parameter file, or ImageD11's
+    # y0: as given, else the parameter file's (minus its offset on dty), else the dataset's, else 0
+    y0 = next(v for v in (y0, geometry["y0"], None if ds is None else ds["y0"], 0.0) if v is not None)
     options = {"map": os.path.abspath(map_file), "pars": os.path.abspath(pars_file), "instrument": instrument,
                "omega": omega, "dty": dty, "optics": optics,
                "divergence": divergence, "bandwidth": bandwidth, "beam": beam,
@@ -368,8 +370,7 @@ def stage_prepare(
     if beam_z is not None and (beam != "box" or beam_size is None or layer is not None):
         msg = "beam_z is for a box beam lower than the map: give beam_size, and no layer"
         raise ValueError(msg)
-    pars = read_geometry(pars_file)
-    gonio, _ = gonio_from_pars(pars, load_instrument(instrument), omega, dty)  # wedge and chi as its offsets
+    pars, gonio = geometry["geo"], geometry["gonio"]  # ImageD11's: wedge and chi as the instrument's offsets
     wl = float(pars["wavelength"])
     voxel, heights = map_layers(map_file)
     z_range = None
@@ -487,6 +488,8 @@ def stage_prepare(
     os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
     with h5py.File(out, "w") as h:
         write_provenance(h, "prepare", None, options, resolved, command)
+        if geometry["text"] is not None:  # the geometry's parameter file, merged
+            h["provenance"].attrs["geometry_file"] = geometry["text"]
         io_phases.write(h, loaded)
         write_attrs(h.create_group("pars"), pars)
         write_gonio(h, gonio)

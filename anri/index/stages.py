@@ -177,20 +177,32 @@ def refuse_old(path: str, stage: str, what: str) -> None:
 INTENSITY = ("lorentz_polarisation", "polarisation", "none")  # the predicted intensity's factors besides |F|^2
 
 
-def _gonio(geo: dict, instrument: str | None, omega: str | None, dty: str | None) -> tuple[dict, dict]:
-    """Return the scan's goniometer and the ImageD11 parameters without wedge and chi.
+def _scan_geometry(parfile: str, ds: dict, instrument: str | None, omega: str | None, dty: str | None,
+                   log: Callable) -> tuple[dict, dict]:  # fmt: skip
+    """Return the scan's geometry (:func:`anri.io.params.load_geometry`) and the DataSet with what it replaces.
 
-    As :func:`anri.io.imaged11.gonio_from_pars`, on the instrument chosen: a key or path
-    (:func:`anri.geom.instrument.load`). A stage file stores both: the parameters as its ``geometry``, the goniometer
-    as its ``gonio`` (:func:`anri.io.provenance.write_gonio`).
+    The instrument is chosen (a key or path, :func:`anri.geom.instrument.load`), never read from the files. From an
+    anri parameter file the detector's distortion and mask are its own, the DataSet's are not read, and y0 is minus
+    its offset on ``dty`` (the DataSet's only where it gives none). A stage file stores the parameters (wedge and chi
+    zero) as its ``geometry`` and the goniometer as its ``gonio`` (:func:`anri.io.provenance.write_gonio`).
     """
     if instrument is None or omega is None or dty is None:
         msg = "give instrument, omega and dty (the stages the scan turns and moves across the beam): never inferred"
         raise ValueError(msg)
-    import anri.geom.instrument
     import anri.io
 
-    return anri.io.imaged11.gonio_from_pars(geo, anri.geom.instrument.load(instrument), omega, dty)
+    g = anri.io.params.load_geometry(parfile, instrument, omega, dty, log=log)
+    if g["text"] is None:
+        return g, ds
+    named = [f"{k} {ds[k]}" for k in ("e2dxfile", "e2dyfile", "detectorh5", "splinefile", "maskfile") if ds.get(k)]
+    if named:
+        log(f"{parfile} gives the detector's distortion and mask: the DataSet's {', '.join(named)} are not read")
+    if g["y0"] is None:
+        log(f"y0: {parfile} gives no offset on {dty}; the DataSet's, {ds['y0']}")
+    else:
+        log(f"y0: {g['y0']:.6g} um, minus {parfile}'s offset on {dty} (the DataSet's: {ds['y0']})")
+    ds = {**ds, "maskfile": g["mask"] or "", "y0": ds["y0"] if g["y0"] is None else g["y0"]}
+    return g, ds
 
 
 def _geometry(pars: dict, gonio: dict, y0: float, ystep: float, pol_factor: float,
@@ -325,13 +337,15 @@ def open_dataset(
     file, and there is no pixel stream ("stream" None; :func:`anri.index.raw.raw_histograms` reads the frames).
 
     Paths follow ImageD11's layout: ``{analysisroot}/{sample}/{sample}_{dataset}/{sample}_{dataset}_dataset.h5`` and
-    ``_sparse.h5``. The geometry comes from ``pars.json`` (or a ``.par``): the DataSet's parfile, else
-    ``pars/pars.json`` beside ``PROCESSED_DATA``, or ``parfile``. The phases come from ``phases``, a table of CIFs
+    ``_sparse.h5``. The geometry comes from ``parfile``, an anri parameter file or ImageD11's ``pars.json`` (or a
+    ``.par``): by default the DataSet's parfile, else ``pars/pars.json`` beside ``PROCESSED_DATA``
+    (:func:`_scan_geometry`). The phases come from ``phases``, a table of CIFs
     (:mod:`anri.io.phases`), else from ``pars.json``'s phases (lattice and space-group number alone); ``phase`` is the
     one indexed, the table's first by default. The goniometer is ``instrument``'s, with ``omega`` and ``dty`` the
-    stages the scan turns and moves across the beam (all three required: never read from the files), and the
-    parameters' wedge and chi its offsets (:func:`anri.io.imaged11.gonio_from_pars`). Pixels are corrected for
-    detector distortion as ImageD11 corrects its peaks (:func:`anri.io.imaged11.read_spatial`). Options as
+    stages the scan turns and moves across the beam (all three required: never read from the files), with the
+    parameter file's offsets, or ImageD11's wedge and chi as offsets (:func:`anri.io.imaged11.gonio_from_pars`).
+    Pixels are corrected for detector distortion as ImageD11 corrects its peaks, with the parameter file's maps or
+    the DataSet's (:func:`anri.io.imaged11.read_spatial`). Options as
     :func:`stage_histogram`.
 
     Returns
@@ -343,8 +357,8 @@ def open_dataset(
         "lattice", "space_group", "ops" (its Laue-group rotations), "geom" (:func:`_geometry`),
         "scan" (the histogram's rows and omega bins), "groups" (the sparse file's scans), "chunk" (pixels per chunk),
         "frame_dty" (each frame's dty, or None), "spatial_correction" (where the distortion maps came from),
-        "spatial" (the maps, or None), "detector_shape" ((n_slow, n_fast) from the sparse file, or None), and
-        "stream": ``stream(groups)`` yields the pixels of those scans a chunk at a time, read ahead in a thread
+        "spatial" (the maps, or None), "parameter_text" (an anri parfile, merged; or None), "detector_shape"
+        ((n_slow, n_fast) from the sparse file, or None), and "stream": ``stream(groups)`` yields the pixels of those scans a chunk at a time, read ahead in a thread
     """
     import anri.io
 
@@ -363,9 +377,9 @@ def open_dataset(
         while os.path.basename(root) != "PROCESSED_DATA" and root != os.path.dirname(root):
             root = os.path.dirname(root)
         parfile = os.path.join(os.path.dirname(root), "pars", "pars.json")
-    geo = anri.io.imaged11.read_geometry(parfile)
-    gonio, pars = _gonio(geo, instrument, omega, dty)
-    table = anri.io.phases.parse(phases)
+    g, ds = _scan_geometry(parfile, ds, instrument, omega, dty, log)
+    geo, gonio, pars = g["geo"], g["gonio"], g["pars"]
+    table = anri.io.phases.parse(phases if phases is not None else g["phases"])
     if table is None:
         if not parfile.endswith(".json"):
             msg = f"no phases: give them (a table of CIFs), or a pars.json that names them, not {parfile}"
@@ -413,8 +427,11 @@ def open_dataset(
             a = h[groups[0]].attrs
             det_shape = (int(a["shape0"]), int(a["shape1"])) if "shape0" in a and "shape1" in a else None
         chunk = int(min(1 << 24, 1 << max(10, int(np.ceil(np.log2(max(n_max, 1)))))))
-    spatial = anri.io.imaged11.read_spatial(ds)  # the DataSet's detector distortion maps, if it names any
-    spatial_src = ds["detectorh5"] or (f"{ds['e2dxfile']}, {ds['e2dyfile']}" if spatial is not None else "")
+    files = anri.io.params.detector_files(g, ds)  # the detector's distortion maps: the parameter file's or the DataSet's
+    spatial, spatial_src = files["spatial"], files["spatial_source"]
+    if g["shape"] is not None and det_shape is not None and tuple(g["shape"]) != tuple(det_shape):
+        msg = f"{parfile}: the detector's shape is {g['shape']}, the frames' {list(det_shape)}"
+        raise ValueError(msg)
     monitor_ref = None
     if monitor and source != "raw":  # one reference for every scan, as ImageD11 (the mean); raw: in the model
         mon = np.concatenate(
@@ -452,8 +469,9 @@ def open_dataset(
         f"{scan['dty0']:.6g} + {scan['n_rows']} x {scan['ystep']:.6g}"
         f"{'' if gridstep == 1 else f' (rows summed in groups of {gridstep})'}; omega {om0:.4g} .. {oedge[-1]:.4g} in "
         f"{len(oedge) - 1} frames of {ostep:.4g}")  # fmt: skip
-    log(f"spatial correction: {spatial_src or 'none (the DataSet names no e2dx/e2dy or detector file)'}")
+    log(f"spatial correction: {spatial_src or 'none (no e2dx/e2dy, detector or spline file named)'}")
     return {"ds": ds, "dsfile": dsfile, "sparsefile": sparsefile, "parfile": parfile, "geo": geo, "gonio": gonio,
+            "parameter_text": g["text"],
             "pars": pars, "phases": loaded, "phase": phase,
             "lattice": lpars, "space_group": sg, "ops": ops, "geom": geom, "scan": scan, "groups": groups,
             "chunk": chunk, "frame_dty": fdty, "dty_source": dty_source, "gridstep": gridstep,
@@ -509,7 +527,9 @@ def stage_histogram(
     phase
         The phase indexed (default: the first)
     parfile
-        pars.json, for the geometry (default: the DataSet's, else pars/pars.json beside PROCESSED_DATA)
+        The geometry: an anri parameter file (``.toml``: its ``[beam]``, detector and ``[gonio.offsets]``, with the
+        detector's distortion and mask; :func:`anri.io.params.load_geometry`) or ImageD11's ``pars.json`` or ``.par``
+        (default: the DataSet's, else pars/pars.json beside PROCESSED_DATA)
     instrument
         The station's instrument: a key of ``anri.geom.instrument.INSTRUMENTS`` (e.g. ESRF_ID11_NSCOPE) or the path of an
         instrument file. Required: never read from the files; ImageD11's wedge and chi become its stages' offsets
@@ -538,7 +558,7 @@ def stage_histogram(
         are recorded, and the fit takes their data as a lower bound (:func:`anri.index.occupancy.censored_ratio`)
     detector_mask
         Detector mask as ImageD11's segmenter reads it (non-zero: masked; :func:`anri.io.imaged11.read_mask`).
-        Default: the DataSet's maskfile. Whether each point of each ring's centre line is measured, off the detector's
+        Default: the parameter file's (an anri ``parfile``), else the DataSet's maskfile. Whether each point of each ring's centre line is measured, off the detector's
         edges and masked pixels, is recorded ("coverage_point", :func:`anri.index.data.point_coverage`); the later
         stages scale each prediction by it where it lands, so that a reflection on a module gap is not taken as
         missing, and one beside a gap is not taken as weak. The measured share of each (ring, eta bin) is recorded
@@ -730,6 +750,8 @@ def stage_histogram(
     pars_from = _pars_source(d["parfile"], log)
     with h5py.File(out, "w") as h:
         write_provenance(h, "histogram", pars_from, options, resolved, command, sources, parameter_file)
+        if d["parameter_text"] is not None:  # the geometry's parameter file, merged
+            h["provenance"].attrs["geometry_file"] = d["parameter_text"]
         anri.io.phases.write(h, d["phases"])
         write_attrs(h.create_group("geometry"), d["pars"])  # wedge and chi in the goniometer
         write_gonio(h, d["gonio"])
@@ -820,7 +842,8 @@ def stage_powder(
     phases, phase, parfile, instrument, omega, dty, monitor
         As :func:`stage_histogram`
     detector_mask
-        Detector mask, non-zero for masked pixels (default: the DataSet's maskfile; none: every pixel measured)
+        Detector mask, non-zero for masked pixels (default: the parameter file's, else the DataSet's
+        maskfile; none: every pixel measured)
     tth_step
         2theta bin width (deg), from 0 to the detector's largest 2theta
     n_eta
@@ -879,6 +902,8 @@ def stage_powder(
     check_out(out, [d["dsfile"], d["sparsefile"], d["parfile"], mask_file])
     with h5py.File(out, "w") as h:
         write_provenance(h, "powder", None, options, resolved, command, sources, parameter_file)
+        if d["parameter_text"] is not None:  # the geometry's parameter file, merged
+            h["provenance"].attrs["geometry_file"] = d["parameter_text"]
         anri.io.phases.write(h, d["phases"])
         write_attrs(h.create_group("geometry"), d["pars"])  # wedge and chi in the goniometer
         write_gonio(h, d["gonio"])
@@ -1249,6 +1274,8 @@ def stage_phases(
     check_out(out, [d["dsfile"], d["sparsefile"], d["parfile"], mask_file, mask, *(t["file"] for t in table)])
     with h5py.File(out, "w") as h:
         write_provenance(h, "phases", None, options, resolved, command, sources, parameter_file)
+        if d["parameter_text"] is not None:  # the geometry's parameter file, merged
+            h["provenance"].attrs["geometry_file"] = d["parameter_text"]
         anri.io.phases.write(h, d["phases"])
         write_attrs(h.create_group("geometry"), d["pars"])  # wedge and chi in the goniometer
         write_gonio(h, d["gonio"])
