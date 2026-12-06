@@ -39,6 +39,7 @@ from anri.maths.rotation import rod_to_mat
 from anri.maths.utils import float64
 
 GEOMETRY = ("distance", "y_center", "z_center", "tilt_x", "tilt_y", "tilt_z", "wavelength", "lattice")
+TRANSLATION = ("t_x", "t_y")  # a shift of every origin, sample frame (cal-translation); off by default
 _K_IN = (1.0, 0.0, 0.0)  # ImageD11's beam, along lab x
 
 
@@ -53,6 +54,12 @@ def _bucket(n: int) -> int:
 def _pars(x: jax.Array, base: dict, free: tuple) -> dict:
     """Return the parameters, with the free ones taken from x."""
     return {**base, **{k: x[i] for i, k in enumerate(free)}}
+
+
+def _shifted(origin: jax.Array, p: dict) -> jax.Array:
+    """Return the origin (sample frame) moved by the translation (t_x, t_y, 0) (:eq:`cal-translation`), 0 if unset."""
+    t = [jnp.asarray(p.get(k, 0.0), origin.dtype) for k in TRANSLATION]
+    return origin + jnp.stack([t[0], t[1], jnp.zeros((), origin.dtype)])
 
 
 def _detector(p: dict) -> tuple:
@@ -91,7 +98,7 @@ def _match_chunk(pk: jax.Array, ubis: jax.Array, grid_o: jax.Array, grid_w: jax.
         vox = jnp.where(inside, ri * n_grid + rj, 0)
         o = jnp.where(inside[:, None], grid_o[vox], -1)  # [n_t, K]
         w = jnp.where(inside[:, None] & (o >= 0), grid_w[vox], 0.0)
-        g = jax.vmap(lambda c: _g_sample(sc, fc, om, dy, c, p, det))(v)  # [n_t, 3]
+        g = jax.vmap(lambda c: _g_sample(sc, fc, om, dy, _shifted(c, p), p, det))(v)  # [n_t, 3]
         hkl = jnp.einsum("tkij,tj->tki", ubis[jnp.maximum(o, 0)], g)
         err = jnp.where(w > 0, jnp.linalg.norm(hkl - jnp.round(hkl), axis=-1), jnp.inf)
         best = jnp.argmin(err)
@@ -164,7 +171,7 @@ def _residual(x: jax.Array, a: jax.Array, ubi: jax.Array, obs: jax.Array, hkl: j
     """(observed - predicted) / sigma in (sc, fc, omega) for one peak, its orientation deformed by a."""
     p = _pars(x, base, free)
     s_step, f_step, det_origin = detector_basis_vectors_lab(*_detector(p))
-    c, _ = get_centroid(p["lattice"] * _deform(ubi, a), origin, hkl, 1.0 - 2.0 * branch, p["wavelength"],
+    c, _ = get_centroid(p["lattice"] * _deform(ubi, a), _shifted(origin, p), hkl, 1.0 - 2.0 * branch, p["wavelength"],
                         jnp.asarray(_K_IN, x.dtype), 0.0, 0.0, default_frame(p["wedge"], p["chi"], p["y0"]), obs[3],
                         s_step, f_step, det_origin)  # fmt: skip
     d = obs[:3] - c
@@ -219,16 +226,24 @@ def _solve(H: tuple, mu: float) -> tuple:
 
 
 def base_pars(pars: dict, y0: float) -> dict:
-    """Return the parameters the fit works with, from ImageD11 parameters (anri's sign of wedge, a lattice scale of 1)."""
+    """Return the parameters the fit works with, from ImageD11 parameters (anri's sign of wedge, a lattice scale of 1).
+
+    The translation starts at 0: ImageD11's grain translation t_x, t_y, t_z is not read.
+    """
     keys = ("y_size", "z_size", "o11", "o12", "o21", "o22") + GEOMETRY[:-1]
     out = {k: float(pars[k]) for k in keys}
-    out.update(wedge=-float(pars.get("wedge", 0.0)), chi=float(pars.get("chi", 0.0)), y0=float(y0), lattice=1.0)
+    out.update(wedge=-float(pars.get("wedge", 0.0)), chi=float(pars.get("chi", 0.0)), y0=float(y0), lattice=1.0,
+               t_x=0.0, t_y=0.0)  # fmt: skip
     return out
 
 
 def imaged11_pars(pars: dict) -> dict:
-    """Return ImageD11 detector and beam parameters from the fit's (ImageD11's sign of wedge; no lattice scale)."""
-    out = {k: v for k, v in pars.items() if k not in ("lattice", "y0", "wedge")}
+    """Return ImageD11 detector and beam parameters from the fit's (ImageD11's sign of wedge; no lattice scale).
+
+    The translation is left out: it is where the calibrant sat, not the instrument's, and in an ImageD11 parameter
+    file it would move every sample's grains.
+    """
+    out = {k: v for k, v in pars.items() if k not in ("lattice", "y0", "wedge", *TRANSLATION)}
     out["wedge"] = -pars["wedge"]
     return out
 
@@ -248,7 +263,7 @@ def fit_geometry(peaks: dict, m: dict, ubi: np.ndarray, pars: dict, free: tuple,
     pars
         Parameters, see :func:`base_pars`
     free
-        Names of the free parameters, from :data:`GEOMETRY` (may be empty)
+        Names of the free parameters, from :data:`GEOMETRY` and :data:`TRANSLATION` (may be empty)
     sig
         [3] the peaks' standard deviations in (sc, fc, omega): pixels, pixels, degrees
     n_iter
@@ -317,7 +332,8 @@ def _predict(ubi: jax.Array, origin: jax.Array, hkl: jax.Array, dty: jax.Array, 
     frame = default_frame(p["wedge"], p["chi"], p["y0"])
 
     def one(u: jax.Array, o: jax.Array, h: jax.Array, y: jax.Array, etasign: jax.Array) -> tuple:
-        return get_centroid(u, o, h, etasign, p["wavelength"], k_in, 0.0, 0.0, frame, y, s_step, f_step, det_origin)
+        return get_centroid(u, _shifted(o, p), h, etasign, p["wavelength"], k_in, 0.0, 0.0, frame, y, s_step, f_step,
+                            det_origin)  # fmt: skip
 
     both = jax.vmap(one, in_axes=(None, None, None, None, 0))
     c, valid = jax.vmap(both, in_axes=(0, 0, 0, 0, None))(ubi, origin, hkl, dty, jnp.array([1.0, -1.0], ubi.dtype))
@@ -370,7 +386,8 @@ def calibrate(peaks: dict, ubi: np.ndarray, grid_o: np.ndarray, grid_w: np.ndarr
     pars
         Starting parameters, see :func:`base_pars`
     free
-        Names of the free parameters, from :data:`GEOMETRY` ("wavelength" or "lattice", not both)
+        Names of the free parameters, from :data:`GEOMETRY` ("wavelength" or "lattice", not both) and
+        :data:`TRANSLATION` (a single rotation of a calibrant held off the axis; not for a scan, whose voxels dty places)
     tols
         Matching tolerance on (h, k, l) of each round, see :func:`match`
     n_iter

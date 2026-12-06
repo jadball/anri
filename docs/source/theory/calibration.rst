@@ -204,6 +204,45 @@ sample (a known energy) the lattice scale. The distance is no longer tied to the
 peak's :math:`\omega` fixes its :math:`\theta` through the Ewald condition, whatever the distance, and its radius on
 the detector then fixes the distance.
 
+**Where the scattering starts: a gauge.** A peak's :math:`\omega` solves the Ewald condition for :math:`\vec{g}`
+(:eq:`dif-ewald`), which does not involve where the peak scatters from. Its pixel (:eq:`dif-raytrace`) depends on
+the origin :math:`\vec{o}` and the detector's pixel (0, 0) at :math:`\vec{d}_0` only through :math:`\vec{d}_0 -
+\vec{o}`, so moving both by one lab vector :math:`\vec{\delta}` leaves :math:`(s_c, f_c, \omega)` unchanged:
+
+.. math::
+    :label: cal-origin-gauge
+
+    \vec{c}\left(\vec{o} + \vec{\delta};\ \vec{d}_0 + \vec{\delta}\right) = \vec{c}\left(\vec{o};\ \vec{d}_0\right).
+
+**Proof:** ``tests/theory/test_calibration.py::test_origin_gauge``, ``tests/theory/test_calibration.py::test_origin_gauge_code``.
+
+The distance and the beam centre move :math:`\vec{d}_0` along three independent directions (:eq:`frm-det`: :math:`L`
+along the beam, :math:`z_{\text{center}}` and :math:`y_{\text{center}}` along the tilted detector's two pixel
+axes), so any constant lab shift of every peak's origin is the same as a change of the distance
+and centre, and no peak can tell them apart. Two such shifts are constant in the lab: one along the rotation axis
+(a grain's height, ImageD11's ``t_z``) and one across the beam (y0, for a single rotation). Anri fixes both by the
+beam: a pencil beam scatters only where it passes, so the origins lie on the beam's centre line, at its height, and
+the beam centre is where the beam meets the detector. A geometry fixed this way transfers to every sample the same
+beam crosses. ImageD11's single-grain fit puts the origin at the grain's centre instead, so its beam centre carries
+that grain's height off the beam.
+
+**Translation.** A shift :math:`\vec{t} = (t_x, t_y, 0)` of every origin in the sample frame turns with
+:math:`\omega`, so it is not constant in the lab, and the peaks determine it:
+
+.. math::
+    :label: cal-translation
+
+    \vec{v}_i \to \vec{v}_i + \vec{t},
+
+**Definition:** the free translation ``t_x``, ``t_y`` of the origins (sample frame, as dty), off by default.
+
+ImageD11's grain translation for a single rotation (``makemap``), for a calibrant held off the rotation axis. It is
+the limit of a beam wider than the crystal, which scatters from all of it; a beam narrower than the crystal scatters
+from the middle of its path through it, which :eq:`cal-match` gives from a map of the crystal's cross-section. In a
+scan the voxels' positions come from dty, so a translation of the whole map is not left free there.
+
+**Code:** :func:`anri.calib.fit.fit_geometry`, :func:`anri.calib.fit.calibrate`.
+
 **Rounds.** Each round matches every peak again with the latest geometry and orientations, with its own tolerance, so
 the tolerances can shrink from round to round. After the listed ones the last is repeated (at most ``extra_rounds``
 times) while a round still moves a free parameter by more than its standard deviation; if it still does, the quoted
@@ -261,7 +300,7 @@ What is left out
 ----------------
 
 - **Wedge, chi and y0** stay as they were indexed. A trend of the residuals against :math:`\omega` or dty points to
-  them.
+  them. For a single rotation y0 is part of the gauge (:eq:`cal-origin-gauge`): it moves only the beam centre.
 - **Detector distortion** is not fitted: the pixels and peaks are corrected by ImageD11's spatial correction first.
 - **Parallax in the rings**: each pixel's :math:`2\theta` is seen from the lab origin. A large sample widens the
   rings, and the scan's fit, which models where each peak scatters from, then corrects what is left.
