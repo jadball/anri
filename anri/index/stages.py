@@ -43,6 +43,7 @@ from anri.io.provenance import (
     read_gonio,
     read_provenance,
     recorder,
+    refuse_old,
     stage_path,
     upstream,
     write_attrs,
@@ -70,7 +71,7 @@ def run_command(path: str) -> str:
     Every option recorded along the chain is given, defaults included (None as "none", where the file recorded its
     sources), so that the command runs the same on another dataset (change the dataset's three arguments). Where two
     stages recorded different values of one option (censor, rtol, max_iter: filter and fit), the later
-    stage's is given. A chain with a stage from an older anri (:func:`refuse_old`) cannot be remade. The chain stops
+    stage's is given. A chain with a stage from an older anri (:func:`anri.io.provenance.refuse_old`) cannot be remade. The chain stops
     at its (latest) histogram stage: a calibration before it, whose parameters it read, is remade by
     :func:`anri.calib.stages.commands`.
 
@@ -167,12 +168,6 @@ def _filter_fit(prov: dict, path: str) -> tuple:
     return o.get("max_iter"), o["rtol"]  # None (until converged) is not recorded
 
 
-def refuse_old(path: str, stage: str, what: str) -> None:
-    """Refuse a stage file written by an older anri, naming the stage to run again."""
-    msg = f"{path} was written by an older {stage} stage ({what}): run the {stage} stage again"
-    raise ValueError(msg)
-
-
 # ----------------------------------------------------------------------------------------- shared setup (one source)
 INTENSITY = ("lorentz_polarisation", "polarisation", "none")  # the predicted intensity's factors besides |F|^2
 
@@ -183,7 +178,7 @@ def _scan_geometry(parfile: str, ds: dict, instrument: str | None, omega: str | 
 
     The instrument is chosen (a key or path, :func:`anri.geom.instrument.load`), never read from the files. From an
     anri parameter file the detector's distortion and mask are its own, the DataSet's are not read, and y0 is minus
-    its offset on ``dty`` (the DataSet's only where it gives none). A stage file stores the parameters (wedge and chi
+    its offset on ``dty``: without one there is no y0 yet (the fit's ``y0`` gives it), never the DataSet's. A stage file stores the parameters (wedge and chi
     zero) as its ``geometry`` and the goniometer as its ``gonio`` (:func:`anri.io.provenance.write_gonio`).
     """
     if instrument is None or omega is None or dty is None:
@@ -198,10 +193,10 @@ def _scan_geometry(parfile: str, ds: dict, instrument: str | None, omega: str | 
     if named:
         log(f"{parfile} gives the detector's distortion and mask: the DataSet's {', '.join(named)} are not read")
     if g["y0"] is None:
-        log(f"y0: {parfile} gives no offset on {dty}; the DataSet's, {ds['y0']}")
+        log(f"y0: {parfile} gives no offset on {dty}, so none yet (the DataSet's, {ds['y0']}, is not read)")
     else:
         log(f"y0: {g['y0']:.6g} um, minus {parfile}'s offset on {dty} (the DataSet's: {ds['y0']})")
-    ds = {**ds, "maskfile": g["mask"] or "", "y0": ds["y0"] if g["y0"] is None else g["y0"]}
+    ds = {**ds, "maskfile": g["mask"] or "", "y0": g["y0"]}
     return g, ds
 
 

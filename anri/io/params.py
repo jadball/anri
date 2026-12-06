@@ -26,8 +26,11 @@ import re
 import sys
 from collections.abc import Callable
 from functools import partial
+from typing import TypeVar
 
 import numpy as np
+
+T = TypeVar("T")
 
 if sys.version_info >= (3, 11):
     import tomllib
@@ -115,9 +118,11 @@ def _convert(text: str, annotation: str) -> object:
 
 def _from_file(value: object, opt: dict) -> object:
     """Return a value from a file or the command line as the option takes it: "none" for None, a list for a tuple."""
-    if isinstance(value, str) and value.lower() == "none" and "None" in opt["annotation"]:
+    if "None" in opt["annotation"] and (
+        (isinstance(value, str) and value.lower() == "none") or (isinstance(value, list) and value == ["none"])
+    ):
         return None
-    if isinstance(value, list) and isinstance(opt["default"], tuple):
+    if isinstance(value, list) and (isinstance(opt["default"], tuple) or "tuple" in opt["annotation"]):
         return tuple(value)
     return value
 
@@ -127,7 +132,7 @@ def add_options(parser: argparse.ArgumentParser, *funcs: Callable, skip: tuple =
 
     A required parameter is a positional argument, which a parameter file may give instead; an option ``--name`` (``_`` as ``-``) that is absent from the
     parsed arguments unless given (so that :func:`resolve` can tell it from a default); a bool both ``--name`` and
-    ``--no-name``; a tuple its number of values.
+    ``--no-name``; a tuple one or more values (``none`` alone for None, where it may be None).
     """
     seen = set(skip)
     for func in funcs:
@@ -145,9 +150,10 @@ def add_options(parser: argparse.ArgumentParser, *funcs: Callable, skip: tuple =
             if isinstance(default, bool):
                 parser.add_argument(flag, action=argparse.BooleanOptionalAction, default=argparse.SUPPRESS, help=text)
             elif isinstance(default, tuple):
-                parser.add_argument(
-                    flag, nargs=len(default), type=type(default[0]), default=argparse.SUPPRESS, help=text
-                )
+                parser.add_argument(flag, nargs="+", type=type(default[0]), default=argparse.SUPPRESS, help=text)
+            elif "tuple" in o["annotation"]:  # numbers, or words; "none" for None
+                convert = partial(_convert, annotation="float | str")
+                parser.add_argument(flag, nargs="+", type=convert, default=argparse.SUPPRESS, help=text)
             else:
                 convert = partial(_convert, annotation=o["annotation"])
                 parser.add_argument(flag, type=convert, default=argparse.SUPPRESS, help=text)
@@ -201,7 +207,7 @@ def _load(path: str, chain: tuple, acc: dict) -> None:
     tables = tomllib.loads(text)
     bases = tables.pop("base", [])
     if isinstance(bases, str) or not all(isinstance(b, str) for b in bases):
-        msg = f"{path}: base must be a list of files, e.g. base = [\"id11.toml\"]"
+        msg = f'{path}: base must be a list of files, e.g. base = ["id11.toml"]'
         raise ValueError(msg)
     folder = os.path.dirname(path)
     for b in bases:
@@ -676,6 +682,61 @@ def lab_pars(tables: dict, name: str | None = None) -> tuple[str, dict]:
     return name, pars
 
 
+def response(tables: dict, name: str | None = None) -> dict:
+    """Return the beam's spreads and a detector's response from a parameter file, in anri's units, None where absent.
+
+    (:ref:`theory_parameters`, "The beam and the detector's response".)
+
+    Parameters
+    ----------
+    tables
+        From :func:`load`
+    name
+        The detector; None: the only one (none at all: its values are None)
+
+    Returns
+    -------
+    dict
+        "bandwidth" (FWHM of d(lambda) / lambda), "convergence" ((h, v) sd, rad), "profile" ("gaussian" or "box"),
+        "size" (a box's (h, v) width, um), "fwhm" (the FWHM of the profile's Gaussian blur, um),
+        "shape" ((slow, fast) pixels), "sensor" ((absorption length, thickness), um), "psf" (the core's sd, px) and
+        "psf_wing" ((fraction, sd px), or None for a core alone)
+    """
+    beam = tables.get("beam") or {}
+    det = detector(tables, name)[1] if tables.get("detector") else {}
+
+    def get(table: dict, key: str, unit: str) -> object:
+        if key not in table:
+            return None
+        v = value_in(table[key], unit)
+        return float(v) if v.ndim == 0 else tuple(float(x) for x in v)
+
+    psf = det.get("psf") or {}
+    if ("wing" in psf) != ("fraction" in psf):
+        msg = "a detector's psf has a wing and its fraction, or neither"
+        raise KeyError(msg)
+    wing = None if "wing" not in psf else (get(psf, "fraction", "1"), get(psf, "wing", "px"))
+    return {"bandwidth": get(beam, "bandwidth", "1"), "convergence": get(beam, "convergence", "rad"),
+            "profile": beam.get("profile"), "size": get(beam, "size", "um"), "fwhm": get(beam, "fwhm", "um"), "shape": None if "shape" not in det else tuple(int(x) for x in det["shape"]),
+            "sensor": get(det, "sensor", "um"), "psf": get(psf, "core", "px"), "psf_wing": wing}  # fmt: skip
+
+
+def given(name: str, option: T | None, file: dict, log: Callable | None = None) -> T:
+    """Return an instrument value: the option if given (the command line wins), else the parameter file's; refuse none.
+
+    ``file`` is :func:`response`'s dict (or empty, for ImageD11's files, which hold none). None is never assumed
+    (:ref:`theory_parameters`, "The beam and the detector's response").
+    """
+    if option is not None:
+        if file.get(name) is not None and log is not None:
+            log(f"{name}: {option} given, over the parameter file's {file[name]}")
+        return option
+    if file.get(name) is None:
+        msg = f"give {name}: in the parameter file's [beam] or detector table, or as an option (never assumed)"
+        raise ValueError(msg)
+    return file[name]
+
+
 def load_geometry(path: str, instrument: str | None = None, omega: str | None = None, dty: str | None = None,
                   detector_name: str | None = None, log: Callable | None = None) -> dict:  # fmt: skip
     """Return a scan's geometry from an anri parameter file (``.toml``) or ImageD11's (``pars.json``, ``.par``).
@@ -702,8 +763,8 @@ def load_geometry(path: str, instrument: str | None = None, omega: str | None = 
         "pars" (ImageD11's keys; with an instrument, wedge and chi zero and the detector turned by chi), "geo" (the
         parameters as read), "gonio" (:func:`scan_gonio`'s description, or None), "y0" (minus the ``dty`` stage's
         offset, or None), "spatial" (the detector's distortion table, or None), "mask" (its mask's path, or None),
-        "shape" (its shape, or None), "detector" (its name, or None), "phases" (an anri file's ``[phases]``, or None)
-        and "text" (the merged parameter file, or None)
+        "shape" (its shape, or None), "detector" (its name, or None), "phases" (an anri file's ``[phases]``, or None),
+        "text" (the merged parameter file, or None) and "response" (:func:`response`; empty for ImageD11's files)
     """
     from anri.geom import instrument as instrument_mod
 
@@ -714,7 +775,7 @@ def load_geometry(path: str, instrument: str | None = None, omega: str | None = 
         geo = imaged11.read_geometry(path)
         gonio, pars = (None, geo) if inst is None else imaged11.gonio_from_pars(geo, inst, str(omega), str(dty))
         return {"pars": pars, "geo": geo, "gonio": gonio, "y0": None, "spatial": None, "mask": None, "shape": None,
-                "detector": None, "phases": None, "text": None}  # fmt: skip
+                "detector": None, "phases": None, "text": None, "response": {}}  # fmt: skip
     tables, text = read(path, log)
     name, pars = lab_pars(tables, detector_name)
     det = tables["detector"][name]
@@ -728,7 +789,8 @@ def load_geometry(path: str, instrument: str | None = None, omega: str | None = 
         if dty in gonio["offsets"]:
             y0 = -gonio["offsets"][dty]
     return {"pars": pars, "geo": pars, "gonio": gonio, "y0": y0, "spatial": det.get("spatial"), "mask": det.get("mask"),
-            "shape": det.get("shape"), "detector": name, "phases": tables.get("phases"), "text": text}  # fmt: skip
+            "shape": det.get("shape"), "detector": name, "phases": tables.get("phases"), "text": text,
+            "response": response(tables, name)}  # fmt: skip
 
 
 def detector_files(geometry: dict, ds: dict | None) -> dict:

@@ -313,7 +313,8 @@ def command_line(parser: argparse.ArgumentParser, command: str, positionals: lis
     """Return the command line that gives a stage its recorded options again: the program, command and arguments.
 
     Each option is the subcommand's ``--name`` (``_`` as ``-``), or its option whose dest is the name; a flag the
-    command line can only turn off (``--no-name``) is given when the option is False. A list is given as its option
+    command line can only turn off (``--no-name``) is given when the option is False, and one with both
+    (``--name``, ``--no-name``) either way. A list is given as its option
     takes it: separate values (``nargs``), the flag once per value (``append``), or comma-separated (one value; a
     one-item list keeps its comma, ``9,``, so that the command can tell it from a number).
 
@@ -340,6 +341,9 @@ def command_line(parser: argparse.ArgumentParser, command: str, positionals: lis
     out = [*parser.prog.split(), command, *(str(x) for x in positionals)]
     for k, v in options.items():
         off = "--no-" + k.replace("_", "-")
+        if isinstance(by_flag.get(off), argparse.BooleanOptionalAction):  # --name and --no-name: either way
+            out += ["--" + k.replace("_", "-") if v else off]
+            continue
         if off in by_flag:  # on by default; the command line can only turn it off
             out += [] if v else [off]
             continue
@@ -359,3 +363,9 @@ def command_line(parser: argparse.ArgumentParser, command: str, positionals: lis
         else:
             out += [flag, *values]
     return out
+
+
+def refuse_old(path: str, stage: str, what: str) -> None:
+    """Refuse a stage file written by an older anri, naming the stage to run again."""
+    msg = f"{path} was written by an older {stage} stage ({what}): run the {stage} stage again"
+    raise ValueError(msg)

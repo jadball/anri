@@ -1237,7 +1237,8 @@ def entries_from_tensormap(tmap: TensorMap, phase_id: int = 0, z_layer: int = 0)
     Returns
     -------
     entries: dict
-        "ubi" [N, 3, 3], "pos" [N, 3] and "density" [N]; "sig_rot" [N] and "labels" [N] (grains) if the map has them
+        "ubi" [N, 3, 3], "pos" [N, 3] and "density" [N]; "sig_rot" [N] and "grain_labels" [N] (the map's grain labels; not a grain map's
+        ``labels`` volume, :func:`anri.fwd.render.grain_entries`) if the map has them
     """
     from ImageD11.sinograms.tensor_map import TensorMap
 
@@ -1266,7 +1267,7 @@ def entries_from_tensormap(tmap: TensorMap, phase_id: int = 0, z_layer: int = 0)
     if "sig_rot" in tmap.maps:
         out["sig_rot"] = TensorMap.map_order_to_recon_order(tmap["sig_rot"], z_layer)[ri, rj].astype(float)
     if "labels" in tmap.maps:
-        out["labels"] = TensorMap.map_order_to_recon_order(tmap["labels"], z_layer)[ri, rj].astype(np.int64)
+        out["grain_labels"] = TensorMap.map_order_to_recon_order(tmap["labels"], z_layer)[ri, rj].astype(np.int64)
     return out
 
 

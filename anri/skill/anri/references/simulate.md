@@ -20,21 +20,25 @@ grain_ubi, step), voxel_size=step, lattice=..., space_group=..., phase=...)`, 4 
 "grain_ubi"); a TensorMap whose grains each have one UBI is read as one too, but its whole UBI map is read to check
 that. It assumes no orientation spread and one strain per grain, so use it only where that holds. Render it with
 `--splat`, and a box beam's rotation with `--frames-per-call` (e.g. 100).
-`<pars>` is an anri parameter file (`.toml`) or ImageD11's `.par` or `pars.json`. `--params <file.toml>` gives its
-`[gonio]` instrument and roles, its `[phases]`, and the file itself as `<pars>` if it has `[beam]` or `[detector]`;
-the command line wins over it, and stage tables (`[prepare]`) are refused.
+`<pars>` is an anri parameter file (`.toml`) or ImageD11's `.par` or `pars.json`. Every option is the stage
+function's; `--params <file.toml>` gives them too, as with the indexer: its `[gonio]` instrument and roles, its
+`[phases]`, the file itself as `<pars>` if it has `[beam]` or `[detector]`, and each stage's table (`[prepare]`,
+`[render]`, `[assemble]`); the command line wins over it. The beam and the detector are never assumed: prepare takes
+`[beam]`'s `bandwidth`, `convergence`, `profile`, `size` and `fwhm` and the detector's `shape`, `psf` and `sensor`
+from the parameter file (theory page "Parameters", "The beam and the detector's response"), or the options below,
+and refuses to run without one it needs. An ImageD11 file holds none of them: give the options.
 
 ## Choices
 
 | Stage | Option | Look at | Function (`anri.simulate.diagnostics`; plot in `anri.simulate.plots`) |
 |---|---|---|---|
-| prepare | `--optics`, `--divergence`, `--bandwidth`, `--beam-fwhm` | the beamline's optics: ask the human (see [physics](physics.md)). The default bandwidth is the monochromator's nominal 2e-3; spots on an undeformed Si cube show at most ~3e-4 across the ring (not settled) | |
-| prepare | `--psf`, `--psf-wing`, `--sensor` | the detector: a photon-counting CdTe is a sharp core plus a wing of ~1 px (fluorescence counted when the lower threshold, about half the photon energy, is below the Cd / Te K lines), and a thick sensor smears spots outward. Measured on isolated spots of an undeformed crystal; Eiger2 CdTe, 750 um, at 43.6 keV: `--psf 0.29 --psf-wing 0.32 1.28 --sensor 111 750`. Ask the human for the energy and detector | |
-| prepare | `--beam`, `--beam-size` | the experiment: `pencil` scans rows of dty (scanning 3DXRD); `box` lights the whole sample, one rotation at y0, cubes for a 3D map (DCT). Ask the human for a box beam's size if it does not cover the sample | |
+| prepare | `--convergence`, `--bandwidth`, `--beam-fwhm` | the beamline's optics (`[beam]`): ask the human (see [physics](physics.md)). Convergence: Al CRLs ~8e-5 rad, Si nanolenses ~1.5e-4, both H and V; no focusing optics, the source's size seen from the sample (~6e-7, 2e-7 rad at ID11). The monochromator's nominal bandwidth is 2e-3; spots on an undeformed Si cube show at most ~3e-4 across the ring (not settled). The beam's FWHM across dty: measured per experiment | |
+| prepare | `--psf`, `--psf-wing`, `--sensor` | the detector: a photon-counting CdTe is a sharp core plus a wing of ~1 px (fluorescence counted when the lower threshold, about half the photon energy, is below the Cd / Te K lines), and a thick sensor smears spots outward. Measured on isolated spots of an undeformed crystal (`python -m anri.calib detector`, written as the detector's `psf` by `python -m anri.calib params`); Eiger2 CdTe, 750 um, at 43.6 keV: `--psf 0.29 --psf-wing 0.32 1.28 --sensor 111 750`. Ask the human for the energy and detector | |
+| prepare | `--profile`, `--beam-size` | the experiment (`[beam]` `profile` and `size`): `gaussian` scans rows of dty (scanning 3DXRD); `box` lights the sample through slits, one rotation at y0, cubes for a 3D map (DCT), its edges blurred by `--beam-fwhm`. Ask the human for the slits | |
 | prepare | `--beam-z`, `--layer` | part of a 3D map: `--beam-z` centres a box beam lower than the map (with `--beam-size`) at that height, and only the layers it reaches are read; `--layer` renders one layer alone as a 2D map (e.g. a slice of a 3D phantom in a pencil beam). A 3D TensorMap whose grains each have one UBI renders grain by grain | `anri.simulate.stages.map_layers` |
 | prepare | `--dty-step`, `--margin` | every voxel inside the radius the rows reach at every ω | `footprint`; `plot_footprint` |
 | prepare | `--tth-max` | the share of each ring on the detector: a ring running off it loses spots an indexer reads as weak reflections | `ring_coverage`; `plot_rings` |
-| prepare | `--dataset` | simulate a measured scan exactly: its frames' ω and dty, detector, y0 and geometry | |
+| prepare | `--scan-dataset` | simulate a measured scan exactly: its frames' ω and dty, and its frames' shape (checked against the detector's). Its geometry and y0 are not read: give `<pars>` and `--y0` (or an offset on dty in the parameter file) | |
 | prepare | `--phases` | each of the map's phases (by its name in the map) and its CIF: the lattice the written parameters record, the space group, `\|F\|^2` and the attenuation. The map's own lattice is only logged; its UBIs are the sample. Without it: the map's lattices, `\|F\|^2 = 1`, warned. Ask the human for the CIFs | |
 | prepare | `--mu`, `--mu-map`, `--no-absorption` | absorption along the incoming and diffracted paths, as the indexer's fit models it: from each phase's CIF, a coefficient per phase, or a map (e.g. from absorption tomography). Ask the human for the sample's composition | |
 | render | `--cut`, with prepare's `--density` | how much of each peak the recording keeps at each density (expected value: Poisson counts, the cut and the group rule): below the density where peaks stop disappearing, small and thin features vanish | `probe_rows`; `plot_survival` |
@@ -48,7 +52,7 @@ the command line wins over it, and stage tables (`[prepare]`) are refused.
 Set `--cut` and `--pixels-in-spot` to the segmentation used on the data you mimic (the dataset's `lima_segmenter`
 options; a background file subtracted there is not simulated). The rendered file is a realisation of the theory page
 "What the detector records": compare a method's expected recorded values with it, never with rounded counts. To compare a map with measured frames,
-prepare with `--dataset` and the y0 the map's fit used (`show` prints it), then compare `observed_row` (or
+prepare with `--scan-dataset` and the y0 the map's fit used (`show` prints it), then compare `observed_row` (or
 `raw_image`) with `model_row`, scaled by `row_scale`; `plot_frame_compare` overlays them.
 
 ## Phantoms

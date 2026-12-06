@@ -441,8 +441,8 @@ def stage_rings(
 
 def stage_detector(
     source: str, out: str | None = None, *, parfile: str | None = None, scans: int = 2, min_counts: float = 300.0,
-    max_spots: int = 400, window: int = 11, sensor: tuple | None = None, bandwidth: float = 1e-3,
-    voxel: float | None = None, thickness: float = 0.0, convergence: tuple = (8e-5, 8e-5), free_radial: bool = True,
+    max_spots: int = 400, window: int = 11, sensor: tuple | None = None, bandwidth: float | None = None,
+    voxel: float | None = None, thickness: float = 0.0, convergence: tuple | None = None, free_radial: bool = True,
     split_tth: float | None = None,
     seed: int = 0, command: str | None = None, log: Callable = print,
 ) -> str:  # fmt: skip
@@ -452,7 +452,7 @@ def stage_detector(
     a window of its frame, around the blurs known from the instrument (:mod:`anri.calib.detector`). An undeformed
     crystal (e.g. a Si wafer piece) is best; on a deformed sample, ``free_radial`` gives each spot its own radial
     spread, so only a tail heavier than a Gaussian is taken as the detector's. A response measured once per detector
-    and energy goes to the renderer (``python -m anri.simulate prepare --psf ... --psf-wing ...``).
+    and energy goes into the detector's table (``psf``: :func:`write_params`), which the renderer reads.
 
     Parameters
     ----------
@@ -469,16 +469,16 @@ def stage_detector(
         A spot's least total counts (sparse pixels), how many to fit at most (chosen at random, ``seed``) and its
         window's side (pixels, odd): wide enough for the wing, about 4 wing sd either side
     sensor
-        (absorption length, thickness) of the detector's sensor, um (the par file's units), e.g. (111, 750) for CdTe
-        at 43.6 keV; None: no depth kernel
+        (absorption length, thickness) of the detector's sensor, um, e.g. (111, 750) for CdTe at 43.6 keV. Default:
+        the parameter file's detector ``sensor``, else no depth kernel (logged)
     bandwidth
-        FWHM of d(lambda) / lambda
+        FWHM of d(lambda) / lambda (default: the parameter file's ``[beam] bandwidth``; one is needed)
     voxel
         Width across the beam of the volume a spot comes from, um (default: the DataSet's dty step; give it for a
         single rotation, e.g. the focused beam's width)
     convergence
-        (horizontal, vertical) standard deviation of the beam's direction, rad (default: the Al CRLs', as
-        :data:`anri.simulate.stages.OPTICS`; the Si nanolenses' is 1.5e-4): about 0.2 px across the ring at 180 mm
+        (horizontal, vertical) standard deviation of the beam's direction, rad, set by the focusing optics (default:
+        the parameter file's ``[beam] convergence``; one is needed): about 0.2 px across the ring at 180 mm for Al CRLs
     thickness
         Its length along the beam, um: a radial box of about thickness x tan(2theta) (e.g. a 100 um cube rotating in a
         beam through its centre: 100 to 141 um, 112 on average). 0: none (a voxel of a scanning map)
@@ -505,7 +505,8 @@ def stage_detector(
     log, lines = recorder(log)
     options = {"source": source, "parfile": parfile, "scans": scans, "min_counts": min_counts,
                "max_spots": max_spots, "window": window, "sensor": list(sensor) if sensor else None,
-               "bandwidth": bandwidth, "voxel": voxel, "thickness": thickness, "convergence": list(convergence),
+               "bandwidth": bandwidth, "voxel": voxel, "thickness": thickness,
+               "convergence": None if convergence is None else list(convergence),
                "free_radial": free_radial,
                "split_tth": split_tth,
                "seed": seed}  # fmt: skip
@@ -515,6 +516,12 @@ def stage_detector(
     check_out(out, [source, ds["sparsefile"], ds["masterfile"], parfile])
     g = io_params.load_geometry(parfile, log=log)
     pars = g["pars"]
+    resp = g["response"]  # the beam's spreads and the sensor: given, else the parameter file's, never assumed
+    bandwidth = io_params.given("bandwidth", bandwidth, resp, log)
+    convergence = io_params.given("convergence", None if convergence is None else tuple(convergence), resp, log)
+    sensor = sensor if sensor is not None else resp.get("sensor")
+    if sensor is None:
+        log("detector: a thin sensor, no depth kernel (give sensor, or the detector's sensor)")
     if voxel is None:
         if len(ds["ybincens"]) < 2:
             msg = "one rotation (a single dty row): give voxel, the beam's width across"
@@ -557,11 +564,13 @@ def stage_detector(
     fits = detector.fit_response(counts, good, terms, free_radial,
                                  {"low": terms["tth"] < split, "high": terms["tth"] >= split}, log=log)  # fmt: skip
     a = fits["all"]
-    log(f"for the renderer: --psf {a['core']:.3f} --psf-wing {a['fraction']:.3f} {a['wing']:.3f}"
-        + (f" --sensor {sensor[0]:g} {sensor[1]:g}" if sensor else ""))  # fmt: skip
+    log(f"point spread: core {a['core']:.3f} px, wing {a['wing']:.3f} px holding {a['fraction']:.3f} of the counts "
+        "(python -m anri.calib params writes it as the detector's psf)")  # fmt: skip
     resolved = {"dataset_file": os.path.abspath(source), "sparsefile": ds["sparsefile"],
                 "masterfile": ds["masterfile"], "parfile": parfile, "scans": picks, "voxel": voxel,
-                "split_tth": split, "detector_mask": ds["maskfile"],
+                "split_tth": split, "detector_mask": ds["maskfile"], "bandwidth": bandwidth,
+                "convergence": list(convergence), "sensor": None if sensor is None else list(sensor),
+                "detector": g["detector"],
                 "spatial_correction": ds["detectorh5"] or ds["e2dxfile"]}  # fmt: skip
     with h5py.File(out, "w") as hf:
         write_provenance(hf, "detector", None, options, resolved, command)
@@ -647,7 +656,9 @@ _FREE_AT = {"distance": ("pose", "distance", None), "z_center": ("pose", "centre
 
 
 def write_params(calib_file: str, path: str, detector: str | None = None) -> str:
-    """Write a calibration (:func:`stage_fit` or :func:`stage_rings`) as an anri parameter file (:ref:`theory_parameters`).
+    """Write a calibration (:func:`stage_fit`, :func:`stage_rings` or :func:`stage_detector`) as an anri parameter file.
+
+    (:ref:`theory_parameters`, "What a calibration writes".)
 
     Each table it freed is a group (the detector's pose, whole; ``[beam]`` if it freed the wavelength), with the
     ``su`` of its free numbers, their correlation, and what the fit held. Started from an anri parameter file, the file
@@ -680,6 +691,8 @@ def write_params(calib_file: str, path: str, detector: str | None = None) -> str
         raise FileExistsError(msg)
     prov = read_provenance(calib_file)
     r = prov["resolved"]
+    if prov["stage"] == "detector":
+        return _write_response(calib_file, path, detector)
     with h5py.File(calib_file, "r") as h:
         geometry = {k: (v.item() if hasattr(v, "item") else v) for k, v in h["geometry"].attrs.items()}
         free = [x.decode() for x in h["free"][()]]
@@ -746,6 +759,42 @@ def write_params(calib_file: str, path: str, detector: str | None = None) -> str
         head += "\nbase = [" + json.dumps(os.path.relpath(start, folder)) + "]"
     with open(path, "w", encoding="utf-8") as f:
         f.write(params.dumps_tables(params.relative(tables, folder), head))
+    return path
+
+
+def _write_response(detector_file: str, path: str, detector: str | None) -> str:
+    """Write a fit of the detector's response (:func:`stage_detector`) as the detector's ``psf`` group (:func:`write_params`)."""
+    import json
+
+    from anri.io import params
+
+    prov = read_provenance(detector_file)
+    r = prov["resolved"]
+    start = str(r["parfile"])
+    anri_start = start.endswith(".toml")
+    detector = detector or r.get("detector")
+    if detector is None:
+        msg = f"the fit started from ImageD11's {start}: give the detector's name"
+        raise ValueError(msg)
+    with h5py.File(detector_file, "r") as h:
+        a = dict(h["response"].attrs)
+    held = ["beam.bandwidth", "beam.convergence"] + ([f"detector.{detector}.sensor"] if r.get("sensor") else [])
+    psf = {"group": {"fitted": os.path.abspath(detector_file), "id": prov["id"], "held": held},
+           "core": params.quantity(float(a["core"]), "px", "fitted"),
+           "wing": params.quantity(float(a["wing"]), "px", "fitted"),
+           "fraction": params.quantity(float(a["fraction"]), "1", "fitted")}  # fmt: skip
+    tables = {"detector": {detector: {"psf": psf}}}
+    if not anri_start:  # what it held, from the options: written beside the fit
+        tables["beam"] = {"bandwidth": params.quantity(float(r["bandwidth"]), "1"),
+                          "convergence": params.quantity(list(r["convergence"]), "rad")}  # fmt: skip
+        if r.get("sensor"):
+            tables["detector"][detector]["sensor"] = params.quantity(list(r["sensor"]), "um")
+    folder = os.path.dirname(os.path.abspath(path))
+    head = f"# written by anri from the fit of the detector's response {os.path.abspath(detector_file)}"
+    if anri_start:
+        head += "\nbase = [" + json.dumps(os.path.relpath(start, folder)) + "]"
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(params.dumps_tables(tables, head))
     return path
 
 

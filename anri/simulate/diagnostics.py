@@ -31,7 +31,7 @@ def footprint(p: dict) -> dict:
     r = p["prov"]["resolved"]
     dty = p["dty"][:, 0]
     step = r["dty_step"]
-    y0 = p["prov"]["options"]["y0"]
+    y0 = r["y0"]
     covered = min(y0 - (dty.min() - step / 2), dty.max() + step / 2 - y0)
     from anri.fwd.render import grain_voxels
 

@@ -254,6 +254,45 @@ class TestGeometry(unittest.TestCase):
             self.assertEqual(params.load(os.path.join(d, "out", "block.toml"))["tables"], tables)
 
 
+class TestResponse(unittest.TestCase):
+    def test_response(self):
+        """The beam's spreads and the detector's response in anri's units; None where absent; given() prefers the
+        option and refuses a value nothing gives."""
+        q = params.quantity
+        tables = {"beam": {"bandwidth": q(3e-4, "1"), "convergence": q([0.08, 0.05], "mrad"), "profile": "box",
+                           "size": q([0.6, 0.4], "mm"), "fwhm": q(2.0, "um")},
+                  "detector": {"eiger": {"shape": [2162, 2068], "sensor": q([0.111, 0.75], "mm"),
+                                         "psf": {"core": q(0.29, "px"), "wing": q(1.28, "px"), "fraction": q(0.32, "1")}}}}  # fmt: skip
+        r = params.response(tables)
+        self.assertEqual((r["bandwidth"], r["profile"], r["fwhm"], r["shape"], r["psf"], r["psf_wing"]),
+                         (3e-4, "box", 2.0, (2162, 2068), 0.29, (0.32, 1.28)))  # fmt: skip
+        np.testing.assert_allclose(r["convergence"], (8e-5, 5e-5), rtol=4 * np.finfo(float).eps)
+        np.testing.assert_allclose(r["size"], (600.0, 400.0), rtol=4 * np.finfo(float).eps)
+        np.testing.assert_allclose(r["sensor"], (111.0, 750.0), rtol=4 * np.finfo(float).eps)
+        none = params.response({})
+        self.assertTrue(all(v is None for v in none.values()))
+        self.assertEqual(params.given("bandwidth", 1e-3, r), 1e-3)
+        self.assertEqual(params.given("bandwidth", None, r), 3e-4)
+        with self.assertRaisesRegex(ValueError, "give bandwidth"):
+            params.given("bandwidth", None, none)
+        del tables["detector"]["eiger"]["psf"]["fraction"]
+        with self.assertRaises(KeyError):  # a wing without its fraction
+            params.response(tables)
+
+    def test_tuple_options(self):
+        """A tuple-or-None option takes one or more values, or none for None."""
+
+        def stage(source: str, *, sensor: tuple | None = None, free: tuple = ("a", "b")) -> None:
+            """A stage."""
+
+        p = argparse.ArgumentParser()
+        params.add_options(p, stage)
+        g = vars(p.parse_args(["f", "--sensor", "111", "750", "--free", "a", "b", "c"]))
+        self.assertEqual(params.resolve(stage, g)[0], {"source": "f", "sensor": (111.0, 750.0), "free": ("a", "b", "c")})
+        g = vars(p.parse_args(["f", "--sensor", "none"]))
+        self.assertIsNone(params.resolve(stage, g)[0]["sensor"])
+
+
 class TestImaged11Files(unittest.TestCase):
     def test_import_export(self):
         """ImageD11's files to a parameter file and back: the same geometry, the wedge read back from the offsets."""
