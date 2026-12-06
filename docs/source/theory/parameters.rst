@@ -94,8 +94,22 @@ stage file that fitted them, and what it held fixed:
     centre = { value = [1121.071, 1065.974], unit = "px", su = [0.01, 0.01], source = "fitted" }
     correlation = [[1.0, 0.31, -0.12], [0.31, 1.0, 0.05], [-0.12, 0.05, 1.0]]  # distance, centre's two numbers
 
+The correlation is over the group's free numbers, in the order they are written (a list's in its order); ``held``
+names, by full name, what the fit kept fixed: a quantity, or one number of a list (``detector.eiger.pose.centre[1]``),
+whose ``su`` is then 0 (a quantity held whole has none).
+
 **Anri's rule:** a group goes together. A file that overrides some quantities of a group set by a file below it, but
-not all, is refused: a value is only as good as the values it was fitted with. On the command line one quantity of a
+not all, is refused: a value is only as good as the values it was fitted with.
+
+**What a calibration writes** (``python -m anri.calib params``): each table it freed as a group, all with the same
+``fitted`` and ``id``: the detector's pose (distance, centre and tilts, whole), and ``[beam]`` when it freed the
+wavelength. The correlation between two of its tables (the wavelength's with the distance, strong in a ring fit) is not
+written: the calibration file keeps the whole covariance. Started from an anri parameter file, it names that file as
+its base and writes nothing else, so the distortion, the mask and the offsets are the base's; started from ImageD11's,
+it writes the whole geometry: ``[gonio]`` (the instrument, its roles and offsets, with :math:`-y_0` on ``dty``),
+``[beam]`` and the detector. A free lattice scale is a new CIF (``[phases]``), written beside the file.
+
+**Code:** :func:`anri.calib.stages.write_params`. On the command line one quantity of a
 group may be overridden; the group's correlation is then dropped, and the stage logs it.
 
 Files and tiers

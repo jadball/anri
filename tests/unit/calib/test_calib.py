@@ -7,7 +7,7 @@ import numpy as np
 from anri.calib import fit
 from anri.crystal.lattice import lpars_to_B
 from anri.maths.rotation import random_rotations
-from tests.gonio import nscope_gonio
+from tests.gonio import nscope, nscope_gonio
 
 jax.config.update("jax_enable_x64", True)
 
@@ -310,6 +310,72 @@ class TestWriteCif(unittest.TestCase):
         self.assertEqual(back["space_group"], 227)
         self.assertEqual(io.lattice_from_cell(cell)[1], 227)
         self.assertTrue(parfile.endswith("pars.json"))
+
+    def test_write_params(self):
+        """A ring fit as a parameter file: its pose and wavelength as groups (su, correlation, what it held), the whole
+        geometry from ImageD11's start, and only the groups, on a base, from an anri start; read back, its geometry."""
+        import os
+        import tempfile
+
+        import h5py
+
+        import anri.io.imaged11 as io
+        from anri.calib.stages import write_params
+        from anri.io import params
+        from anri.io.provenance import read_provenance, write_provenance
+
+        free = ["distance", "y_center", "z_center", "wavelength"]
+        cov = np.diag([4.0, 1e-4, 4e-4, 1e-10])
+        cov[0, 3] = cov[3, 0] = 1.6e-5  # distance with wavelength: not written (two tables)
+        cov[1, 2] = cov[2, 1] = 1e-4 * 0.5 * 2  # y and z centres, correlation 0.5
+        pars = {**TRUE, "chi": 0.03}  # a ring fit keeps ImageD11's chi: anri's lab turns it into the tilt_x
+        with tempfile.TemporaryDirectory() as tmp:
+            start = io.write_pars(os.path.join(tmp, "start"), TRUE, {})
+
+            def rings_file(name: str, parfile: str) -> str:
+                path = os.path.join(tmp, name)
+                with h5py.File(path, "w") as h:
+                    write_provenance(h, "rings", None, {}, {"parfile": parfile, "phase": "Si", "space_group": 227,
+                                                            "lattice": [5.43] * 3 + [90.0] * 3})  # fmt: skip
+                    g = h.create_group("geometry")
+                    for k, v in {**pars, "lattice_scale": 1.0}.items():
+                        g.attrs[k] = v
+                    h["free"] = np.array(free, dtype="S")
+                    h["cov"] = cov
+                return path
+
+            first = rings_file("a_rings.h5", start)
+            with self.assertRaises(ValueError):
+                write_params(first, os.path.join(tmp, "x.toml"))  # ImageD11's start: the detector is named
+            whole = write_params(first, os.path.join(tmp, "a.toml"), "eiger")
+            tables = params.load(whole)["tables"]
+            pose = tables["detector"]["eiger"]["pose"]
+            self.assertEqual(pose["group"]["fitted"], os.path.abspath(first))
+            self.assertEqual(pose["group"]["id"], read_provenance(first)["id"])
+            self.assertEqual(pose["group"]["held"], ["detector.eiger.pose.tilts[0]", "detector.eiger.pose.tilts[1]",
+                                                     "detector.eiger.pose.tilts[2]"])  # fmt: skip
+            self.assertEqual(pose["distance"]["su"], 2.0)
+            self.assertEqual(pose["centre"]["su"], [0.02, 0.01])  # z, y
+            self.assertNotIn("su", pose["tilts"])  # held whole
+            np.testing.assert_allclose(pose["correlation"], [[1, 0, 0], [0, 1, 0.5], [0, 0.5, 1]], atol=1e-15)
+            self.assertEqual(tables["beam"]["wavelength"]["su"], 1e-5)
+            got = params.load_geometry(whole)["pars"]
+            _, want = io.gonio_from_pars(pars, nscope(), "rot", "dty")  # chi turned into the tilt_x
+            self.assertEqual({k: got[k] for k in TRUE if k not in ("wedge",)}, {k: want[k] for k in TRUE if k != "wedge"})
+            # from that file: only the groups, on it as the base
+            second = rings_file("b_rings.h5", whole)
+            on_top = write_params(second, os.path.join(tmp, "b.toml"))
+            with open(on_top) as f:
+                text = f.read()
+            self.assertIn('base = ["a.toml"]', text)
+            self.assertEqual(sorted(params.tomllib.loads(text)), ["base", "beam", "detector"])
+            self.assertEqual(params.load(on_top)["tables"]["detector"]["eiger"]["pose"]["group"]["fitted"],
+                             os.path.abspath(second))  # fmt: skip
+            with self.assertRaises(FileExistsError):
+                write_params(second, on_top)
+            from anri.index.stages import _pars_source
+
+            self.assertEqual(_pars_source(on_top, print), os.path.abspath(second))  # the histogram's source
 
 
 if __name__ == "__main__":

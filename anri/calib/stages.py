@@ -598,10 +598,7 @@ def write_pars(calib_file: str, folder: str) -> str:
     names the calibration file, so that the indexer's histogram stage, given it, records the calibration as its
     source (:func:`anri.io.imaged11.write_pars`). Returns the path of ``pars.json``.
     """
-    import tempfile
-
     import anri.io.imaged11 as io
-    import anri.io.phases as io_phases
 
     r = read_provenance(calib_file)["resolved"]
     with h5py.File(calib_file, "r") as h:
@@ -610,21 +607,145 @@ def write_pars(calib_file: str, folder: str) -> str:
     a = np.asarray(r["lattice"], float) * np.r_[scale, scale, scale, 1.0, 1.0, 1.0]
     name = r["phase"]
     path = io.write_pars(folder, geometry, {name: io.cell_from_lattice(a, int(r["space_group"]))}, source=calib_file)
-    # the phase as read: the calibration's own provenance (rings), else its histogram stage's (fit)
+    _write_cif(calib_file, name, a, folder)
+    return path
+
+
+def _write_cif(calib_file: str, name: str, lattice: np.ndarray, folder: str) -> str | None:
+    """Write the phase's CIF at a calibrated lattice in folder, if the phase came from a CIF; return its path or None.
+
+    The phase as read: the calibration's own provenance (rings), else its histogram stage's (fit).
+    """
+    import tempfile
+
+    import anri.io.phases as io_phases
+
+    read: dict = {}
     for f in chain(calib_file):
         with h5py.File(f, "r") as h:
             read = io_phases.read(h)
         if name in read:
             break
     ph = read.get(name)
-    if ph is not None and ph["kind"] == "cif":
-        with tempfile.TemporaryDirectory() as tmp:
-            src = os.path.join(tmp, f"{name}.cif")
-            with open(src, "w") as f:
-                f.write(ph["text"])
-            io_phases.write_cif(src, os.path.join(folder, f"{name}.cif"), a,
-                                f"written by anri from {ph['file']} (sha256 {ph['sha256']}), lattice scaled by "
-                                f"{os.path.abspath(calib_file)}")  # fmt: skip
+    if ph is None or ph["kind"] != "cif":
+        return None
+    out = os.path.join(folder, f"{name}.cif")
+    with tempfile.TemporaryDirectory() as tmp:
+        src = os.path.join(tmp, f"{name}.cif")
+        with open(src, "w") as f:
+            f.write(ph["text"])
+        io_phases.write_cif(src, out, lattice,
+                            f"written by anri from {ph['file']} (sha256 {ph['sha256']}), lattice scaled by "
+                            f"{os.path.abspath(calib_file)}")  # fmt: skip
+    return out
+
+
+# a free parameter of the fit, as (table, quantity, index into its value or None) of a parameter file
+_FREE_AT = {"distance": ("pose", "distance", None), "z_center": ("pose", "centre", 0), "y_center": ("pose", "centre", 1),
+            "tilt_x": ("pose", "tilts", 0), "tilt_y": ("pose", "tilts", 1), "tilt_z": ("pose", "tilts", 2),
+            "wavelength": ("beam", "wavelength", None)}  # fmt: skip
+
+
+def write_params(calib_file: str, path: str, detector: str | None = None) -> str:
+    """Write a calibration (:func:`stage_fit` or :func:`stage_rings`) as an anri parameter file (:ref:`theory_parameters`).
+
+    Each table it freed is a group (the detector's pose, whole; ``[beam]`` if it freed the wavelength), with the
+    ``su`` of its free numbers, their correlation, and what the fit held. Started from an anri parameter file, the file
+    names it as its base and writes nothing else; started from ImageD11's, it writes the whole geometry (``[gonio]``
+    for a :func:`stage_fit`, with the histogram's instrument, roles and offsets and -y0 on ``dty``). A free lattice
+    scale is written as a CIF beside it (:func:`write_pars`), named in ``[phases]``.
+
+    Parameters
+    ----------
+    calib_file
+        The calibration
+    path
+        The parameter file to write (``.toml``); refused if it exists
+    detector
+        The detector's name: by default the start's (an anri parameter file's), needed for ImageD11's
+
+    Returns
+    -------
+    str
+        path
+    """
+    import json
+
+    import anri.io.imaged11 as io
+    from anri.geom import instrument as instrument_mod
+    from anri.io import params
+
+    if os.path.exists(path):
+        msg = f"{path} exists: not overwritten"
+        raise FileExistsError(msg)
+    prov = read_provenance(calib_file)
+    r = prov["resolved"]
+    with h5py.File(calib_file, "r") as h:
+        geometry = {k: (v.item() if hasattr(v, "item") else v) for k, v in h["geometry"].attrs.items()}
+        free = [x.decode() for x in h["free"][()]]
+        cov = np.asarray(h["cov"][()], np.float64)
+    start = str(r["parfile"])
+    anri_start = start.endswith(".toml")
+    if anri_start:
+        detector = detector or params.load_geometry(start)["detector"]
+    if detector is None:
+        msg = f"the calibration started from ImageD11's {start}: give the detector's name"
+        raise ValueError(msg)
+    # the detector in anri's lab: a ring fit keeps ImageD11's chi (in its tilt_x here), a scan's fit has none
+    imported = io.import_pars(geometry, "um", detector)
+    det = imported["detector"][detector]
+    tables: dict = {}
+    if not anri_start:
+        tables = {"beam": imported["beam"], "detector": {detector: det}}
+        if prov["stage"] == "calib":  # the scan's goniometer, from its histogram stage
+            hist = next(f for f in chain(calib_file) if read_provenance(f)["stage"] == "histogram")
+            o = read_provenance(hist)["options"]
+            gonio = read_gonio(calib_file)
+            inst = gonio["instrument"]
+            offsets = {k: params.quantity(v, "deg" if inst["stages"][instrument_mod.index(inst, k)]["kind"] == "rotation"
+                                          else "um", "imported") for k, v in gonio["offsets"].items()}  # fmt: skip
+            offsets[gonio["dty"]] = params.quantity(-float(r["y0"]), "um", "imported")
+            name = o["instrument"] if o["instrument"] in instrument_mod.INSTRUMENTS else os.path.abspath(o["instrument"])
+            tables["gonio"] = {"instrument": name, "omega": gonio["omega"], "dty": gonio["dty"], "offsets": offsets}
+    # the fitted groups: the pose whole, if any of it was free; the beam, if its wavelength was
+    groups = {}
+    if any(k in free for k, at in _FREE_AT.items() if at[0] == "pose"):
+        groups["pose"] = {k: {**q, "source": "fitted"} for k, q in det["pose"].items()}
+    if "wavelength" in free:
+        groups["beam"] = {"wavelength": params.quantity(float(geometry["wavelength"]), "angstrom", "fitted")}
+    sig = np.sqrt(np.diag(cov))
+    held = [k for k in _FREE_AT if k not in free]
+    held_names = [f"beam.{q}" if t == "beam" else f"detector.{detector}.pose.{q}" + ("" if i is None else f"[{i}]")
+                  for t, q, i in (_FREE_AT[k] for k in held)]  # fmt: skip
+    record = {"fitted": os.path.abspath(calib_file), "id": prov["id"], "held": held_names}
+    for t, g in groups.items():
+        order = [k for k in free if k in _FREE_AT and _FREE_AT[k][0] == t]  # its free numbers, in the order written
+        order.sort(key=lambda k: (list(g).index(_FREE_AT[k][1]), _FREE_AT[k][2] or 0))
+        for name, q in g.items():
+            nums = [k for k in _FREE_AT if _FREE_AT[k][:2] == (t, name)]
+            if not any(k in free for k in nums):
+                continue  # held whole: no su
+            su = [float(sig[free.index(k)]) if k in free else 0.0 for k in nums]
+            q["su"] = su if isinstance(q["value"], list) else su[0]
+        idx = [free.index(k) for k in order]
+        corr = cov[np.ix_(idx, idx)] / np.outer(sig[idx], sig[idx])
+        groups[t] = {"group": record, **g, "correlation": corr.tolist()}
+    if "pose" in groups:
+        tables.setdefault("detector", {}).setdefault(detector, {})["pose"] = groups["pose"]
+    if "beam" in groups:
+        tables["beam"] = groups["beam"]
+    if "lattice" in free:
+        scale = float(geometry["lattice_scale"])
+        a = np.asarray(r["lattice"], float) * np.r_[scale, scale, scale, 1.0, 1.0, 1.0]
+        cif = _write_cif(calib_file, r["phase"], a, os.path.dirname(os.path.abspath(path)))
+        if cif is not None:
+            tables["phases"] = {r["phase"]: cif}
+    folder = os.path.dirname(os.path.abspath(path))
+    head = f"# written by anri from the calibration {os.path.abspath(calib_file)}"
+    if anri_start:  # what it did not fit: the start's
+        head += "\nbase = [" + json.dumps(os.path.relpath(start, folder)) + "]"
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(params.dumps_tables(params.relative(tables, folder), head))
     return path
 
 

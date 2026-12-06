@@ -482,12 +482,18 @@ def open_dataset(
 def _pars_source(parfile: str, log: Callable) -> str | None:
     """Return the stage file (e.g. a calibration) a pars.json was written from, if it is there and unchanged.
 
+    For an anri parameter file, the stage that fitted its detector's pose (its group's ``fitted``).
+
     The histogram stage records it as its source, so that the chain (:func:`anri.io.provenance.show`) goes back
     through the calibration to its dataset. A file moved or remade since is logged and not linked.
     """
     import anri.io
 
-    src = anri.io.imaged11.read_pars_source(parfile)
+    if parfile.endswith(".toml"):  # an anri parameter file: the calibration that fitted its detector's pose
+        group = anri.io.params.detector(anri.io.params.load(parfile)["tables"])[1].get("pose", {}).get("group")
+        src = None if group is None else {"file": group["fitted"], "id": group["id"]}
+    else:
+        src = anri.io.imaged11.read_pars_source(parfile)
     if src is None:
         return None
     if not os.path.exists(src["file"]):

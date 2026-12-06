@@ -4,6 +4,7 @@
     python -m anri.calib fit <..._fit.h5> [options]      -> <...>_calib.h5
     python -m anri.calib pars <..._calib.h5> <folder>    ImageD11 parameter files (geometry.par, <phase>.par,
                                                          pars.json) and <phase>.cif at the calibrated lattice
+    python -m anri.calib params <..._calib.h5> <out.toml> an anri parameter file: the fitted groups (and the CIF)
     python -m anri.calib show <any stage file> [--log]   how it was made, back to the dataset
 
 rings fits the distance, beam centre, tilt_y and tilt_z to a known phase's powder rings (ImageD11's powder
@@ -116,6 +117,11 @@ def parser() -> argparse.ArgumentParser:
     w.add_argument("source", help="calibration file")
     w.add_argument("folder", help="where to write geometry.par, <phase>.par, pars.json and <phase>.cif")
 
+    q = sub.add_parser("params", help="write a calibration as an anri parameter file (TOML): its fitted groups")
+    q.add_argument("source", help="calibration file")
+    q.add_argument("out", help="the parameter file to write (.toml)")
+    q.add_argument("--detector", help="the detector's name (default: the start's; needed if it was ImageD11's)")
+
     s = sub.add_parser("show", help="how a stage file was made, all the way back to the dataset")
     s.add_argument("file")
     s.add_argument("--log", action="store_true", help="also print what each stage logged")
@@ -134,6 +140,11 @@ def main() -> None:
         from anri.io.provenance import show
 
         print(show(args.file, log=args.log))
+        return
+    if args.command == "params":
+        from anri.calib.stages import write_params
+
+        print(write_params(args.source, args.out, args.detector))
         return
     if args.command == "pars":
         from anri.calib.stages import write_pars
