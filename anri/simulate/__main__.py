@@ -9,6 +9,9 @@ A dataset is simulated in three stages, each a subcommand that writes one HDF5 f
     python -m anri.simulate run <map> <pars> <analysisroot> <sample> <dataset> [options]   all three
     python -m anri.simulate show <any stage file> [--log]                  how it was made
 
+``--params`` names an anri parameter file: its ``[gonio]`` instrument and roles, its ``[phases]``, and the file itself
+as the geometry (in place of ``<pars>``) if it has ``[beam]`` or ``[detector]``.
+
 The map is an ImageD11 TensorMap (every phase in it), the entries ``python -m anri.index populations`` writes, or a
 grain map (``anri.fwd.render.grain_entries``, e.g. from DCT). ``--beam box`` lights the whole sample at once: one row.
 Rows are independent: split them between jobs with ``render --rows``, then ``assemble`` gathers every part made from
@@ -76,11 +79,12 @@ def _prepare_options(p: argparse.ArgumentParser) -> None:
                    "absorption length and thickness (um): spots smeared outward by where photons stop (e.g. 111 750: "
                    "CdTe at 43.6 keV)")  # fmt: skip
     p.add_argument("--pol-factor", type=float, default=1.0, help="degree of horizontal polarisation (default 1)")
-    p.add_argument("--instrument", required=True, help="the station's instrument: ESRF_ID11_NSCOPE, ESRF_ID11_TDXRD, ESRF_ID03, or the path "
-                   "of an instrument file (never inferred)")  # fmt: skip
-    p.add_argument("--omega", required=True, help="the name of its stage the scan turns (e.g. rot, diffrz)")
-    p.add_argument("--dty", required=True, help="the name of its stage that moves the sample across the beam (e.g. dty, "
-                   "diffty)")  # fmt: skip
+    p.add_argument("--params", help="an anri parameter file: its [gonio] instrument, omega and dty, its [phases], and "
+                   "itself as the geometry if it has [beam] or [detector]; the command line wins over it")  # fmt: skip
+    p.add_argument("--instrument", help="the station's instrument: ESRF_ID11_NSCOPE, ESRF_ID11_TDXRD, ESRF_ID03, or "
+                   "the path of an instrument file (never inferred; or --params's [gonio])")  # fmt: skip
+    p.add_argument("--omega", help="the name of its stage the scan turns (e.g. rot, diffrz)")
+    p.add_argument("--dty", help="the name of its stage that moves the sample across the beam (e.g. dty, diffty)")
     p.add_argument("--y0", type=float, help="dty where the rotation axis is in the beam (default: --dataset's, else 0)")
     p.add_argument("--omega-range", type=float, nargs=2, default=(0.0, 180.0), help="rotation, deg (default 0 180)")
     p.add_argument("--omega-step", type=float, default=0.05, help="frame width, deg (default 0.05)")
@@ -131,7 +135,8 @@ def parser() -> argparse.ArgumentParser:
     inputs = argparse.ArgumentParser(add_help=False)
     inputs.add_argument("map", help="an ImageD11 TensorMap (.h5), python -m anri.index's _entries.npz, or a grain "
                         "map .npz (anri.fwd.render.grain_entries)")  # fmt: skip
-    inputs.add_argument("pars", nargs="?", help="ImageD11 geometry: a .par file or pars.json (default: --dataset's)")
+    inputs.add_argument("pars", nargs="?", help="the geometry: an anri parameter file (.toml) or ImageD11's .par or "
+                        "pars.json (default: --params's, else --dataset's)")  # fmt: skip
     dataset = argparse.ArgumentParser(add_help=False)
     for a in ("analysisroot", "sample", "dataset"):
         dataset.add_argument(a)
@@ -168,8 +173,36 @@ def parser() -> argparse.ArgumentParser:
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
-    """Parse the command line (default: ``sys.argv``)."""
-    return parser().parse_args(argv)
+    """Parse the command line (default: ``sys.argv``), with the shared parts of ``--params`` where it gives none.
+
+    Those are ``[gonio]``'s instrument, omega and dty, ``[phases]``, and the file itself as the geometry if it has a
+    ``[beam]`` or ``[detector]`` table (:func:`anri.io.params.stage_table`'s rules). The stages' own tables are not
+    read here: give their options on the command line.
+    """
+    p = parser()
+    args = p.parse_args(argv)
+    if args.command not in ("prepare", "run"):
+        return args
+    if args.params:
+        from anri.io import params
+
+        tables, _ = params.read(args.params, log=log)
+        other = set(tables) - set(params.SHARED) - set(params.EXPERIMENT)
+        if other:
+            p.error(f"{args.params}: tables {sorted(other)} are not read by python -m anri.simulate (only "
+                    f"{list(params.SHARED)} and {list(params.EXPERIMENT)}): give the stages' options here")  # fmt: skip
+        gonio = tables.get("gonio") or {}
+        for name in params.GONIO_OPTIONS:
+            if getattr(args, name) is None:
+                setattr(args, name, gonio.get(name))
+        if args.pars is None and ("beam" in tables or "detector" in tables):
+            args.pars = os.path.abspath(args.params)
+        if args.phases is None and tables.get("phases"):
+            args.phases = tables["phases"]
+    missing = [f"--{name}" for name in ("instrument", "omega", "dty") if getattr(args, name) is None]
+    if missing:
+        p.error(f"give {', '.join(missing)} (or --params with [gonio]): never inferred")
+    return args
 
 
 def main() -> None:

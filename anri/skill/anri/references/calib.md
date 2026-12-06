@@ -15,6 +15,7 @@ python -m anri.index filter <..._search.h5>
 python -m anri.index fit <..._filter.h5> --refine-to 0 --levels 0          # the grid's orientations
 python -m anri.calib fit <..._fit.h5>                                      # -> <...>_calib.h5
 python -m anri.calib pars <..._calib.h5> <folder>                          # the calibrated pars.json
+python -m anri.calib params <..._calib.h5> <calib.toml>                    # or as an anri parameter file
 python -m anri.calib show <any stage file> --log
 ```
 
@@ -95,6 +96,10 @@ indexer's run and fit; `pars.json` names the file it was written from, so the in
 rings into the chain), the `pars.json` written from it (`anri.calib.stages.write_pars`, as `python -m anri.calib
 pars`, with the phase's CIF at the calibrated lattice beside it when the lattice scale was free), the free parameters
 with their errors, the
-residual and strain-left checks above, and any `WARNING` in the log. Then index again with the new `pars.json`
+residual and strain-left checks above, and any `WARNING` in the log. `python -m anri.calib params` writes the
+calibration as an anri parameter file instead (`anri.calib.stages.write_params`): the detector's pose (and the
+wavelength, if free) as fitted groups with their su and correlation, on the start's parameter file as its base, or
+the whole geometry if the start was ImageD11's (then `--detector` names the detector); index with it as `--parfile`,
+and the histogram links the calibration as its source. Then index again with the new `pars.json`
 (`--parfile`), and its `<phase>.cif` in `[phases]` if the lattice scale was free: the map was made with the old
 geometry.

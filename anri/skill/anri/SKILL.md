@@ -70,7 +70,14 @@ python -m anri.index populations <sample>_<dataset>_fit.h5          # -> ..._pop
 ```
 
 The dataset is ImageD11's layout: `{analysisroot}/{sample}/{sample}_{dataset}/{sample}_{dataset}_dataset.h5`, with
-the geometry from its `pars.json` (`--parfile`). The goniometer is never read from the files: ask the human which
+the geometry from its `pars.json` (`--parfile`), or from an anri parameter file (`--parfile block.toml`, or
+`--params block.toml` when it has `[beam]` or `[detector]`): its `[beam]`, its detector's table (pose, pixel size,
+o-matrix, distortion `spatial`, `mask`) and the stages' offsets `[gonio.offsets]`, the `dty` stage's offset being
+-y0. From an anri file the DataSet's distortion files and mask are not read, and its y0 only where the file gives no
+offset on `dty`. Convert ImageD11's files once with `python -m anri.io import pars.json --length-unit um --detector
+eiger --instrument ESRF_ID11_NSCOPE --omega rot --dty dty --dataset <..._dataset.h5> --out block.toml` (ask the human
+for the length unit, never guess it; `--centre-offset` for a pyFAI corner file), and back with `python -m anri.io
+export`. The goniometer is never read from the files: ask the human which
 station measured the scan and give its instrument and the names of the stages the scan turns and moves across the
 beam, `--instrument ESRF_ID11_NSCOPE --omega rot --dty dty` (TDXRD: `--omega diffrz --dty diffty`; ID03: `--omega omega
 --dty diffty`; or an instrument file). ImageD11's wedge and chi become that instrument's offsets, and every stage

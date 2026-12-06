@@ -19,8 +19,8 @@ import shlex
 import sys
 
 
-def main(argv: list[str] | None = None) -> None:
-    """Run the command line."""
+def parser() -> argparse.ArgumentParser:
+    """Build the command line, one subcommand per conversion."""
     p = argparse.ArgumentParser(prog="python -m anri.io", description=__doc__.split("\n\n")[0])
     sub = p.add_subparsers(dest="command", required=True)
     i = sub.add_parser("import", help="ImageD11's pars.json or .par to an anri parameter file")
@@ -40,7 +40,17 @@ def main(argv: list[str] | None = None) -> None:
     e.add_argument("--detector", help="the detector to write (default: the only one)")
     e.add_argument("--wavelength-unit", default="angstrom", help="the unit to write the wavelength in")
     e.add_argument("--out", required=True, help="the folder to write pars.json and the .par files in")
-    args = p.parse_args(argv)
+    return p
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    """Parse the command line (default: ``sys.argv``)."""
+    return parser().parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> None:
+    """Run the command line."""
+    args = parse_args(argv)
 
     from anri.io import imaged11, params
 

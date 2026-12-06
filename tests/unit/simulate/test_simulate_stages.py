@@ -127,6 +127,27 @@ class TestCommandLine(unittest.TestCase):
         self.assertEqual((args.dataset, args.input_dataset), ("out_name", "in.h5"))
         self.assertEqual(parse_args(["prepare", *CLI_ROLES, "map.npz", "--dataset", "in.h5"]).input_dataset, "in.h5")
 
+    def test_params(self):
+        """--params gives the roles, the phases and itself as the geometry where the command line gives none."""
+        from anri.simulate.__main__ import parse_args
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "block.toml")
+            with open(path, "w") as f:
+                f.write('[gonio]\ninstrument = "ESRF_ID11_TDXRD"\nomega = "diffrz"\ndty = "diffty"\n'
+                        '[beam]\nwavelength = { value = 0.2, unit = "angstrom" }\n[phases]\nFe = "Fe.cif"\n')  # fmt: skip
+            args = parse_args(["prepare", "map.npz", "--params", path])
+            self.assertEqual((args.instrument, args.omega, args.dty, args.pars, args.phases),
+                             ("ESRF_ID11_TDXRD", "diffrz", "diffty", path, {"Fe": os.path.join(tmp, "Fe.cif")}))  # fmt: skip
+            args = parse_args(["prepare", "map.npz", "g.par", "--params", path, "--omega", "rot"])  # the command line wins
+            self.assertEqual((args.omega, args.pars), ("rot", "g.par"))
+            with open(path, "a") as f:
+                f.write("[prepare]\ndensity = 2.0\n")
+            with self.assertRaises(SystemExit):
+                parse_args(["prepare", "map.npz", "--params", path])  # a stage's table: not read here
+        with self.assertRaises(SystemExit):
+            parse_args(["prepare", "map.npz", "g.par"])  # no roles
+
 
 class TestRenderStages(unittest.TestCase):
     def test_prepare_render_assemble(self):

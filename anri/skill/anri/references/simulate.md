@@ -20,7 +20,9 @@ grain_ubi, step), voxel_size=step, lattice=..., space_group=..., phase=...)`, 4 
 "grain_ubi"); a TensorMap whose grains each have one UBI is read as one too, but its whole UBI map is read to check
 that. It assumes no orientation spread and one strain per grain, so use it only where that holds. Render it with
 `--splat`, and a box beam's rotation with `--frames-per-call` (e.g. 100).
-`<pars>` is an ImageD11 `.par` file or `pars.json`.
+`<pars>` is an anri parameter file (`.toml`) or ImageD11's `.par` or `pars.json`. `--params <file.toml>` gives its
+`[gonio]` instrument and roles, its `[phases]`, and the file itself as `<pars>` if it has `[beam]` or `[detector]`;
+the command line wins over it, and stage tables (`[prepare]`) are refused.
 
 ## Choices
 
