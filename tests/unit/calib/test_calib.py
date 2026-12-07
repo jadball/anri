@@ -310,6 +310,13 @@ class TestChain(unittest.TestCase):
             self.assertEqual((run.command, run.parfile, run.outdir, run.levels), ("run", parfile, tmp, 0))
             fit_cmd = calib_cli.parse_args(shlex.split(cmds[3])[3:])
             self.assertEqual((fit_cmd.command, fit_cmd.source), ("fit", source))
+            # parameters written as an anri parameter file: remade by params, to that file
+            toml = os.path.join(tmp, "si.toml")
+            with h5py.File(os.path.join(tmp, "si_x_histogram.h5"), "a") as h:
+                h["provenance/resolved"].attrs["parfile"] = toml
+            cmds = commands(calib_file)
+            self.assertEqual(shlex.split(cmds[1])[3:], ["params", rings_file, toml])
+            self.assertEqual(calib_cli.parse_args(shlex.split(cmds[1])[3:]).out, toml)
             # remade since the parameters were written: not linked
             with h5py.File(rings_file, "w") as h:
                 write_provenance(h, "rings", None, {}, {})

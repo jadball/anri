@@ -4,6 +4,7 @@ import jax.numpy as jnp
 import numpy as np
 import sympy as sp
 
+from tests.gonio import nscope_frame
 from tests.theory.common import (
     EPS,
     agree,
@@ -225,7 +226,9 @@ def _system_case() -> tuple:
     w = np.asarray([[[1.3, 0.7, 2.1]]])
     ring_j = np.asarray([0, 1, 1], np.int32)
     pos = np.asarray([[3.3, -2.1, 0.0]])
-    scan = {"y0": 0.4, "dty0": -6.0, "ystep": 1.0, "n_rows": 13, "om0": 0.0}
+    with float64():  # the frame's arrays in float64, as the rest of the case
+        frame = nscope_frame(y0=0.4)
+    scan = {"y0": 0.4, "frame": frame, "dty0": -6.0, "ystep": 1.0, "n_rows": 13, "om0": 0.0}
     return eta, om, use, w, ring_j, pos, scan, (1.0, 1.0, 360, 360)
 
 
@@ -351,7 +354,7 @@ def test_predictions_code():
     U = np.asarray([evaluate(cayley(sp.Matrix([sp.Rational(a, 10), sp.Rational(b, 10), sp.Rational(c, 10)])), {})
                     for a, b, c in ((1, 2, 3), (-3, 1, 2), (2, -2, 1))], np.float32)  # fmt: skip
     rings = {"hkls": np.array([[1, 1, 0], [2, 0, 0], [2, 1, 1]], float), "F2": np.array([1.2, 0.8, 1.0])}
-    geom = {"wavelength": 0.3, "k_in_lab": jnp.array([1.0, 0, 0]), "wedge": 0.0, "chi": 0.0, "pol_factor": 0.9}
+    geom = {"wavelength": 0.3, "k_in_lab": jnp.array([1.0, 0, 0]), "frame": nscope_frame(), "pol_factor": 0.9}
     e, o, u, w = (np.asarray(a) for a in predictions(U, B, rings, geom, 0.2, qc=4))
     pe, po, pok, plp = (
         np.asarray(a)[:3]

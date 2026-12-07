@@ -249,7 +249,8 @@ def stage_prepare(
         ``[phases]``), one for each of the map's phases, by the map's names: each phase's lattice (the reference the
         written parameters record), space group, ``|F|^2`` and attenuation come from its CIF, and the map's own
         lattice is only logged beside it (its UBIs, the sample, are unchanged). A ``.par`` may stand in for a
-        missing CIF. Default: the map's own lattices and space groups, ``|F|^2 = 1`` and no attenuation (warned)
+        missing CIF. Default: ``pars_file``'s ``[phases]``, else the map's own lattices and space groups, ``|F|^2 = 1``
+        and no attenuation (warned)
     convergence
         (horizontal, vertical) standard deviation of the beam's direction, rad, set by the focusing optics
         (default: the parameter file's ``[beam] convergence``; one of the two is needed)
@@ -367,11 +368,10 @@ def stage_prepare(
     beam_fwhm = io_params.given("fwhm", beam_fwhm, resp, log)
     if beam == "box":
         beam_size = tuple(io_params.given("size", None if beam_size is None else tuple(beam_size), resp, log))
-    if det_shape is None:
-        det_shape = resp.get("shape") or frame_shape
-        if det_shape is None:
-            det_shape = io_params.given("shape", None, resp)  # refused, naming it
-    det_shape = (int(det_shape[0]), int(det_shape[1]))
+    if det_shape is None and resp.get("shape") is None:
+        det_shape = frame_shape  # else the file's, or refused, naming it
+    shape = io_params.given("shape", None if det_shape is None else tuple(det_shape), resp)
+    det_shape = (int(shape[0]), int(shape[1]))
     if frame_shape is not None and det_shape != frame_shape:
         msg = f"the detector's shape {det_shape} is not the scan_dataset's frames' {frame_shape}"
         raise ValueError(msg)
@@ -390,6 +390,7 @@ def stage_prepare(
     table = io_phases.parse(phases)
     if table is not None:
         options["phases"] = {k: os.path.abspath(v) for k, v in table.items()}
+    table = table if table is not None else io_phases.parse(geometry["phases"])  # as given, else the file's
     if beam_z is not None and (beam != "box" or layer is not None):
         msg = "beam_z is for a box beam lower than the map, and no layer"
         raise ValueError(msg)
@@ -402,7 +403,7 @@ def stage_prepare(
             msg = f"layer {layer}: the map has layers 0 to {len(heights) - 1}"
             raise ValueError(msg)
         z_range = (heights[layer] - voxel / 4, heights[layer] + voxel / 4)
-    elif beam_z is not None:  # the voxels the beam's flat top and its blurred edges reach
+    elif beam_z is not None and beam_size is not None:  # a box beam (checked above): the voxels its edges reach
         reach = beam_size[1] / 2 + 3 * beam_fwhm + voxel / 2
         z_range = (beam_z - reach, beam_z + reach)
     map_phases, voxel = read_map(map_file, z_range)

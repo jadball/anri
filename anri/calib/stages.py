@@ -370,7 +370,7 @@ def stage_rotation(
     log(f"{len(pk['sc'])} peaks from {pks_file}; phase {phase} {np.round(lpars, 6).tolist()}, space group {sg}")
 
     # the notebook's indexing: the strongest peaks of each ring, ImageD11's indexer
-    ipars = {**g["pars"], **io.cell_from_lattice(list(lpars), sg)}
+    ipars = {**g["pars"], **io.cell_from_lattice(lpars, sg)}
     cf = ImageD11.columnfile.colfile_from_dict({"sc": pk["sc"], "fc": pk["fc"], "omega": pk["omega"],
                                                 "sum_intensity": pk["intensity"], "Number_of_pixels": pk["npix"]})  # fmt: skip
     for k, v in ipars.items():
@@ -1025,9 +1025,9 @@ def commands(path: str) -> list[str]:
     """Return the commands that remake a rings or calibration file and every file before it, from the dataset, in order.
 
     A calibration's chain runs back through the indexer to the parameters it indexed with: when those were written
-    by ``python -m anri.calib pars`` (:func:`write_pars`), the indexer's histogram stage records the rings or
-    calibration file they came from as its source. So a calibration made from powder rings gives four commands:
-    ``rings``, ``pars``, the indexer's ``run`` (:func:`anri.index.stages.run_command`, with ``--outdir`` where its
+    by ``python -m anri.calib params`` (:func:`write_params`, an anri parameter file) or ``pars`` (:func:`write_pars`,
+    ImageD11's), the indexer's histogram stage records the rings or calibration file they came from as its source. So a
+    calibration made from powder rings gives four commands: ``rings``, ``params`` (or ``pars``), the indexer's ``run`` (:func:`anri.index.stages.run_command`, with ``--outdir`` where its
     files are) and ``fit``.
 
     Parameters
@@ -1048,7 +1048,10 @@ def commands(path: str) -> list[str]:
             out.append(run_command(f))
             if after == "histogram":  # its parameters, which the indexer read
                 parfile = read_provenance(files[i + 1])["resolved"]["parfile"]
-                out.append(shlex.join(["python", "-m", "anri.calib", "pars", f, os.path.dirname(parfile)]))
+                if parfile.endswith(".toml"):  # an anri parameter file (python -m anri.calib params)
+                    out.append(shlex.join(["python", "-m", "anri.calib", "params", f, parfile]))
+                else:  # ImageD11's files (python -m anri.calib pars)
+                    out.append(shlex.join(["python", "-m", "anri.calib", "pars", f, os.path.dirname(parfile)]))
         elif after is None or after in ("rings", "calib"):  # the last file of an indexer's run
             out.append(f"{index_command(f)} --outdir {shlex.quote(os.path.dirname(os.path.abspath(f)))}")
     return out

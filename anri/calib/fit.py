@@ -464,6 +464,9 @@ def calibrate(peaks: dict, ubi: np.ndarray, grid_o: np.ndarray, grid_w: np.ndarr
             rounds.append(rounds[-1])
             extra_rounds -= 1
         rnd += 1
+    if sub is None:
+        msg = "give at least one tolerance"
+        raise ValueError(msg)
     matched = {"index": keep, "orient": sub["orient"], "hkl": sub["hkl"], "origin": sub["origin"],
                "branch": sub["branch"], "residual": d}  # fmt: skip
     return {"pars": pars, "ubi": ubi, "cov": cov, "free": free, "sig": sig, "matched": matched, "moved": moved}
@@ -728,6 +731,9 @@ def calibrate_grains(peaks: dict, ubi: np.ndarray, t: np.ndarray, pars: dict, fr
             rounds.append(rounds[-1])
             extra_rounds -= 1
         rnd += 1
+    if sub is None:
+        msg = "give at least one tolerance"
+        raise ValueError(msg)
     matched = {"index": keep, "orient": sub["orient"], "hkl": sub["hkl"], "origin": sub["origin"],
                "branch": sub["branch"], "residual": d}  # fmt: skip
     return {"pars": pars, "ubi": ubi, "t": t, "cov": cov, "free": free, "sig": sig, "matched": matched, "moved": moved}
