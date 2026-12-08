@@ -625,6 +625,16 @@ only its variance: a Gaussian of the same variance differs in its fourth cumulan
 variance :math:`v`), ~:math:`10^{-3}` px⁴ in a spot's radial profile at 25°, which a spot of :math:`10^7` counts
 measures to ~:math:`10^{-4}`.
 
+**Measured:** on a simulated 100 µm Si cube at 72 keV, tilted on the axis (90 spots over 90° of omega, ~10⁷ counts
+each, rendered from a 2 µm grid of sources in a beam of sd 1 µm, so not from this model), the fit from a start far off
+(bandwidth, convergences and point spread off by 30-100 %, a flat 100 µm chord) reaches the same optimum as from the
+truth: every shared parameter within 0.2 % of it, the chord within ~4 % at each knot, a half deviance of 42,606 on
+88,711 cells (the counts' own), correlations at most 0.77 among the shared parameters and 0.3 with any knot. The
+information is ample: standard errors ~0.03 % on the beam's and the point spread's parameters, ~0.5-1 % on each of 7
+knots. The remaining offsets from the truth are several standard errors (the knots' linear interpolation of the cube's
+kinked chord, and the simulation's discrete sources); 13 knots lower the half deviance by 41, so on real data compare
+two knot counts. No tie between omega and omega + 180° (Friedel pairs) is needed.
+
 Its unknowns are shared, the beam's :math:`\sigma_\delta, \sigma_y, \sigma_z` (in :math:`R`, through
 :func:`anri.fwd.render._peak_cov`) and the detector's :math:`\sigma_1, \sigma_2, \phi`, and each spot's own: an
 intensity :math:`I_j`, a background :math:`b_j` and an offset of its centre in :math:`(s, f, \omega)` (the rotation's
