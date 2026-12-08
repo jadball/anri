@@ -37,7 +37,10 @@ def length_at(omega: jax.Array, knots: jax.Array, log_length: jax.Array) -> jax.
     """Return the crystal's chord along the beam (um) at each omega (degrees).
 
     Linear in log between the knots (increasing omegas, degrees: the scan's range, evenly), constant beyond the ends.
+    One knot is one length at every omega (a crystal of circular section about the axis, or any crystal's mean).
     """
+    if knots.shape[0] == 1:
+        return jnp.broadcast_to(jnp.exp(log_length[0]), jnp.shape(omega))
     u = jnp.interp(omega, knots, jnp.arange(knots.shape[0], dtype=omega.dtype))
     i = jnp.clip(jnp.floor(u).astype(int), 0, knots.shape[0] - 2)
     f = u - i

@@ -629,7 +629,10 @@ sources are uniform over it, for any convex crystal (absorption aside; a crystal
 segments is outside the model). Where along the line the chord sits is each spot's offset's (below), so only its
 length enters. In a single rotation at one dty the line moves with omega only, so the chord is a function of omega
 alone; :math:`\log L` is fitted at :math:`K` knots evenly over the scan's omega range, linear between them. A chord through a convex crystal is continuous in omega with kinks at its
-edges (a cube's changes over ~45°): knots ~15° apart follow it.
+edges (a cube's changes over ~45°): knots ~15° apart follow it. One knot is one length at every omega: exact for a crystal of circular section
+centred on the axis, and for any other the mean chord, its variation with omega left to the spots' misfit (a 100 µm
+cube's chord runs 100-173 µm). With one length, the length and the bandwidth separate by their dependence on θ and by
+the bandwidth's omega width, which the length does not widen (:eq:`det-split`); with many, also by omega.
 
 Why it can be fitted beside the beam's terms: a source at :math:`x` moves the spot along the radius by
 :math:`x\,|\hat{u} \cdot \vec{m}(\hat{x})|` (:eq:`det-spot-move`), a variance :math:`(L^2/12) (\tan 2\theta / p)^2` in

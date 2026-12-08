@@ -50,6 +50,8 @@ class TestLength(unittest.TestCase):
         log_sd = jnp.log(jnp.array([10.0, 40.0, 20.0]))
         got = np.asarray(detector.length_at(jnp.array([0.0, 5.0, 10.0, 15.0, 20.0, -3.0, 25.0]), knots, log_sd))
         np.testing.assert_allclose(got, [10.0, 20.0, 40.0, np.sqrt(800.0), 20.0, 10.0, 20.0], rtol=1e-12)
+        one = np.asarray(detector.length_at(jnp.array([0.0, 90.0, 359.0]), jnp.array([0.0]), jnp.log(jnp.array([120.0]))))
+        np.testing.assert_allclose(one, 120.0, rtol=1e-12)  # one knot: one length at every omega
 
     def test_beam_nodes(self):
         """The nodes lie on the beam's line, centred where it passes closest to the centre, with the chord's variance
