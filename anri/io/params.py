@@ -176,8 +176,9 @@ def load(path: str) -> dict:
     """Read a parameter file and the files it builds on (``base``), merged (:eq:`par-merge`).
 
     The bases are read first, in order, each with its own bases, then the file itself; a later value of a quantity
-    replaces an earlier one. A fitted group (a table with a ``group`` key) goes together: a later file may replace it
-    whole (its own group, or every quantity of it), but not some of its quantities. Relative paths are taken from the
+    replaces an earlier one. A fitted group (a ``group`` record and the quantities its file wrote beside it) goes
+    together: a later file may replace it whole (every quantity of it), or leave it untouched and add other quantities
+    and groups to its table (:func:`groups`), but not set some of its quantities. Relative paths are taken from the
     file that names them (bases, ``[phases]`` and a ``spatial`` table's ``file``). Every quantity (a table with a
     ``value``) needs a known unit.
 
@@ -435,22 +436,70 @@ def _merge(acc: dict, into: dict, new: dict, path: str, prefix: str) -> None:
         if k in into and _is_leaf(k, old):
             msg = f"{path}: {name} is a table here and a value in {acc['origins'][name]}"
             raise ValueError(msg)
-        if isinstance(old, dict) and "group" in old:
-            quantities = set(old) - set(_GROUP_KEYS)
-            given = set(v) - set(_GROUP_KEYS)
-            if "group" not in v and not quantities <= given:
-                msg = (f"{path}: sets {sorted(given & quantities)} of the group {name} (from "
-                       f"{acc['origins'][name + '.group']}) but not {sorted(quantities - given)}: a fitted group is "
-                       "replaced whole or not at all")  # fmt: skip
-                raise ValueError(msg)
-            for leaf in _leaves(old, name + "."):  # replaced whole: the old group's record goes with it
-                origin = acc["origins"].pop(leaf)
-                if leaf.rsplit(".", 1)[1] in v:
-                    acc["overrides"].append((leaf, origin, path))
-                else:
-                    acc["overrides"].append((f"{leaf} (dropped with its group)", origin, path))
-            into[k] = {}
+        if isinstance(v, dict) and ("group" in v or (isinstance(old, dict) and "group" in old)):
+            _merge_groups(acc, into, k, v, path, name)
+            continue
         _merge(acc, into.setdefault(k, {}), v, path, name + ".")
+
+
+def groups(table: dict) -> list:
+    """Return a table's fitted groups: each record with its ``quantities`` (names in the table) and ``correlation``.
+
+    A file writes one group per table (``group`` and ``correlation`` keys, every quantity of the table its member);
+    a merged table may hold several, as a list of records naming their quantities (:eq:`par-merge`).
+    """
+    g = table.get("group")
+    if g is None:
+        return []
+    if isinstance(g, list):
+        return [dict(r) for r in g]
+    quantities = [k for k, v in table.items() if k not in _GROUP_KEYS and _is_quantity(v)]
+    out = {**g, "quantities": quantities}
+    if "correlation" in table:
+        out["correlation"] = table["correlation"]
+    return [out]
+
+
+def _merge_groups(acc: dict, into: dict, k: str, v: dict, path: str, name: str) -> None:
+    """Merge a table that holds a fitted group, or onto one that does (par-merge).
+
+    An earlier group none of whose quantities the new table sets stays; one all of whose quantities it sets is
+    replaced (its record and correlation go, logged); one only some of whose quantities it sets is refused: a value is
+    only as good as the values it was fitted with.
+    """
+    old = into.get(k) if isinstance(into.get(k), dict) else {}
+    given = {q for q, x in v.items() if q not in _GROUP_KEYS and _is_quantity(x)}
+    kept = []
+    for g in groups(old):
+        members = set(g["quantities"])
+        if not members & given:
+            kept.append(g)
+        elif members <= given:
+            note = f"{name}.group of {sorted(members)} (dropped with its group: every quantity set again)"
+            acc["overrides"].append((note, acc["origins"].get(f"{name}.group"), path))
+        else:
+            msg = (f"{path}: sets {sorted(given & members)} of the group {name} (from "
+                   f"{acc['origins'].get(name + '.group')}) but not {sorted(members - given)}: a fitted group is "
+                   "replaced whole or not at all")  # fmt: skip
+            raise ValueError(msg)
+    new = groups(v)
+    table = into.setdefault(k, {})
+    table.pop("group", None)
+    table.pop("correlation", None)
+    _merge(acc, table, {q: x for q, x in v.items() if q not in _GROUP_KEYS}, path, name + ".")
+    every = kept + new
+    present = {q for q, x in table.items() if _is_quantity(x)}
+    if len(every) == 1 and set(every[0]["quantities"]) == present:  # one group, every quantity its: as a file writes it
+        record = {q: x for q, x in every[0].items() if q not in ("quantities", "correlation")}
+        table["group"] = record
+        if "correlation" in every[0]:
+            table["correlation"] = every[0]["correlation"]
+    elif every:
+        table["group"] = every
+    acc["origins"].pop(f"{name}.correlation", None)
+    acc["origins"][f"{name}.group"] = path
+    if "correlation" in table:
+        acc["origins"][f"{name}.correlation"] = path
 
 
 def merged_text(loaded: dict) -> str:

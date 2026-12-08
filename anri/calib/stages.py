@@ -998,9 +998,8 @@ def write_params(calib_file: str, path: str, detector: str | None = None) -> str
 def _write_response(detector_file: str, path: str, detector: str | None) -> str:
     """Write a detector fit (:func:`stage_detector`): the beam's spreads and the detector's ``psf``, as two groups.
 
-    ``[beam]`` is written whole (a table holds one group, and the calibration's wavelength may be one): the bandwidth
-    (a FWHM) and convergence as fitted, every other quantity of the start's ``[beam]`` copied and named in ``held``.
-    The point spread is the detector's ``psf`` group, holding the sensor. Each group's correlation is the fit's over
+    The bandwidth (a FWHM) and convergence are a group of ``[beam]``, beside the calibration's wavelength (a group of
+    its own: :func:`anri.io.params.groups`). The point spread is the detector's ``psf`` group, holding the sensor. Each group's correlation is the fit's over
     its numbers (the fit's own parametrisation, logs and a logit, has the same correlations to first order: each
     number is a function of one of its own).
     """
@@ -1028,12 +1027,8 @@ def _write_response(detector_file: str, path: str, detector: str | None) -> str:
         return (c + c.T) / 2 if np.all(np.isfinite(c)) else None
 
     record = {"fitted": os.path.abspath(detector_file), "id": prov["id"]}
-    base_beam = {}
-    if start.endswith(".toml"):
-        base_beam = {k: v for k, v in params.load(start)["tables"].get("beam", {}).items()
-                     if k not in ("group", "correlation", "bandwidth", "convergence")}  # fmt: skip
     fw = 2.3548  # FWHM / sd of a Gaussian: the parameter files' bandwidth is a FWHM
-    beam = {"group": {**record, "held": [f"beam.{k}" for k in base_beam]}, **base_beam,
+    beam = {"group": {**record, "held": []},
             "bandwidth": params.quantity(fw * float(a["bandwidth"]), "1", "fitted", fw * float(a["bandwidth_se"])),
             "convergence": params.quantity([float(a["ky"]), float(a["kz"])], "rad", "fitted",
                                            [float(a["ky_se"]), float(a["kz_se"])])}  # fmt: skip

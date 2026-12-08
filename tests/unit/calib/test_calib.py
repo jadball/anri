@@ -452,12 +452,10 @@ class TestWriteCif(unittest.TestCase):
             beam = params.response(loaded)
             self.assertAlmostEqual(beam["bandwidth"], 2.3548 * 3e-4)
             self.assertEqual(tuple(beam["convergence"]), (6e-5, 7e-5))
-            # [beam] whole, as the detector fit's group: the calibration's wavelength held, its group replaced
-            self.assertEqual(loaded["beam"]["group"]["fitted"], os.path.abspath(resp))
-            self.assertIn("beam.wavelength", loaded["beam"]["group"]["held"])
-            base = params.load(whole)["tables"]["beam"]
-            self.assertEqual({k: loaded["beam"][k] for k in base if k not in ("group", "correlation")},
-                             {k: v for k, v in base.items() if k not in ("group", "correlation")})  # fmt: skip
+            # the beam's spreads a group beside the calibration's wavelength, which keeps its own
+            fits = {g["fitted"]: sorted(g["quantities"]) for g in params.groups(loaded["beam"])}
+            self.assertEqual(fits[os.path.abspath(resp)], ["bandwidth", "convergence"])
+            self.assertTrue(any("wavelength" in q for q in fits.values()))
             self.assertIn("pose", loaded["detector"]["eiger"])  # the base's
 
 if __name__ == "__main__":

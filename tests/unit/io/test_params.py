@@ -194,6 +194,33 @@ class TestLoad(unittest.TestCase):
             spatial = params.load(os.path.join(d, "edf.toml"))["tables"]["detector"]["eiger"]["spatial"]
             self.assertEqual(sorted(spatial), ["file", "kind"])  # no stale centre_offset
 
+    def test_groups_side_by_side(self):
+        """Groups of different quantities share a table; only a quantity set in one group but not its others collides."""
+        wl = '[beam]\ngroup = { fitted = "cal.h5", id = "1" }\nwavelength = { value = 0.2, unit = "angstrom" }\n'
+        spreads = ('[beam]\ngroup = { fitted = "det.h5", id = "2" }\nbandwidth = { value = 1e-3, unit = "1" }\n'
+                   'convergence = { value = [6e-5, 7e-5], unit = "rad" }\ncorrelation = [[1.0, 0.2, -0.8], '
+                   '[0.2, 1.0, 0.3], [-0.8, 0.3, 1.0]]\n')  # fmt: skip
+        with tempfile.TemporaryDirectory() as d:
+            _files(d, {"cal.toml": wl + 'polarisation = { value = 0.99, unit = "1" }\n', "both.toml": 'base = ["cal.toml"]\n' + spreads,
+                       "bad.toml": 'base = ["both.toml"]\n[beam]\nbandwidth = { value = 2e-3, unit = "1" }\n',
+                       "new_wl.toml": 'base = ["both.toml"]\n' + wl.replace('id = "1"', 'id = "3"')})  # fmt: skip
+            got = params.load(os.path.join(d, "both.toml"))
+            beam = got["tables"]["beam"]
+            g = params.groups(beam)
+            self.assertEqual([(r["id"], sorted(r["quantities"])) for r in g],
+                             [("1", ["polarisation", "wavelength"]), ("2", ["bandwidth", "convergence"])])  # fmt: skip
+            self.assertEqual(g[1]["correlation"][0][2], -0.8)
+            self.assertNotIn("correlation", beam)  # each group's inside its record
+            tables, text = params.read(os.path.join(d, "both.toml"))
+            self.assertEqual(params.tomllib.loads(text), tables)  # the merged text reads back
+            with open(os.path.join(d, "merged.toml"), "w") as f:
+                f.write(text)
+            self.assertEqual(params.groups(params.load(os.path.join(d, "merged.toml"))["tables"]["beam"]), g)
+            with self.assertRaisesRegex(ValueError, r"sets \['bandwidth'\] of the group beam"):
+                params.load(os.path.join(d, "bad.toml"))
+            with self.assertRaisesRegex(ValueError, r"sets \['wavelength'\] of the group beam"):
+                params.load(os.path.join(d, "new_wl.toml"))  # the calibration's group also holds the polarisation
+
 
 GEOMETRY = ('[gonio]\ninstrument = "ESRF_ID11_TDXRD"\nomega = "diffrz"\ndty = "diffty"\n'
             '[gonio.offsets]\ndiffry = { value = 0.0213, unit = "deg" }\ndiffty = { value = -0.0123, unit = "mm" }\n'

@@ -114,8 +114,20 @@ The correlation is over the group's free numbers, in the order they are written 
 names, by full name, what the fit kept fixed: a quantity, or one number of a list (``detector.eiger.pose.centre[1]``),
 whose ``su`` is then 0 (a quantity held whole has none).
 
-**Anri's rule:** a group goes together. A file that overrides some quantities of a group set by a file below it, but
-not all, is refused: a value is only as good as the values it was fitted with.
+**Anri's rule:** a group goes together. Its members are the quantities its file wrote beside it. A file that
+overrides some quantities of a group set by a file below it, but not all, is refused: a value is only as good as the
+values it was fitted with. Groups of different quantities share a table: a later file may add quantities and groups
+to a table that holds one (the calibration's wavelength and the detector fit's bandwidth both in ``[beam]``). A table
+holding several is merged as a list of records, each naming its ``quantities`` and holding its own ``correlation``:
+
+.. code-block:: toml
+
+    [beam]
+    group = [{ fitted = "si_calib.h5", id = "4f1c...", quantities = ["wavelength"] },
+             { fitted = "si_detector.h5", id = "9a07...", quantities = ["bandwidth", "convergence"],
+               correlation = [[1.0, -0.33, -0.80], [-0.33, 1.0, 0.30], [-0.80, 0.30, 1.0]] }]
+
+(:func:`anri.io.params.groups` reads either form).
 
 **What a calibration writes** (``python -m anri.calib params``): each table it freed as a group, all with the same
 ``fitted`` and ``id``: the detector's pose (distance, centre and tilts, whole), and ``[beam]`` when it freed the
@@ -125,9 +137,8 @@ its base and writes nothing else, so the distortion, the mask and the offsets ar
 it writes the whole geometry: ``[gonio]`` (the instrument, its roles and offsets, with :math:`-y_0` on ``dty``),
 ``[beam]`` and the detector. A free lattice scale is a new CIF (``[phases]``), written beside the file. A fit of the
 detector's response (``python -m anri.calib detector``) writes two groups with the same ``fitted`` and ``id``: the
-detector's point spread, its ``psf`` (holding the sensor it was fitted with), and ``[beam]`` whole, its bandwidth and
-convergence fitted and every other quantity of its base's ``[beam]`` copied and held (a table holds one group, and
-the calibration's wavelength may be one: the base's group is then replaced, and logged).
+detector's point spread, its ``psf`` (holding the sensor it was fitted with), and the beam's bandwidth and convergence
+in ``[beam]``, beside the calibration's wavelength.
 
 **Code:** :func:`anri.calib.stages.write_params`. On the command line one quantity of a
 group may be overridden; the group's correlation is then dropped, and the stage logs it.
