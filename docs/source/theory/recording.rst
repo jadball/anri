@@ -94,8 +94,8 @@ independent Poisson counts, since the joint generating function factorises,
 
 So the detector's point spread moves light between cells of :eq:`rec-cell` and does not correlate them, as long as
 each photon is counted once. A photon counted twice (its fluorescence above the lower threshold in a neighbour *and*
-its remaining energy above it in its own pixel) would correlate neighbours; whether the Eiger's thresholds allow that
-is a question for the maintainer.
+its remaining energy above it in its own pixel) would correlate neighbours. With the lower threshold at half the photon
+energy, as in every scan so far, that cannot happen: exactly one of the two shares reaches it (:eq:`det-threshold`).
 
 .. _theory_shared_pixels:
 
@@ -458,12 +458,13 @@ What is left out
 
 - **Background.** Diffuse scattering, fluorescence of the sample and air scatter add to :math:`\lambda_p`. They are
   not in the forward model; near the cut they change every :math:`a_q` and so every :math:`w_p`.
-- **Counting losses.** The Eiger's count-rate limit (pile-up at high rates) and pixel-to-pixel gain differences are
-  not modelled; nor is a photon counted twice (above).
+- **Counting losses.** The Eiger's losses at high instantaneous rates (:ref:`theory_detector_counting`) and
+  pixel-to-pixel gain differences are not modelled. A photon is not counted twice at a threshold of half its energy
+  (above); a lower threshold would correlate neighbours.
 - **The cap and background subtraction** of the segmentation (above).
 - **Shared pixels** (:eq:`rec-shared`) are not corrected for (about 1 % of the pixels). The readout's rule for
-  dividing a count, and whether a flatfield or
-  count-rate correction makes the outputs non-integer before segmentation (then they are not Poisson at all), are to
+  dividing a count, and whether the flatfield and
+  count-rate corrections (both on, AGENTS.md) make the outputs non-integer before segmentation (then they are not Poisson at all), are to
   be confirmed. :func:`anri.io.imaged11.recorded_moments` treats every output as an independent pixel; the group
   rule's shared node is not computed by anything in anri, and nothing in :mod:`anri.io` merges shared outputs yet.
 - :math:`Z_m(U)` of :eq:`rec-likelihood` is not computed by anything in anri.

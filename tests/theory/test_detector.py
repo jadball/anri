@@ -487,3 +487,105 @@ def test_spot_terms_code():
         np.testing.assert_allclose(got["var_known"][i], float(sp.N(var, 30)), rtol=256 * EPS)
         np.testing.assert_allclose(got["box"][i], float(sp.N(box, 30)), rtol=256 * EPS)
 
+
+
+# ---------------------------------------------------------------------------------------------- det-threshold
+
+
+def test_threshold_counts_once():
+    """With the threshold at half the photon energy, the two shares of an escaped K line sit on opposite sides of it:
+    exactly one is counted (both are at the threshold only when E_K = E/2)."""
+    E, EK = sp.symbols("E E_K", positive=True)
+    own, other = (E - EK) - E / 2, EK - E / 2  # each share minus the threshold
+    assert is_zero(own + other)
+    # so [own >= 0] + [other >= 0] = 1 unless other = 0; the other pixel counts it iff E <= 2 E_K
+    assert is_zero(sp.solve(sp.Eq(other, 0), E)[0] - 2 * EK)
+    for e, ek in [(sp.Rational(87, 2), sp.Rational(2317, 100)), (sp.Rational(217, 4), sp.Rational(2747, 100)),
+                  (sp.Integer(72), sp.Integer(31)), (sp.Integer(40), sp.Integer(30))]:
+        c_own, c_other = int(bool((e - ek) >= e / 2)), int(bool(ek >= e / 2))
+        assert c_own + c_other == 1
+        assert c_other == int(bool(e <= 2 * ek))
+
+
+def test_fluorescence_table():
+    """The table of which pixel counts each escaped line (line energies cited from xraylib, keV)."""
+    lines = {"Cd Ka": sp.Rational(2317, 100), "Cd Kb": sp.Rational(2609, 100), "Te Ka": sp.Rational(2747, 100),
+             "Te Kb": sp.Rational(3100, 100)}
+    table = {  # photon energy: the lines counted in the other pixel
+        sp.Rational(87, 2): {"Cd Ka", "Cd Kb", "Te Ka", "Te Kb"},
+        sp.Rational(217, 4): {"Te Ka", "Te Kb"},
+        sp.Integer(72): set(),
+    }
+    for e, other in table.items():
+        assert {k for k, ek in lines.items() if ek >= e / 2} == other
+    # no line leaves its pixel counted above twice the highest line
+    assert 2 * max(lines.values()) == 62
+
+
+# ---------------------------------------------------------------------------------------------- det-count
+
+
+def _counters():
+    n, tau = sp.symbols("n tau", positive=True)
+    return n, tau, {"non-paralysable": n / (1 + n * tau), "paralysable": n * sp.exp(-n * tau)}
+
+
+def test_counter_concave():
+    """Both counters increase and are concave on n tau < 1 (written n tau = u / (1 + u), u > 0)."""
+    n, tau, fs = _counters()
+    u = sp.symbols("u", positive=True)
+    for f in fs.values():
+        d1, d2 = sp.diff(f, n), sp.diff(f, n, 2)
+        at = {n: u / (1 + u) / tau}
+        assert sp.simplify(d1.subs(at)).is_positive
+        assert sp.simplify(-d2.subs(at)).is_positive
+
+
+def test_count_loss_second_order():
+    """f(n) = n - tau n^2 + O(tau^2) for both counters, its inverse r + tau r^2, so the corrected mean rate is the
+    true mean less tau times the rate's variance over the frame."""
+    n, tau, fs = _counters()
+    r, m1, m2 = sp.symbols("r m1 m2", positive=True)  # a rate; the frame means of n and n^2
+    for f in fs.values():
+        assert is_zero(sp.series(f, tau, 0, 2).removeO() - (n - tau * n**2))
+        inv = r + tau * r**2
+        assert is_zero(sp.series(f.subs(n, inv), tau, 0, 2).removeO() - r)
+        # R / T = m1 - tau m2 (f is linear in n and n^2 to this order), then C / T = inverse(R / T)
+        c = sp.series(inv.subs(r, m1 - tau * m2), tau, 0, 2).removeO()
+        assert is_zero(c - (m1 - tau * (m2 - m1**2)))
+    # the non-paralysable inverse is exact: r / (1 - r tau)
+    f = fs["non-paralysable"]
+    assert is_zero(sp.simplify(f.subs(n, r / (1 - r * tau))) - r)
+
+
+# ---------------------------------------------------------------------------------------------- det-burst
+
+
+def test_burst_loss():
+    """A Gaussian burst of N photons: the integral of n^2, the relative loss, and its form at the peak rate."""
+    t = sp.symbols("t", real=True)
+    N, s, T, tau = sp.symbols("N sigma_t T tau", positive=True)
+    rate = N / (sp.sqrt(2 * sp.pi) * s) * sp.exp(-(t**2) / (2 * s**2))
+    assert is_zero(sp.integrate(rate, (t, -sp.oo, sp.oo)) - N)
+    sq = sp.integrate(rate**2, (t, -sp.oo, sp.oo))
+    assert is_zero(sq - N**2 / (2 * sp.sqrt(sp.pi) * s))
+    loss = tau * (sq - N**2 / T) / N  # (N - C) / N from det-count-loss, the variance being int n^2 - N^2 / T
+    assert is_zero(loss - tau * N * (1 / (2 * sp.sqrt(sp.pi) * s) - 1 / T))
+    peak = N / (sp.sqrt(2 * sp.pi) * s)
+    assert is_zero(sp.limit(loss, T, sp.oo) - tau * peak / sp.sqrt(2))
+
+
+# ---------------------------------------------------------------------------------------------- det-split
+
+
+def test_split_omega():
+    """Beam terms with Jacobian columns J_j plus a detector covariance with no omega row or column: the omega row and
+    column of the total are the beam's alone."""
+    sig = sp.symbols("s_d s_y s_z", positive=True)
+    J = [sp.Matrix(sp.symbols(f"J{j}_s J{j}_f J{j}_w", real=True)) for j in range(3)]
+    a, b, c = sp.symbols("a b c", real=True)
+    det = sp.Matrix([[a, b, 0], [b, c, 0], [0, 0, 0]])
+    total = sum((s2**2 * Jj * Jj.T for s2, Jj in zip(sig, J)), sp.zeros(3, 3)) + det
+    for x in range(3):  # s, f, omega against omega
+        assert is_zero(total[x, 2] - sum(s2**2 * Jj[x] * Jj[2] for s2, Jj in zip(sig, J)))
+        assert is_zero(total[2, x] - total[x, 2])
