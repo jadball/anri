@@ -456,7 +456,8 @@ sub-frame when the detector sums several readouts into one image, and only up to
 set to the cutoff's corrected count (about :math:`2 \times 10^7` counts/s per pixel for CdTe at 35 keV with retrigger
 on, :math:`1.25 \times 10^7` for Si at 13 keV); the curve depends on the photon energy, the amplifier's gain and the
 threshold [Donath2023]_ (sections 2.1, 2.6 and 3.2.1, figure 4). Neither source gives :math:`\tau`; :math:`f` above is
-the textbook form, and the measured curve (below) is close to it, not equal.
+the textbook form, and the measured curve (below) is close to it, not equal. At ID11 the scans run with auto-summation off at
+2 ms frames (maintainer), so each frame is one readout and :math:`T` in :eq:`det-count` is the frame's exposure.
 
 :math:`f` is increasing and concave, so by Jensen's inequality the correction is exact only for a constant rate, and
 short of it otherwise; to second order in :math:`\tau` the shortfall is the rate's variance over the frame:
