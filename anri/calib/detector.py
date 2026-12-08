@@ -157,7 +157,7 @@ def _solve(g: np.ndarray, F: np.ndarray, n_shared: int, mu: float) -> tuple:
     DB = Dinv @ B  # [N, 5, ns]
     S = A - np.einsum("jki,jkl->il", B, DB)
     rhs = g[:, :ns].sum(0) - np.einsum("jki,jk->i", DB, gs)
-    dt = -np.linalg.solve(S, rhs)
+    dt = -np.linalg.pinv(S, hermitian=True) @ rhs  # a shared parameter that changes no cell is left unmoved
     ds = -np.einsum("jkl,jl->jk", Dinv, gs + B @ dt)
     return dt, ds, S
 
