@@ -739,7 +739,7 @@ def stage_detector(
     psf_w = resp.get("psf_wing") or (0.1, 1.3)
     start = {"bandwidth": (resp.get("bandwidth") or 1e-3) / 2.3548, "ky": conv[0], "kz": conv[1],
              "core": resp.get("psf") or 0.15, "wing": psf_w[1], "fraction": psf_w[0],
-             "length": float(size) / np.sqrt(12.0)}  # fmt: skip
+             "length": float(size)}  # fmt: skip
     # the spots: raw pixel and frame of each matched peak, slow or fast by its predicted omega spread
     import jax.numpy as jnp
 

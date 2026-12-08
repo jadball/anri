@@ -43,7 +43,7 @@ def simulate(seed: int = 0) -> tuple:
 
 class TestLength(unittest.TestCase):
     def test_length_at(self):
-        """The sd along the beam is each knot's at the knots, geometric between neighbours, the end's beyond."""
+        """The chord is each knot's at the knots, geometric between neighbours, the end's beyond."""
         import jax.numpy as jnp
 
         knots = jnp.array([0.0, 10.0, 20.0])
@@ -52,21 +52,22 @@ class TestLength(unittest.TestCase):
         np.testing.assert_allclose(got, [10.0, 20.0, 40.0, np.sqrt(800.0), 20.0, 10.0, 20.0], rtol=1e-12)
 
     def test_beam_nodes(self):
-        """The nodes lie on the beam's line, centred where it passes closest to the centre, with the Gaussian's sd."""
+        """The nodes lie on the beam's line, centred where it passes closest to the centre, with the chord's variance
+        (a box of length L: L^2 / 12)."""
         import jax.numpy as jnp
 
         _, _, geom = simulate()
         centre = jnp.array([3.0, -2.0, 1.0])
         pos, w = detector.beam_nodes(jnp.array([0.0, 37.0]), centre, jnp.array([10.0, 25.0]), geom, 0.0)
-        pos, w = np.asarray(pos), np.asarray(w)
         np.testing.assert_allclose(w.sum(1), 1.0, rtol=1e-12)
-        for p, sd in zip(pos, (10.0, 25.0)):
+        pos, w = np.asarray(pos), np.asarray(w)
+        for p, L in zip(pos, (10.0, 25.0)):
             d = p - p.mean(0)
             u = d[-1] / np.linalg.norm(d[-1])
             np.testing.assert_allclose(np.cross(d, u), 0.0, atol=1e-9)  # on one line
             mean = (w[0][:, None] * p).sum(0)
             np.testing.assert_allclose(np.dot(np.asarray(centre) - mean, u), 0.0, atol=1e-9)  # closest to the centre
-            np.testing.assert_allclose(np.sqrt((w[0] * (d @ u) ** 2).sum()), sd, rtol=1e-12)
+            np.testing.assert_allclose((w[0] * (d @ u) ** 2).sum(), L**2 / 12, rtol=1e-12)
 
 
 class TestRate(unittest.TestCase):

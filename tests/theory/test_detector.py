@@ -414,22 +414,21 @@ if __name__ == "__main__":
 
 def test_spot_move():
     """det-spot-move. A ray o + t k meets the plane n . (P - d0) = 0 at P; moving o by e d (k fixed) moves P by
-    e (d - k (n . d) / (n . k)). And Q-point Gauss-Hermite nodes x_q and weights w_q / sqrt(pi), at s = sqrt(2) sd x_q,
-    carry a Gaussian's moments to order 2Q - 1: for Q = 4, its mean 0, variance sd^2 and fourth moment 3 sd^4,
-    exactly (sd = 1: its moments scale with sd^order)."""
+    e (d - k (n . d) / (n . k)). And Q-point Gauss-Legendre nodes over a box of length t carry the box's moments to
+    order 2Q - 1: for Q = 4, its mean 0, variance t^2 / 12 and fourth moment t^4 / 80, exactly."""
     e = sp.Symbol("e", real=True)
     o, k, n, d0, dd = vec("o"), vec("k"), vec("n"), vec("d"), vec("q")
     moved = sp.diff((o + e * dd) + n.dot(d0 - o - e * dd) / n.dot(k) * k, e).subs(e, 0)
     assert is_zero(moved - (dd - k * n.dot(dd) / n.dot(k)))
     x = sp.Symbol("x", real=True)
     Q = 4
-    HQ = sp.hermite(Q, x)
-    nodes = sp.Poly(HQ, x).nroots(n=30)  # the roots are not rational: evaluated to 30 digits
-    weights = [2 ** (Q - 1) * sp.factorial(Q) * sp.sqrt(sp.pi) / (Q**2 * sp.hermite(Q - 1, r) ** 2) for r in nodes]
-    for order in range(2 * Q):
-        quad = sum(w / sp.sqrt(sp.pi) * (sp.sqrt(2) * r) ** order for r, w in zip(nodes, weights))
-        gauss = sp.integrate(x**order * sp.exp(-(x**2) / 2), (x, -sp.oo, sp.oo)) / sp.sqrt(2 * sp.pi)
-        assert abs(sp.N(quad - gauss, 30)) < sp.Float(10) ** -25
+    PQ = sp.legendre(Q, x)
+    nodes = sp.Poly(PQ, x).nroots(n=30)  # the roots are not rational: evaluated to 30 digits
+    weights = [2 / ((1 - r**2) * sp.diff(PQ, x).subs(x, r) ** 2) for r in nodes]
+    for order in range(2 * Q):  # t = 2: the box over [-1, 1]; its moments scale with t^order
+        quad = sum(w / 2 * r**order for r, w in zip(nodes, weights))
+        box = sp.integrate(x**order, (x, -1, 1)) / 2
+        assert abs(sp.N(quad - box, 30)) < sp.Float(10) ** -25
 
 
 # ---------------------------------------------------------------------------------------------- det-threshold

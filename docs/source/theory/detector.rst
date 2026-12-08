@@ -598,32 +598,32 @@ kept (no segmentation cut). For spot :math:`j` and the cell :math:`c` (frame and
 .. math::
     :label: det-fit
 
-    \lambda_{jc} = I_j \sum_{q=1}^{Q} \frac{w_q}{\sqrt{\pi}} \Big[(1 - \phi)\, R_{jc}(\sigma_1, x_q) + \phi\, R_{jc}(\sigma_2, x_q)\Big] + b_j,
+    \lambda_{jc} = I_j \sum_{q=1}^{Q} \frac{w_q}{2} \Big[(1 - \phi)\, R_{jc}(\sigma_1, x_q) + \phi\, R_{jc}(\sigma_2, x_q)\Big] + b_j,
     \qquad
     -\log L = \sum_{j, c} \big(\lambda_{jc} - n_{jc} \log \lambda_{jc}\big),
 
 **Definition:** :math:`R_{jc}(\sigma, x)` is the rendered fraction of the spot in cell :math:`c` with a point spread of
 standard deviation :math:`\sigma` (:eq:`det-psf-mix`'s core :math:`\sigma_1` and wing :math:`\sigma_2`, the wing holding
 :math:`\phi`), from a source at :math:`x` along the beam's line (from where it passes closest to the rotation's
-centre); :math:`x_q = \sqrt{2}\,s(\omega_j)\,\xi_q` and :math:`w_q` the :math:`Q`-point Gauss-Hermite nodes
-:math:`\xi_q` and weights; :math:`n_{jc}` the counts; the counts Poisson (:eq:`rec-poisson`).
+centre); :math:`x_q = L(\omega_j)\,\xi_q / 2` and :math:`w_q` the :math:`Q`-point Gauss-Legendre nodes
+:math:`\xi_q` and weights over the crystal's chord :math:`L(\omega_j)` along the beam; :math:`n_{jc}` the counts; the counts Poisson (:eq:`rec-poisson`).
 
-**Definition:** :math:`s(\omega)` is the sd of the sources along the beam at omega: the crystal's path length along
-the beam's line, of any shape. Where along the line the sources are on average is each spot's offset's (below), so
-only their spread enters, to second order its variance. In a single rotation at one dty the line moves with omega
-only, so the spread is a function of omega alone; :math:`\log s` is fitted at :math:`K` knots evenly over the
-scan's omega range, linear between them. A chord through a convex crystal is continuous in omega with kinks at its
+**Definition:** :math:`L(\omega)` is the crystal's chord along the beam's line at omega, its path length: the
+sources are uniform over it, for any convex crystal (absorption aside; a crystal the line crosses in several
+segments is outside the model). Where along the line the chord sits is each spot's offset's (below), so only its
+length enters. In a single rotation at one dty the line moves with omega only, so the chord is a function of omega
+alone; :math:`\log L` is fitted at :math:`K` knots evenly over the scan's omega range, linear between them. A chord through a convex crystal is continuous in omega with kinks at its
 edges (a cube's changes over ~45°): knots ~15° apart follow it.
 
 Why it can be fitted beside the beam's terms: a source at :math:`x` moves the spot along the radius by
-:math:`x\,|\hat{u} \cdot \vec{m}(\hat{x})|` (:eq:`det-spot-move`), a variance :math:`s^2 (\tan 2\theta / p)^2` in
+:math:`x\,|\hat{u} \cdot \vec{m}(\hat{x})|` (:eq:`det-spot-move`), a variance :math:`(L^2/12) (\tan 2\theta / p)^2` in
 pixels² on a detector normal to the beam with pixels of side :math:`p` (the parallax :math:`x \tan 2\theta`,
 whatever the distance: ~0.002 px² for a 100 µm chord at 2θ = 6° and 75 µm pixels, ~0.03 px² at 25°). It varies with omega and grows with 2θ; the bandwidth's radial term
 depends on θ only, the core shows in the tangential widths too, so spots at the same omega and other θ separate
-them. A free length per spot would not: it would absorb the bandwidth's radial signature. Only the variance enters
-to second order: a Gaussian along the beam stands for the chord's box, the two differing in their fourth cumulant
-(:math:`-1.2\,v^2` for a box of variance :math:`v`), a correction to the spot's radial profile of order
-:math:`v^2 (\tan 2\theta/p)^4 \lesssim 10^{-3}` px⁴.
+them. A free length per spot would not: it would absorb the bandwidth's radial signature. The box is the model, not
+only its variance: a Gaussian of the same variance differs in its fourth cumulant (:math:`-1.2\,v^2` for a box of
+variance :math:`v`), ~:math:`10^{-3}` px⁴ in a spot's radial profile at 25°, which a spot of :math:`10^7` counts
+measures to ~:math:`10^{-4}`.
 
 Its unknowns are shared, the beam's :math:`\sigma_\delta, \sigma_y, \sigma_z` (in :math:`R`, through
 :func:`anri.fwd.render._peak_cov`) and the detector's :math:`\sigma_1, \sigma_2, \phi`, and each spot's own: an
@@ -646,9 +646,9 @@ point by :math:`\epsilon(\vec{d} - \hat{k}\,\vec{n} \cdot \vec{d} / \vec{n} \cdo
 
 The crystal's width across the beam is left out: the beam's (a focused beam's ~0.5-2 µm, its profile) moves a spot by
 :math:`v\,|\hat{u} \cdot \vec{m}(\hat{y})| \lesssim v / p`, so a 2 µm beam adds :math:`(2/75)^2/12 \approx 6 \times 10^{-5}`
-pixel² at 75 µm pixels, 0.6% of a core of 0.1 pixel's variance. The nodes carry the Gaussian's moments exactly up to
-order :math:`2Q - 1` (Gauss-Hermite's exactness for polynomials of that degree): with Q = 4 its mean, variance
-:math:`s^2` and fourth moment (``tests/theory/test_detector.py::test_spot_move``).
+pixel² at 75 µm pixels, 0.6% of a core of 0.1 pixel's variance. The nodes carry the box's moments exactly up to
+order :math:`2Q - 1` (Gauss-Legendre's exactness for polynomials of that degree): with Q = 4 the box's mean,
+variance :math:`L^2/12` and fourth moment (``tests/theory/test_detector.py::test_spot_move``).
 
 The fit is Fisher scoring: the Poisson information :math:`\sum_c \partial_p\lambda_c\,\partial_q\lambda_c /
 \lambda_c` from one forward Jacobian of every window, a Levenberg-Marquardt damping of each block's diagonal, and each
