@@ -277,7 +277,8 @@ def fit_spots(groups: list, crystal: dict, geom: dict, row: dict, det_shape: tup
         theta, sps, (nll, g, F) = theta + dt, tuple(sps_new), trial
         mu = max(mu / 10.0, 1e-9)
         log(f"iteration {it}: half deviance {nll:.8g} (-{gain:.3g}), " + ", ".join(
-            f"{k} {float(v):.4g}" for k, v in _shared(jnp.asarray(theta)).items()))  # fmt: skip
+            f"{k} {float(v):.4g}" if v.ndim == 0 else f"{k} {np.round(np.asarray(v), 1)}"
+            for k, v in _shared(jnp.asarray(theta)).items()))  # fmt: skip
         if gain < TOL:
             converged = True
             break
