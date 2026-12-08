@@ -412,81 +412,23 @@ if __name__ == "__main__":
     unittest.main()
 
 
-def test_spot_terms():
-    """det-spot-terms. (1) Bragg, lambda = 2 d sin(theta): d 2theta / d lambda = 2 tan(theta) / lambda. (2) A ray
-    o + t k meets the plane n . (P - d0) = 0 at P; moving o by e d (k fixed) moves P by e (d - k (n . d) / (n . k));
-    turning a unit k by e dk (o = 0) moves it by e |P| (dk - k (n . dk) / (n . k)). (3) With g = k_out - x (unit
-    vectors, Ewald), the beam turned by a x x and the crystal by d_omega about z keep |x + g| = 1 to first order, and
-    so the diffracted ray's length."""
-    lam, d = sp.symbols("lambda d", positive=True)
-    th = sp.asin(lam / (2 * d))
-    assert is_zero(sp.diff(2 * th, lam) * lam - 2 * sp.tan(th))
+def test_spot_move():
+    """det-spot-move. A ray o + t k meets the plane n . (P - d0) = 0 at P; moving o by e d (k fixed) moves P by
+    e (d - k (n . d) / (n . k)). And Q-point Gauss-Legendre nodes over a box of length t carry the box's moments to
+    order 2Q - 1: for Q = 4, its mean 0, variance t^2 / 12 and fourth moment t^4 / 80, exactly."""
     e = sp.Symbol("e", real=True)
     o, k, n, d0, dd = vec("o"), vec("k"), vec("n"), vec("d"), vec("q")
     moved = sp.diff((o + e * dd) + n.dot(d0 - o - e * dd) / n.dot(k) * k, e).subs(e, 0)
     assert is_zero(moved - (dd - k * n.dot(dd) / n.dot(k)))
-    ku = k / sp.sqrt(k.dot(k))
-    Pk = n.dot(d0) / n.dot(ku) * ku  # o = 0, a unit direction
-    dk = vec("dk")
-    turned = sp.diff((n.dot(d0) / n.dot(ku + e * dk)) * (ku + e * dk), e).subs(e, 0)
-    assert is_zero(turned - n.dot(d0) / n.dot(ku) * (dk - ku * n.dot(dk) / n.dot(ku)))
-    assert is_zero(Pk.dot(Pk) - (n.dot(d0) / n.dot(ku)) ** 2)  # |P| = t for a unit ray (t > 0: the detector ahead)
-    X, Z = sp.Matrix([1, 0, 0]), sp.Matrix([0, 0, 1])
-    g, a = vec("g"), vec("a")
-    dk_in = a.cross(X)
-    zg = Z.cross(g)
-    d_om = -g.dot(dk_in) / zg.dot(X)
-    dg = d_om * zg
-    ewald = sp.expand((X + e * dk_in + g + e * dg).dot(X + e * dk_in + g + e * dg) - (X + e * dk_in).dot(X + e * dk_in))
-    for root in sp.solve(2 * g[0] + g.dot(g), g[0]):  # on the Ewald sphere at e = 0: 2 x . g + |g|^2 = 0
-        assert is_zero(sp.diff(ewald, e).subs(e, 0).subs({g[0]: root}))
-
-
-def test_spot_terms_code():
-    """spot_terms against det-spot-terms, with the pixel's 2theta (frm-eta, from the origin, beam along x) and its
-    exact gradient, for a tilted detector: the radial direction, the known variance and the box."""
-    from anri.calib.detector import spot_terms
-    from anri.io.imaged11 import detector_from_pars
-    from anri.maths.utils import fwhm_to_sigma
-
-    pars = {"y_center": 1049.9, "y_size": 75.0, "tilt_y": -2e-3, "z_center": 1116.5, "z_size": 75.0, "tilt_z": 3e-3,
-            "tilt_x": 1e-3, "distance": 150e3, "o11": -1, "o12": 0, "o21": 0, "o22": -1, "wavelength": 0.284}  # fmt: skip
-    rows, cols = np.array([700, 1600, 1116]), np.array([1050, 900, 1700])
-    bw, vox, thick, conv = 1e-3, 1.5, 100.0, (1e-4, 2e-4)
-    with float64():
-        det = {k: np.asarray(v, float) for k, v in detector_from_pars(pars).items()}
-    got = spot_terms(rows, cols, pars, None, None, bw, vox, thick, conv)
-    S, F, d0 = (sp.Matrix([sp.Float(x, 30) for x in det[k]]) for k in ("s_step_lab", "f_step_lab", "det_origin_lab"))
-    A = sp.Matrix.hstack(S, F)
-    Ap = (A.T * A).inv() * A.T
-    n = S.cross(F)
-    X, Y, Z = sp.Matrix([1, 0, 0]), sp.Matrix([0, 1, 0]), sp.Matrix([0, 0, 1])
-    s_, f_ = sp.symbols("s f", real=True)
-    sl = fwhm_to_sigma(sp.Float(bw, 30))
-    for i, (r, c) in enumerate(zip(rows, cols)):
-        P = d0 + s_ * S + f_ * F
-        tth = sp.acos(P[0] / sp.sqrt(P.dot(P)))
-        at = {s_: sp.Integer(int(r)), f_: sp.Integer(int(c))}
-        grad = sp.Matrix([sp.diff(tth, v).subs(at) for v in (s_, f_)])
-        u = grad / sp.sqrt(grad.dot(grad))
-        Pv = P.subs(at)
-        k = Pv / sp.sqrt(Pv.dot(Pv))
-        m = lambda d, k=k: Ap * (d - k * n.dot(d) / n.dot(k))
-        th = tth.subs(at) / 2
-        var = (2 * sp.tan(th) * sl / sp.sqrt(grad.dot(grad))) ** 2 + (vox * u.dot(m(Y))) ** 2 / 12
-        g = k - X
-        for a, sig in zip((Z, Y), conv):
-            dk = a.cross(X) - g.dot(a.cross(X)) / Z.cross(g).dot(X) * Z.cross(g)
-            var += (sig * sp.sqrt(Pv.dot(Pv)) * u.dot(m(dk))) ** 2
-        box = thick * abs(u.dot(m(X)))
-        want_u = np.array([float(sp.N(x, 30)) for x in u])
-        # ~100 operations from the pixel to each term, each of condition at most ~2 (the detector is near normal to
-        # the rays, n . k ~ 1; A^T A ~ pixel^2 I): 256 ulps of each value; the radial direction, a unit vector, to
-        # 256 ulps of 1
-        np.testing.assert_allclose(got["u"][i], want_u, rtol=0, atol=256 * EPS)
-        np.testing.assert_allclose(got["var_known"][i], float(sp.N(var, 30)), rtol=256 * EPS)
-        np.testing.assert_allclose(got["box"][i], float(sp.N(box, 30)), rtol=256 * EPS)
-
+    x = sp.Symbol("x", real=True)
+    Q = 4
+    PQ = sp.legendre(Q, x)
+    nodes = sp.Poly(PQ, x).nroots(n=30)  # the roots are not rational: evaluated to 30 digits
+    weights = [2 / ((1 - r**2) * sp.diff(PQ, x).subs(x, r) ** 2) for r in nodes]
+    for order in range(2 * Q):  # t = 2: the box over [-1, 1]; its moments scale with t^order
+        quad = sum(w / 2 * r**order for r, w in zip(nodes, weights))
+        box = sp.integrate(x**order, (x, -1, 1)) / 2
+        assert abs(sp.N(quad - box, 30)) < sp.Float(10) ** -25
 
 
 # ---------------------------------------------------------------------------------------------- det-threshold
@@ -589,3 +531,69 @@ def test_split_omega():
     for x in range(3):  # s, f, omega against omega
         assert is_zero(total[x, 2] - sum(s2**2 * Jj[x] * Jj[2] for s2, Jj in zip(sig, J)))
         assert is_zero(total[2, x] - total[x, 2])
+
+
+def _omega_normal(s: sp.Expr, b: sp.Expr, kz: sp.Expr = 0) -> sp.Expr:
+    """The omega at which g = |g| (cos b, sin b, 0), turned by omega about z, meets the Ewald condition
+    2 k_in . g + g . g = 0, with k_in = (cos kz, 0, sin kz) / lambda and s = sin(theta) = lambda |g| / 2."""
+    return sp.acos(-s / sp.cos(kz)) - b
+
+
+def test_omega_normal_to_axis():
+    """det-omega-normal, exactly from the Ewald condition: for g normal to the rotation axis, lambda d(omega)/d(lambda)
+    = tan(theta), so the bandwidth is cot(theta) times the omega width; a horizontal tilt of the beam turns omega by
+    itself, a vertical one by second order only; the spot is at eta = +-90 degrees."""
+    lam, g, b, om, eps, ky, kz = sp.symbols("lambda g b omega epsilon k_y k_z", positive=True)
+    th = sp.asin(lam * g / 2)
+    gv = g * sp.Matrix([sp.cos(b + om), sp.sin(b + om), 0])
+    # the Ewald condition holds at _omega_normal: 2 g_x / lambda + g^2 = 2 g cos(b + omega) / lambda + g^2
+    k_in = sp.Matrix([1, 0, 0]) / lam
+    on = (2 * k_in.dot(gv) + gv.dot(gv)).subs(om, _omega_normal(sp.sin(th), b))
+    assert is_zero(on)
+    # wavelength: lambda d(omega)/d(lambda) = tan(theta), so d(lambda)/lambda = cot(theta) d(omega)
+    w = _omega_normal(lam * g / 2, b)
+    assert is_zero(lam * sp.diff(w, lam) - sp.tan(th))
+    # the finite change for d(lambda)/lambda = eps: tan(theta) eps (1 + tan^2(theta) eps / 2 + O(eps^2))
+    finite = sp.series(_omega_normal(lam * (1 + eps) * g / 2, b) - w, eps, 0, 3).removeO()
+    assert is_zero(finite - sp.tan(th) * eps * (1 + sp.tan(th) ** 2 * eps / 2))
+    # a horizontal tilt (k_in turned by k_y about z) turns omega by exactly k_y, whatever theta
+    k_tilt = sp.Matrix([sp.cos(ky), sp.sin(ky), 0]) / lam
+    assert is_zero((2 * k_tilt.dot(gv) + gv.dot(gv)).subs(om, _omega_normal(sp.sin(th), b) + ky))
+    # a vertical tilt: no first-order change, +tan(theta) k_z^2 / 2 at second order
+    wz = _omega_normal(sp.sin(th), b, kz)
+    k_up = sp.Matrix([sp.cos(kz), 0, sp.sin(kz)]) / lam
+    assert is_zero((2 * k_up.dot(gv) + gv.dot(gv)).subs(om, wz))
+    assert is_zero(sp.series(wz - _omega_normal(sp.sin(th), b), kz, 0, 3).removeO() - sp.tan(th) * kz**2 / 2)
+    # the spot: k_out = k_in + g has no z component, so eta = atan2(-k_y, k_z) = -+90 degrees
+    assert is_zero((k_in + gv)[2])
+    # and ps-omega at sin(eta) = 1 gives the same omega variance: tan^2(theta) s_delta^2 + s_ky^2
+    eta, sd, sy, sz = sp.symbols("eta sigma_delta sigma_y sigma_z", positive=True)
+    ps = (sd * sp.tan(th) / sp.sin(eta)) ** 2 + sy**2 + (sz * sp.cot(eta)) ** 2
+    assert is_zero(ps.subs(eta, sp.pi / 2) - (sp.tan(th) ** 2 * sd**2 + sy**2))
+
+
+def test_omega_normal_to_axis_code():
+    """anri.diffract.scatter.omega_solns for g normal to the axis at lambda and lambda (1 + eps): its omega change
+    against the exact det-omega-normal, for Si 111 and 880 at 72 keV."""
+    from anri.diffract.scatter import omega_solns
+
+    lam = sp.Rational(12398419843320026, 10**15) / 72
+    b = sp.Rational(3, 10)
+    for d in (sp.Float("5.43102", 30) / sp.sqrt(3), sp.Float("5.43102", 30) / sp.sqrt(128)):
+        g = 1 / d
+        for eps in (sp.Rational(1, 10**3), sp.Rational(-1, 10**3)):
+            exact = [sp.N(sp.deg(_omega_normal(L * g / 2, b)), 30) for L in (lam, lam * (1 + eps))]
+            q = np.array([float(sp.N(g * sp.cos(b), 30)), float(sp.N(g * sp.sin(b), 30)), 0.0])
+            got = []
+            with float64():
+                for L in (lam, lam * (1 + eps)):
+                    k = jnp.array([1 / float(L), 0.0, 0.0])
+                    both = [float(omega_solns(jnp.asarray(q), sgn, k)[0]) for sgn in (1.0, -1.0)]
+                    # the branch with omega = acos(-sin theta) - b (mod 360)
+                    got.append(min(both, key=lambda o: abs((o - float(exact[0]) + 180) % 360 - 180)))
+            change = (got[1] - got[0] + 180) % 360 - 180
+            # each omega rounds within ~16 ulps of 360 degrees, times acos's condition 1 / cos(theta) ~ 1
+            np.testing.assert_allclose(change, float(exact[1] - exact[0]), rtol=0, atol=2 * 16 * EPS * 360)
+            # and the exact change is cot(theta)-related: d(lambda)/lambda = cot(theta) d(omega) to O(eps^2)
+            th = sp.asin(lam * g / 2)
+            assert abs(sp.N(sp.rad(exact[1] - exact[0]) / sp.tan(th) / eps - 1, 30)) < 2 * sp.tan(th) ** 2 * abs(eps)
