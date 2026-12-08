@@ -548,7 +548,7 @@ What a silicon rotation determines
 An undeformed single crystal turned once in the beam (a silicon cube, :ref:`theory_calibration`) is the routine
 calibrant, and it separates the beam's terms, which change with each experiment, from the detector's, which belong to
 the detector, its energy and its threshold. A spot's spread in :math:`(s, f, \omega)` is the beam's, propagated through
-the geometry (:doc:`peak_shape`): the band :math:`\sigma_\delta = \sigma_\lambda/\lambda` and the convergences
+the geometry (:doc:`peak_shape`): the bandwidth :math:`\sigma_\delta = \sigma_\lambda/\lambda` and the convergences
 :math:`\sigma_y, \sigma_z`, with Jacobian columns :math:`\vec{J}_j`; every detector term (point spread, sensor, pixels)
 and the sample's size then blur it in :math:`(s, f)` only:
 
@@ -567,11 +567,11 @@ omega component leaves the omega row and column unchanged).
 So a spot's omega variance and its drift across the detector with omega are the beam's alone, linear in
 :math:`\sigma_\delta^2, \sigma_y^2, \sigma_z^2`, whatever the detector does. They are measurable where the crossing spans
 more than about half a frame: small :math:`|\sin\eta|`, where the spot is spread over frames and its instantaneous rate is
-low, so these spots are also the ones the counter records linearly. The band and the convergences have different
-Jacobians (the band's omega spread grows with :math:`\tan\theta`, the convergences' does not), so spots over a range of
+low, so these spots are also the ones the counter records linearly. The bandwidth and the convergences have different
+Jacobians (the bandwidth's omega spread grows with :math:`\tan\theta`, the convergences' does not), so spots over a range of
 :math:`2\theta` separate them.
 
-Across the ring, the band moves a spot along the ring's radius and the convergences in both directions; the detector's
+Across the ring, the bandwidth moves a spot along the ring's radius and the convergences in both directions; the detector's
 terms are the rest. So:
 
 - **the beam** (:math:`\sigma_\delta`, :math:`\sigma_y`, :math:`\sigma_z`, per experiment and optics): from the omega
@@ -584,8 +584,8 @@ terms are the rest. So:
 
 **Anri's rule:** each term is fitted from the moments that carry it, with the others predicted, and only on spots in
 the counter's linear range. A fit that frees each spot's tangential width identifies the core from radial residuals
-alone, which then absorb the band, the sensor and any rate-widened spot: that is how a core too wide and a band too
-narrow were measured before (AGENTS.md).
+alone, which then absorb the bandwidth, the sensor and any rate-widened spot: that is how a core too wide and a
+bandwidth too narrow were measured before (AGENTS.md).
 
 What is left out
 ----------------
