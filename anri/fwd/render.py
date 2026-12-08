@@ -597,13 +597,16 @@ def _sensor_cells(
         return (ss + var * u[0] ** 2, ff + var * u[1] ** 2, oo, sf + var * u[0] * u[1], so, fo)
 
     out = _window_cells(mu, widened(jnp.mean(v + r**2)), org, row, window, det_shape)
-    frac, per_frame, decay = jnp.zeros_like(out[0]), jnp.zeros_like(out[8][1]), jnp.zeros_like(out[8][2])
-    for k in range(SENSOR_SLICES):  # a mixture over one window: cells and faces add, each face's decay is the largest
-        mk = jnp.stack([mu[0] + r[k] * u[0], mu[1] + r[k] * u[1], mu[2]])
-        cells = _window_cells(mk, widened(v[k]), out[7], row, window, det_shape)
-        frac = frac + cells[0] / SENSOR_SLICES
-        per_frame = per_frame + cells[8][1] / SENSOR_SLICES
-        decay = jnp.maximum(decay, cells[8][2])
+
+    def slice_cells(rk: jax.Array, vk: jax.Array) -> tuple:
+        mk = jnp.stack([mu[0] + rk * u[0], mu[1] + rk * u[1], mu[2]])
+        cells = _window_cells(mk, widened(vk), out[7], row, window, det_shape)
+        return cells[0], cells[8][1], cells[8][2]
+
+    # a mixture over one window: cells and faces add, each face's decay is the largest. Batched over the slices, not
+    # a Python loop: one copy of the window's code in the compiled program instead of SENSOR_SLICES
+    frac, per_frame, decay = jax.vmap(slice_cells)(r, v)
+    frac, per_frame, decay = frac.sum(0) / SENSOR_SLICES, per_frame.sum(0) / SENSOR_SLICES, decay.max(0)
     return (frac, *out[1:8], (out[8][0], per_frame, decay))  # omega is not changed: its faces are the window's
 
 

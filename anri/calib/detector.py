@@ -94,11 +94,13 @@ def _model_chunk(theta: jax.Array, spots: jax.Array, d: dict, c: dict, window: t
     org = tuple(jnp.repeat(x, NODES, 0) for x in c["origin"])
     g = {**d["geom"], "sig_wavelength": d["geom"]["wavelength"] * p["bandwidth"], "sig_ky": p["ky"],
          "sig_kz": p["kz"]}  # fmt: skip
-    R = []
-    for s in (p["core"], p["wing"]):
+
+    def rendered(s: jax.Array) -> jax.Array:
         v = render_peaks(e, h, br, ent, c["hkl"], jnp.ones(n), {**g, "sig_psf": s}, d["row"], window, det_shape,
                          org)[2]  # fmt: skip
-        R.append(v.reshape(n, NODES, -1).sum(1))
+        return v.reshape(n, NODES, -1).sum(1)
+
+    R = jax.vmap(rendered)(jnp.stack([p["core"], p["wing"]]))  # batched, not looped: one copy of the renderer compiled
     shape = (1 - p["fraction"]) * R[0] + p["fraction"] * R[1]
     return jnp.exp(spots[:, :1]) * shape + jnp.exp(spots[:, 1:2])
 
