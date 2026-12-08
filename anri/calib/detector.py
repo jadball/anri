@@ -298,7 +298,10 @@ def fit_spots(groups: list, crystal: dict, geom: dict, row: dict, det_shape: tup
                 sps_new.append(sp + jnp.asarray(ds[k : k + m].reshape(sp.shape)))
                 k += m
             trial = evaluate(theta + dt, tuple(sps_new))
-            if not np.isfinite(trial[0]) or trial[0] >= nll:
+            # a step to where the score or the information is not finite (a spread driven towards zero, its log to
+            # minus infinity) is refused like one that loses likelihood
+            finite = np.isfinite(trial[0]) and np.all(np.isfinite(trial[1])) and np.all(np.isfinite(trial[2]))
+            if not finite or trial[0] >= nll:
                 mu *= 10.0
                 if mu > 1e8:
                     break
