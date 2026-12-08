@@ -1,132 +1,130 @@
-"""anri.calib.detector: the detector's point spread, fitted to spots the renderer makes with a known one."""
+"""anri.calib.detector: the detector stage's fit recovers the beam's spreads and the point spread it was rendered with.
+
+The cube's chord, the rate prediction and the omega spread; the recovery of a rendered rotation is checked at level 4
+outside the unit tests (its compile alone takes minutes).
+"""
 
 import unittest
 
 import jax
 import numpy as np
 
-import anri.crystal
+import anri.crystal.structure
 import anri.maths.rotation
-from anri.calib.detector import find_spots, fit_response, spot_terms
-from anri.fwd.render import make_row, render_row
+from anri.calib import detector
 from anri.io.imaged11 import geom_from_pars
 from tests.gonio import nscope_pars
 
 jax.config.update("jax_enable_x64", True)
 
 PARS = {
-    "y_center": 1049.9, "y_size": 75.0, "tilt_y": -2e-3, "z_center": 1116.5, "z_size": 75.0, "tilt_z": 3e-3,
-    "tilt_x": 1e-3, "distance": 150e3, "o11": -1, "o12": 0, "o21": 0, "o22": -1,
-    "wavelength": 12.398419843320026 / 43.6, "wedge": 0.0, "chi": 0.0,
+    "y_center": 1024.0, "y_size": 75.0, "tilt_y": 0.0, "z_center": 1024.0, "z_size": 75.0, "tilt_z": 0.0,
+    "tilt_x": 0.0, "distance": 150e3, "o11": -1, "o12": 0, "o21": 0, "o22": -1,
+    "wavelength": 12.398419843320026 / 72.0, "wedge": 0.0, "chi": 0.0,
 }  # fmt: skip
-CORE, WING, FRACTION = 0.29, 1.28, 0.32
-SENSOR = (111.0, 750.0)  # absorption length, thickness (um): CdTe at 43.6 keV
-BANDWIDTH = 1e-3
+TRUE = {"bandwidth": 5e-4, "ky": 6e-5, "kz": 7e-5, "core": 0.15, "wing": 1.2, "fraction": 0.1}
+SENSOR = (1 / 431.0, 750.0)
 
 
-def rendered_spots(n_max: int = 40, seed: int = 0) -> tuple:
-    """Isolated Fe spots of one point voxel, rendered with the core + wing point spread and the sensor, Poisson."""
+def simulate(seed: int = 0) -> tuple:
+    """A random Si orientation's UBI, its fcc reflections to |h| <= 5, and a geometry with the beam's spreads."""
     rng = np.random.default_rng(seed)
     U = np.asarray(anri.maths.rotation.random_rotations(1, rng)[0])
-    ubi = np.linalg.inv(U @ anri.crystal.structure.B_matrix(np.array([2.8665] * 3 + [90.0] * 3)))
-    hkls = np.array([h for h in np.ndindex(7, 7, 7) if sum(h) % 2 == 0 and any(h)], float) - 3  # bcc, |h| <= 3
-    hkls = hkls[np.abs(hkls).sum(1) > 0]
-    geom = geom_from_pars(*nscope_pars(PARS), 0.0, PARS["wavelength"] * BANDWIDTH / 2.3548, 1e-6, 1e-6, 0.5, 1.0,
-                          psf_mix=((1 - FRACTION, CORE), (FRACTION, WING)), sensor=(1 / SENSOR[0], SENSOR[1]))  # fmt: skip
-    omega = np.arange(0.025, 180, 0.05)
-    shape = (2162, 2068)
-    frame, pixel, value, _ = render_row({"ubi": ubi[None], "pos": np.zeros((1, 3)), "density": np.ones(1)}, hkls,
-                                        np.full(len(hkls), 4e3), geom, make_row(omega, np.zeros_like(omega)), shape,
-                                        window=(5, 13, 13), min_value=1e-3, batch=256)  # fmt: skip
-    row, col = pixel // shape[1], pixel % shape[1]
-    spots = find_spots(frame, row, col, value, shape, min_counts=500, window=11)
-    k = np.argsort(-spots["counts"])[:n_max]
-    spots = {key: x[k] for key, x in spots.items()}
-    dense = {}
-    for f, r, c, v in zip(frame, row, col, value):
-        dense[(f, r, c)] = v
-    windows = np.zeros((len(k), 11, 11))
-    for s, (f, r, c) in enumerate(zip(spots["frame"], spots["row"], spots["col"])):
-        for i in range(11):
-            for j in range(11):
-                windows[s, i, j] = dense.get((f, r - 5 + i, c - 5 + j), 0.0)
-    return spots, rng.poisson(windows + 0.05).astype(float)
+    ubi = np.linalg.inv(U @ anri.crystal.structure.B_matrix(np.array([5.431] * 3 + [90.0] * 3)))
+    hkls = np.array([h for h in np.ndindex(9, 9, 9)], float) - 4
+    hkls = hkls[(np.abs(hkls).sum(1) > 0) & (np.all(hkls % 2 == 0, 1) | np.all(hkls % 2 == 1, 1))]  # fcc
+    hkls = hkls[np.linalg.norm(hkls, axis=1) <= 5]
+    pars, gonio = nscope_pars(PARS)
+    geom = geom_from_pars(pars, gonio, 0.0, PARS["wavelength"] * TRUE["bandwidth"], TRUE["ky"], TRUE["kz"], 1e4, 1.0,
+                          psf_mix=((1 - TRUE["fraction"], TRUE["core"]), (TRUE["fraction"], TRUE["wing"])),
+                          sensor=SENSOR)  # fmt: skip
+    return ubi, hkls, geom
 
 
-class TestDetectorResponse(unittest.TestCase):
-    def test_recovers_rendered_core_and_wing(self):
-        spots, counts = rendered_spots()
-        self.assertGreater(len(counts), 20)
-        terms = spot_terms(spots["row"], spots["col"], PARS, None, SENSOR, BANDWIDTH, 1e-3)
-        fits = fit_response(counts, np.ones(counts.shape, bool), terms, free_radial=False, log=lambda m: None)
-        a = fits["all"]
-        self.assertAlmostEqual(a["core"], CORE, delta=0.04)
-        self.assertAlmostEqual(a["wing"], WING, delta=0.12)
-        self.assertAlmostEqual(a["fraction"], FRACTION, delta=0.04)
-        self.assertGreater(a["nll_one"] - a["nll_two"], 100)  # one Gaussian is clearly worse
+class TestCube(unittest.TestCase):
+    def test_chord(self):
+        """A line through a unit cube's centre along a face normal crosses it in its side; along a body diagonal,
+        sqrt(3) sides; one that passes outside, not at all."""
+        import jax.numpy as jnp
+
+        n = jnp.eye(3)
+        s0, s1 = detector.cube_chord(jnp.zeros(3), jnp.array([1.0, 0, 0]), n, 2.0)
+        self.assertAlmostEqual(float(s1 - s0), 2.0)
+        d = jnp.ones(3) / jnp.sqrt(3.0)
+        s0, s1 = detector.cube_chord(jnp.zeros(3), d, n, 2.0)
+        self.assertAlmostEqual(float(s1 - s0), 2 * np.sqrt(3.0))
+        s0, s1 = detector.cube_chord(jnp.array([0.0, 5.0, 0.0]), jnp.array([1.0, 0, 0]), n, 2.0)
+        self.assertLessEqual(float(s1 - s0), 0.0)
+
+    def test_normals(self):
+        """The faces are orthonormal, one along the chosen crystal axis."""
+        ubi = np.diag([5.431] * 3) @ np.asarray(anri.maths.rotation.random_rotations(1, np.random.default_rng(1))[0])
+        n = np.asarray(detector.cube_normals(ubi, 1, 0.3))
+        np.testing.assert_allclose(n.T @ n, np.eye(3), atol=1e-12)
+        np.testing.assert_allclose(abs(n[:, 0] @ ubi[1]) / np.linalg.norm(ubi[1]), 1.0, atol=1e-12)
 
 
-class TestThickness(unittest.TestCase):
-
-    def test_fit_with_and_without_the_box(self):
-        """Spots smeared by a box: the fit that knows it recovers the point spread; one that does not, a wider core."""
-        from anri.calib.detector import model, model_data
-        from anri.maths.utils import float64
-
-        rng = np.random.default_rng(1)
-        n = 30
-        rows, cols = rng.integers(300, 1800, n), rng.integers(300, 1800, n)
-        t = spot_terms(rows, cols, PARS, None, None, BANDWIDTH, 1e-3, 600.0)  # a ~1 px box
-        theta = np.concatenate([[np.log(CORE), np.log(WING), np.log(FRACTION / (1 - FRACTION))],
-                                np.tile([np.log(3e4), 0.1, -0.2, np.log(0.6), np.log(0.05), 0.0], n)])  # fmt: skip
-        with float64():
-            lam = np.asarray(model(theta, model_data(np.zeros((n, 11, 11)), np.ones((n, 11, 11), bool), t), True,
-                                   False))  # fmt: skip
-        counts = rng.poisson(lam).astype(float)
-        good = np.ones(counts.shape, bool)
-        known = fit_response(counts, good, t, free_radial=False, log=lambda m: None)["all"]
-        blind = fit_response(counts, good, {**t, "box": np.zeros(n)}, free_radial=False, log=lambda m: None)["all"]
-        self.assertGreater(np.median(t["box"]), 0.5)
-        self.assertAlmostEqual(known["core"], CORE, delta=0.04)
-        self.assertAlmostEqual(known["wing"], WING, delta=0.1)
-        self.assertAlmostEqual(known["fraction"], FRACTION, delta=0.03)
-        self.assertGreater(blind["core"], known["core"] + 0.05)
+class TestRate(unittest.TestCase):
+    def test_peak_rate(self):
+        """det-rate: the brightest pixel's counts over the frames, over sqrt(2 pi) times the crossing's sd in time."""
+        lam = np.ones((1, 3, 5, 5))
+        lam[0, :, 2, 2] += [10.0, 20.0, 10.0]
+        rate = detector.peak_rate(lam, np.array([1.0]), np.array([0.01]), 0.002, 0.05)
+        self.assertAlmostEqual(float(rate[0]), 40.0 / (np.sqrt(2 * np.pi) * 0.01 * 0.002 / 0.05))
 
 
-class TestProfile(unittest.TestCase):
-    def test_profile_and_plot(self):
-        """detector_profile bins a stage file's windows by radial offset; plot_detector_profile draws it."""
-        import os
-        import tempfile
+class TestOmegaSpread(unittest.TestCase):
+    def test_spread_grows_with_the_bandwidth(self):
+        """omega_spread is the beam's omega sd: zero with no spreads, larger with a larger bandwidth."""
+        ubi, hkls, geom = simulate()
+        h, br = hkls[:4], np.zeros(4, int)
+        zero = detector.omega_spread(ubi, np.zeros(3), h, br, geom, 0.0, 0.0, 0.0, 0.0)
+        a = detector.omega_spread(ubi, np.zeros(3), h, br, geom, 0.0, 1e-4, 0.0, 0.0)
+        b = detector.omega_spread(ubi, np.zeros(3), h, br, geom, 0.0, 2e-4, 0.0, 0.0)
+        ok = np.isfinite(a)
+        np.testing.assert_allclose(zero[ok], 0.0, atol=1e-12)
+        np.testing.assert_allclose(b[ok], 2 * a[ok], rtol=1e-9)
 
-        import h5py
-        import matplotlib
 
-        matplotlib.use("Agg")
-        from matplotlib.figure import Figure
-
-        from anri.calib.diagnostics import detector_profile
-        from anri.calib.plots import plot_detector_profile
-
+class TestSolve(unittest.TestCase):
+    def test_schur_complement(self):
+        """_solve undamped is the Newton step of the whole system, and its Schur complement's inverse the whole
+        inverse's shared block, a spot's dead parameter (zero row: an omega offset inside one frame) left out."""
         rng = np.random.default_rng(0)
-        off = rng.uniform(-5, 5, (3, 11, 11))
-        with tempfile.TemporaryDirectory() as tmp:
-            path = os.path.join(tmp, "x_detector.h5")
-            with h5py.File(path, "w") as h:
-                for name in ("response", "response/low", "response/high"):
-                    g = h.create_group(name)
-                    for k, v in {"one": 0.4, "core": 0.3, "wing": 1.3, "fraction": 0.3, "nll_one": 2.0,
-                                 "nll_two": 1.0, "n": 3}.items():  # fmt: skip
-                        g.attrs[k] = v
-                g = h.create_group("windows")
-                g["counts"], g["one"], g["two"] = np.ones((3, 11, 11)), np.full((3, 11, 11), 2.0), np.ones((3, 11, 11))
-                g["good"], g["radial_offset"] = np.ones((3, 11, 11), bool), off
-            d = detector_profile(path)
-        self.assertEqual(d["data"].sum(), np.sum(np.abs(off) < 5))
-        np.testing.assert_allclose(d["one"], 2 * d["data"])
-        self.assertAlmostEqual(d["response"]["core"], 0.3)
-        plot_detector_profile(Figure(), d)
+        ns, n_spots = 3, 4
+        F = np.zeros((n_spots, ns + 5, ns + 5))
+        for j in range(n_spots):
+            m = rng.normal(size=(ns + 5, ns + 5))
+            F[j] = m @ m.T + np.eye(ns + 5)
+        F[2, ns + 4, :], F[2, :, ns + 4] = 0.0, 0.0  # spot 2's omega offset changes no cell
+        g = rng.normal(size=(n_spots, ns + 5))
+        g[2, ns + 4] = 0.0
+        # the whole system: shared first, then each spot's 5
+        n = ns + 5 * n_spots
+        H, gg = np.zeros((n, n)), np.zeros(n)
+        for j in range(n_spots):
+            k = ns + 5 * j
+            H[:ns, :ns] += F[j, :ns, :ns]
+            H[k : k + 5, :ns], H[:ns, k : k + 5] = F[j, ns:, :ns], F[j, :ns, ns:]
+            H[k : k + 5, k : k + 5] = F[j, ns:, ns:]
+            gg[:ns] += g[j, :ns]
+            gg[k : k + 5] = g[j, ns:]
+        keep = np.arange(n) != ns + 5 * 2 + 4
+        step = np.zeros(n)
+        step[keep] = -np.linalg.solve(H[np.ix_(keep, keep)], gg[keep])
+        dt, ds, S = detector._solve(g, F, ns, 0.0)
+        np.testing.assert_allclose(dt, step[:ns], rtol=1e-9, atol=1e-12)
+        np.testing.assert_allclose(ds.ravel(), step[ns:], rtol=1e-9, atol=1e-12)
+        np.testing.assert_allclose(np.linalg.inv(S), np.linalg.inv(H[np.ix_(keep, keep)])[:ns, :ns], rtol=1e-9)
 
+    def test_damped_step_descends(self):
+        """A damped step is a descent direction: the damped matrix stays positive definite."""
+        rng = np.random.default_rng(1)
+        m = rng.normal(size=(3, 8, 8))
+        F = m @ m.transpose(0, 2, 1) + np.eye(8)
+        g = rng.normal(size=(3, 8))
+        dt, ds, _ = detector._solve(g, F, 3, 10.0)
+        self.assertLess(g[:, :3].sum(0) @ dt + np.sum(g[:, 3:] * ds), 0.0)
 
 if __name__ == "__main__":
     unittest.main()

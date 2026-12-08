@@ -124,9 +124,10 @@ written: the calibration file keeps the whole covariance. Started from an anri p
 its base and writes nothing else, so the distortion, the mask and the offsets are the base's; started from ImageD11's,
 it writes the whole geometry: ``[gonio]`` (the instrument, its roles and offsets, with :math:`-y_0` on ``dty``),
 ``[beam]`` and the detector. A free lattice scale is a new CIF (``[phases]``), written beside the file. A fit of the
-detector's response (``python -m anri.calib detector``) writes its point spread, the detector's ``psf``, as a group
-holding the beam's bandwidth and convergence and the sensor it was fitted with; without a covariance, its numbers
-have no ``su``.
+detector's response (``python -m anri.calib detector``) writes two groups with the same ``fitted`` and ``id``: the
+detector's point spread, its ``psf`` (holding the sensor it was fitted with), and ``[beam]`` whole, its bandwidth and
+convergence fitted and every other quantity of its base's ``[beam]`` copied and held (a table holds one group, and
+the calibration's wavelength may be one: the base's group is then replaced, and logged).
 
 **Code:** :func:`anri.calib.stages.write_params`. On the command line one quantity of a
 group may be overridden; the group's correlation is then dropped, and the stage logs it.
@@ -290,6 +291,7 @@ stage's defaults:
     shape = [2162, 2068]
     sensor = { value = [111.0, 750.0], unit = "um", source = "nominal" }         # absorption length, thickness
     threshold = { value = 27.0, unit = "keV", source = "imported" }             # the counting threshold
+    max_rate = { value = 9.6e6, unit = "1/s", source = "nominal" }               # the counter's linear range
 
     [detector.eiger.psf]                                                        # the point spread
     core = { value = 0.29, unit = "px" }
@@ -317,8 +319,12 @@ stage's defaults:
 - ``shape`` is the detector's (slow, fast) pixels. ``sensor`` is its absorption length and thickness: a spot is
   smeared outward along its ray by where its photons stop. ``psf`` is its point spread: a Gaussian core of sd ``core``
   pixels and, with ``wing`` and ``fraction`` (both or neither), a wider Gaussian of sd ``wing`` holding that fraction
-  of the counts. ``python -m anri.calib detector`` fits ``psf`` (:func:`anri.calib.stages.stage_detector`), and
-  ``python -m anri.calib params`` writes it as a group of the detector's table.
+  of the counts. ``python -m anri.calib detector`` fits ``psf`` with the beam's ``bandwidth`` and ``convergence``
+  (:func:`anri.calib.stages.stage_detector`), and ``python -m anri.calib params`` writes them into the tables.
+- ``max_rate`` is the counter's linear range, counts per second in one pixel (unit ``"1/s"``): the instantaneous rate
+  above which a spot loses counts and widens (:ref:`theory_detector_counting`), e.g. the maximum count rate its maker
+  specifies, 9.6e6 for an EIGER2 CdTe's 75 µm pixel [DECTRIS2025]_. The detector stage fits only the spots predicted
+  below it.
 - **None is assumed.** A stage that needs one of these takes it from its parameter file, or from its option of the
   same meaning (the command line wins, as for every option), and refuses to run without it, naming the key. They
   differ between experiments and are not settled for ID11 (AGENTS.md, "The instrument"): a default would be a guess

@@ -245,7 +245,8 @@ def render_peaks(
     entry, hkl_idx, branch
         [B] int indices of the peaks: map entry, row of ``hkls``, and 0 / 1 for etasign +1 / -1
     entries
-        Map entries, see :func:`render_row`
+        Map entries, see :func:`render_row`; here also optionally "offset" [N, 3], a shift of each entry's peaks'
+        centres in (sc, fc, omega) (pixels, pixels, degrees), as a fit frees each spot's centre
     hkls, F2
         [Nh, 3] hkls and [Nh] structure factors squared
     geom, row
@@ -720,6 +721,8 @@ def _render_peaks(
         etasign = 1.0 - 2.0 * br
         sig = entries["sig_rot"][e] if "sig_rot" in entries else None
         mu, shape, valid = _peak_shape(ubi, pos, hkl, etasign, sig, row, geom)
+        if "offset" in entries:  # a fitted shift of the centre (sc, fc, omega): anri.calib.detector.fit_spots
+            mu = mu + entries["offset"][e]
         # the beam's variation within the peak's omega profile folded into its Gaussian; each frame keeps the
         # residual of the true weight (its own dty, any profile) against that expansion, at its mean omega
         mu, shape, beam, (om_c, lb, beta, gam) = _beam_fold(pos, mu, shape, row, geom)

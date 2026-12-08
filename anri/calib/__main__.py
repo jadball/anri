@@ -3,6 +3,8 @@
     python -m anri.calib rings <..._dataset.h5 | image> [options] -> <...>_rings.h5
     python -m anri.calib fit <..._fit.h5> [options]      -> <...>_calib.h5
     python -m anri.calib rotation <..._dataset.h5> [options] -> <...>_rotation.h5 (one rotation: a crystal or grains)
+    python -m anri.calib detector <..._rotation.h5> --parfile <.toml> --side <um> -> <...>_detector.h5 (the beam's
+                                                         spreads and the detector's point spread, on one crystal)
     python -m anri.calib pars <..._calib.h5> <folder>    ImageD11 parameter files (geometry.par, <phase>.par,
                                                          pars.json) and <phase>.cif at the calibrated lattice
     python -m anri.calib params <..._calib.h5> <out.toml> an anri parameter file: the fitted groups (and the CIF)
@@ -66,10 +68,10 @@ def parser() -> argparse.ArgumentParser:
     helps = {"rings": "fit the geometry to powder rings, close enough to index",
              "fit": "fit the geometry to an indexed map and the scan's peaks",
              "rotation": "fit the geometry to a single rotation's grains (a crystal, or a box beam's grains)",
-             "detector": "fit the detector's point spread (a core and a wing) to isolated spots in raw frames"}  # fmt: skip
+             "detector": "fit the beam's spreads and the detector's point spread to a calibrated crystal's spots"}  # fmt: skip
     sources = {"rings": "ImageD11 DataSet (..._dataset.h5; its sparse pixels are summed) or a detector image",
                "fit": "anri.index fit stage file", "rotation": "ImageD11 DataSet (..._dataset.h5) of one rotation",
-               "detector": "ImageD11 DataSet (..._dataset.h5) with its raw frames"}  # fmt: skip
+               "detector": "a single rotation's calibration (..._rotation.h5) of one crystal"}  # fmt: skip
     for name, (func, skip) in STAGES.items():
         q = sub.add_parser(name, parents=[common], help=helps[name])
         q.add_argument("source", help=sources[name])
