@@ -26,6 +26,11 @@ should be cited, please tell us.
 
 .. [DECTRIS2026] DECTRIS, 2026. DECTRIS EIGER2 User Manual, version 2.0.0. DECTRIS Ltd., Baden-Dättwil.
 
+.. [Donath2023] Donath, T., Šišak Jung, D., Burian, M., Radicci, V., Zambon, P., Fitch, A.N., Dejoie, C., Zhang, B.,
+   Ruat, M., Hanfland, M., Kewish, C.M., van Riessen, G.A., Naumenko, D., Amenitsch, H., Bourenkov, G., Bricogne, G.,
+   Chari, A., Schulze-Briese, C., 2023. EIGER2 hybrid-photon-counting X-ray detectors for advanced synchrotron
+   diffraction experiments. Journal of Synchrotron Radiation 30, 723–738. https://doi.org/10.1107/S160057752300454X
+
 .. [Dempster1977] Dempster, A.P., Laird, N.M., Rubin, D.B., 1977. Maximum likelihood from incomplete data via the EM
    algorithm. Journal of the Royal Statistical Society B 39, 1–38. https://doi.org/10.1111/j.2517-6161.1977.tb01600.x
 

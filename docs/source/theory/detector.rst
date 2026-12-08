@@ -451,7 +451,12 @@ inverting :math:`f` as if the rate had been constant over the frame (it is set f
 
 **Definition:** the textbook non-paralysable counter with dead time :math:`\tau`, and the correction as the Eiger
 applies it, frame by frame. **Cited:** non-paralysable counting with retrigger, [DECTRIS2026]_ (section 3.2.4); the
-manual gives neither :math:`\tau` nor the correction's formula.
+correction inverts the measured count-rate curve, the rate taken as the counts over the exposure time, sub-frame by
+sub-frame when the detector sums several readouts into one image, and only up to a cutoff above which the pixel is
+set to the cutoff's corrected count (about :math:`2 \times 10^7` counts/s per pixel for CdTe at 35 keV with retrigger
+on, :math:`1.25 \times 10^7` for Si at 13 keV); the curve depends on the photon energy, the amplifier's gain and the
+threshold [Donath2023]_ (sections 2.1, 2.6 and 3.2.1, figure 4). Neither source gives :math:`\tau`; :math:`f` above is
+the textbook form, and the measured curve (below) is close to it, not equal.
 
 :math:`f` is increasing and concave, so by Jensen's inequality the correction is exact only for a constant rate, and
 short of it otherwise; to second order in :math:`\tau` the shortfall is the rate's variance over the frame:
@@ -485,6 +490,16 @@ speed) inside the frame:
 So it is the instantaneous rate during the crossing that counts, not the frame's mean: a perfect crystal's spot with
 :math:`|\sin\eta|` not small crosses a 0.05° frame of 2 ms in ~0.1-0.3 ms, and its peak rate is many times what the frame
 shows. The loss falls most on the brightest pixels, so it flattens a spot's core.
+
+The dead time can be read off the measured curve. For the CdTe sensor at 35 keV, retrigger on and the threshold at
+half the photon energy, the raw counts are ~5.0 at 6.3 and ~9.9 at 21 (10⁶ counts/s per pixel, measured against
+incoming), which :eq:`det-count`'s :math:`f` matches with :math:`\tau \approx 41` and 53 ns (it rises with the rate:
+the curve is not exactly :math:`f`); corrected, the counts follow the incoming rate to the cutoff. **Cited:** read
+off [Donath2023]_ figure 4 (to ~5 %), at an energy below ours (43-72 keV, where the gain and threshold differ). With
+:math:`\tau \approx 45` ns, :eq:`det-burst` loses ~3 % of a burst peaking at :math:`10^6` counts/s and ~10 % at
+:math:`3 \times 10^6`: the counter alone already flattens spots well below the onset measured below. Whether the
+counter accounts for the measured losses, with :math:`\tau` held at this value, and what is left for the front end or
+the sensor, is not yet checked.
 
 **Measured:** on Si crystals with the Eiger2 CdTe (E-08-0144) at 43.5, 54 and 72 keV (ma6512, ma7389, ihma936,
 id112611), bright spots lose counts and widen, isotropically, by up to +0.6 pixel² in variance (Si 111 at 72 keV),
