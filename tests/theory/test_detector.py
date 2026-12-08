@@ -597,3 +597,27 @@ def test_omega_normal_to_axis_code():
             # and the exact change is cot(theta)-related: d(lambda)/lambda = cot(theta) d(omega) to O(eps^2)
             th = sp.asin(lam * g / 2)
             assert abs(sp.N(sp.rad(exact[1] - exact[0]) / sp.tan(th) / eps - 1, 30)) < 2 * sp.tan(th) ** 2 * abs(eps)
+
+
+def test_sensor_length():
+    """det-sensor-length. Detector normal to a beam along x at distance D: the crystal's length along the beam and the
+    sensor's depth both spread a spot along its radius, with variances t^2 tan^2(2 theta) / 12 and l^2 sin^2(2 theta)
+    (an untruncated exponential depth along the ray), so their ratio is 12 l^2 cos^2(2 theta) / t^2."""
+    D, x, tt, psi, s, ell, t = sp.symbols("D x theta2 psi s ell t", positive=True)
+    k = sp.Matrix([sp.cos(tt), sp.sin(tt) * sp.cos(psi), sp.sin(tt) * sp.sin(psi)])
+    n = sp.Matrix([1, 0, 0])
+    o = sp.Matrix([x, 0, 0])
+    tau = (D - n.dot(o)) / n.dot(k)  # the ray o + tau k meets the plane n . P = D
+    P = o + tau * k
+    radial = sp.Matrix([0, sp.cos(psi), sp.sin(psi)])
+    move = sp.diff(P, x)  # per unit along the beam: along the radius, by -tan(2 theta)
+    assert is_zero(move + sp.tan(tt) * radial)
+    box = sp.integrate((sp.tan(tt) * x) ** 2, (x, -t / 2, t / 2)) / t  # variance over the length t
+    # the sensor: stopped at a depth s along the ray past the front face, counted s (k - (n.k) n) further in plane
+    step = k - n.dot(k) * n
+    assert is_zero(step - sp.sin(tt) * radial)
+    dens = sp.exp(-s / ell) / ell
+    mean = sp.integrate(s * dens, (s, 0, sp.oo))
+    var = sp.integrate((s - mean) ** 2 * dens, (s, 0, sp.oo)) * sp.sin(tt) ** 2
+    assert is_zero(box - t**2 * sp.tan(tt) ** 2 / 12)
+    assert is_zero(var / box - 12 * ell**2 * sp.cos(tt) ** 2 / t**2)

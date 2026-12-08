@@ -635,6 +635,42 @@ mean, variance :math:`t^2/12` and kurtosis are the box's (``tests/theory/test_de
 
 **Code:** :func:`anri.calib.detector.fit_spots`; no level-2 check (a fit: tested at levels 3 and 4).
 
+What the fit determines, and what it must be given. Three groups of terms blur a spot the same way:
+
+- **The sensor's depth and the crystal's length along the beam** both spread a spot along its radius. On a detector
+  normal to the beam, with an untruncated exponential depth of mean :math:`\ell` and a crystal of length :math:`t`:
+
+  .. math::
+      :label: det-sensor-length
+
+      \sigma^2_{\text{sensor}} = \ell^2 \sin^2 2\theta, \qquad
+      \sigma^2_{\text{length}} = \frac{t^2 \tan^2 2\theta}{12}, \qquad
+      \frac{\sigma^2_{\text{sensor}}}{\sigma^2_{\text{length}}} = \frac{12\,\ell^2 \cos^2 2\theta}{t^2},
+
+  **Proof:** ``tests/theory/test_detector.py::test_sensor_length`` (the ray meets the plane, :eq:`det-spot-move`;
+  the exponential's variance; both along the radius).
+
+  so the ratio is constant to order :math:`(2\theta)^2`, and the two cannot both be fitted. The sensor's kernel is
+  given (its thickness from the detector's specification, its absorption length from tables at the energy) and the
+  crystal's length is fitted.
+- **An isotropic orientation spread of the crystal** (mosaic, or a wobble of the rotation axis) adds
+  :math:`\sigma^2/\sin^2\eta = \sigma^2\cot^2\eta + \sigma^2` to the omega variance (:eq:`ps-omega`): the same as
+  raising :math:`\sigma_z^2` and :math:`\sigma_y^2` by :math:`\sigma^2` each. Only the detector plane tells them apart,
+  where it trades with the point spread's core. The calibrant is an undeformed crystal, so its spread is zero
+  (an assumption the omega widths cannot test).
+- **The point spread's core and the convergences** both blur a spot on the detector; most spots below the counter's
+  linear range cross in a fraction of a frame, so their omega widths are hidden by the frame and their convergences
+  show only in the plane. The slow spots' omega moments separate them (:eq:`det-split`), but the correlations stay
+  high: on the four silicon rotations of :ref:`theory_detector_silicon` (Fisher information of the spots' second
+  moments, the spots below 9.6e6 counts/s), core with :math:`\sigma_y` or :math:`\sigma_z` -0.74 to -0.92, bandwidth with
+  :math:`\sigma_z` -0.81 to -0.89, condition number :math:`2 \times 10^2` to :math:`10^3`, every variance determined
+  to a few percent by the counts. **Measured:** the matched spots of ma6512, ma7389 and ihma936 (54 and 72 keV).
+
+**Anri's rule:** the detector stage fits the bandwidth, both convergences, the point spread (core, wing and its
+fraction) and the crystal's length; it is given the sensor's kernel and takes the calibrant's orientation spread as
+zero. It reports the correlations of its fitted parameters (from the Hessian of :eq:`det-fit` at the optimum) beside
+their values: a correlation near one means a systematic error in one term has moved the other.
+
 Each spot's instantaneous peak rate is then predicted (:eq:`det-burst`) from the fit, with the frame's exposure
 :math:`T` and its omega step :math:`\Delta\omega`, the rotation being at constant speed through the frame:
 
