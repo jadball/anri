@@ -41,27 +41,32 @@ def simulate(seed: int = 0) -> tuple:
     return ubi, hkls, geom
 
 
-class TestCube(unittest.TestCase):
-    def test_chord(self):
-        """A line through a unit cube's centre along a face normal crosses it in its side; along a body diagonal,
-        sqrt(3) sides; one that passes outside, not at all."""
+class TestLength(unittest.TestCase):
+    def test_length_at(self):
+        """The sd along the beam is each knot's at the knots, geometric between neighbours, the end's beyond."""
         import jax.numpy as jnp
 
-        n = jnp.eye(3)
-        s0, s1 = detector.cube_chord(jnp.zeros(3), jnp.array([1.0, 0, 0]), n, 2.0)
-        self.assertAlmostEqual(float(s1 - s0), 2.0)
-        d = jnp.ones(3) / jnp.sqrt(3.0)
-        s0, s1 = detector.cube_chord(jnp.zeros(3), d, n, 2.0)
-        self.assertAlmostEqual(float(s1 - s0), 2 * np.sqrt(3.0))
-        s0, s1 = detector.cube_chord(jnp.array([0.0, 5.0, 0.0]), jnp.array([1.0, 0, 0]), n, 2.0)
-        self.assertLessEqual(float(s1 - s0), 0.0)
+        knots = jnp.array([0.0, 10.0, 20.0])
+        log_sd = jnp.log(jnp.array([10.0, 40.0, 20.0]))
+        got = np.asarray(detector.length_at(jnp.array([0.0, 5.0, 10.0, 15.0, 20.0, -3.0, 25.0]), knots, log_sd))
+        np.testing.assert_allclose(got, [10.0, 20.0, 40.0, np.sqrt(800.0), 20.0, 10.0, 20.0], rtol=1e-12)
 
-    def test_normals(self):
-        """The faces are orthonormal, one along the chosen crystal axis."""
-        ubi = np.diag([5.431] * 3) @ np.asarray(anri.maths.rotation.random_rotations(1, np.random.default_rng(1))[0])
-        n = np.asarray(detector.cube_normals(ubi, 1, 0.3))
-        np.testing.assert_allclose(n.T @ n, np.eye(3), atol=1e-12)
-        np.testing.assert_allclose(abs(n[:, 0] @ ubi[1]) / np.linalg.norm(ubi[1]), 1.0, atol=1e-12)
+    def test_beam_nodes(self):
+        """The nodes lie on the beam's line, centred where it passes closest to the centre, with the Gaussian's sd."""
+        import jax.numpy as jnp
+
+        _, _, geom = simulate()
+        centre = jnp.array([3.0, -2.0, 1.0])
+        pos, w = detector.beam_nodes(jnp.array([0.0, 37.0]), centre, jnp.array([10.0, 25.0]), geom, 0.0)
+        pos, w = np.asarray(pos), np.asarray(w)
+        np.testing.assert_allclose(w.sum(1), 1.0, rtol=1e-12)
+        for p, sd in zip(pos, (10.0, 25.0)):
+            d = p - p.mean(0)
+            u = d[-1] / np.linalg.norm(d[-1])
+            np.testing.assert_allclose(np.cross(d, u), 0.0, atol=1e-9)  # on one line
+            mean = (w[0][:, None] * p).sum(0)
+            np.testing.assert_allclose(np.dot(np.asarray(centre) - mean, u), 0.0, atol=1e-9)  # closest to the centre
+            np.testing.assert_allclose(np.sqrt((w[0] * (d @ u) ** 2).sum()), sd, rtol=1e-12)
 
 
 class TestRate(unittest.TestCase):

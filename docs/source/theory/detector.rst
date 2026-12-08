@@ -598,23 +598,32 @@ kept (no segmentation cut). For spot :math:`j` and the cell :math:`c` (frame and
 .. math::
     :label: det-fit
 
-    \lambda_{jc} = I_j \sum_{q=1}^{Q} \frac{w_q}{2} \Big[(1 - \phi)\, R_{jc}(\sigma_1, x_q) + \phi\, R_{jc}(\sigma_2, x_q)\Big] + b_j,
+    \lambda_{jc} = I_j \sum_{q=1}^{Q} \frac{w_q}{\sqrt{\pi}} \Big[(1 - \phi)\, R_{jc}(\sigma_1, x_q) + \phi\, R_{jc}(\sigma_2, x_q)\Big] + b_j,
     \qquad
     -\log L = \sum_{j, c} \big(\lambda_{jc} - n_{jc} \log \lambda_{jc}\big),
 
 **Definition:** :math:`R_{jc}(\sigma, x)` is the rendered fraction of the spot in cell :math:`c` with a point spread of
 standard deviation :math:`\sigma` (:eq:`det-psf-mix`'s core :math:`\sigma_1` and wing :math:`\sigma_2`, the wing holding
-:math:`\phi`), from a source at :math:`x` along the beam's line; :math:`(x_q, w_q)` are
-:math:`Q`-point Gauss-Legendre nodes and weights over the chord the beam's line cuts through the crystal at the
-spot's omega, :math:`x \in [s_\text{in}, s_\text{out}]` (the weights scaled to the chord, zero where the line misses
-the crystal); :math:`n_{jc}` the counts; the counts Poisson (:eq:`rec-poisson`).
+:math:`\phi`), from a source at :math:`x` along the beam's line (from where it passes closest to the rotation's
+centre); :math:`x_q = \sqrt{2}\,s(\omega_j)\,\xi_q` and :math:`w_q` the :math:`Q`-point Gauss-Hermite nodes
+:math:`\xi_q` and weights; :math:`n_{jc}` the counts; the counts Poisson (:eq:`rec-poisson`).
 
-**Definition:** the crystal is a cube of side :math:`A` (given), centred at the rotation's fitted centre raised by a
-height :math:`h` along the axis, its faces' normals the unit vector along a chosen row of the UBI (a face normal to a
-crystal axis, as a (100) wafer's) and two vectors normal to it, turned by an angle :math:`\psi` about it (the wafer's
-in-plane cut). The chord is the intersection of the slabs :math:`|\hat{n}_i \cdot (\vec{x} - \vec{c})| \le A/2`
-along the beam's line in the sample frame. :math:`\psi` and :math:`h` are fitted with the shared terms; which axis is
-normal to a face is chosen by the likelihood when not given.
+**Definition:** :math:`s(\omega)` is the sd of the sources along the beam at omega: the crystal's path length along
+the beam's line, of any shape. Where along the line the sources are on average is each spot's offset's (below), so
+only their spread enters, to second order its variance. In a single rotation at one dty the line moves with omega
+only, so the spread is a function of omega alone; :math:`\log s` is fitted at :math:`K` knots evenly over the
+scan's omega range, linear between them. A chord through a convex crystal is continuous in omega with kinks at its
+edges (a cube's changes over ~45°): knots ~15° apart follow it.
+
+Why it can be fitted beside the beam's terms: a source at :math:`x` moves the spot along the radius by
+:math:`x\,|\hat{u} \cdot \vec{m}(\hat{x})|` (:eq:`det-spot-move`), a variance :math:`s^2 (\tan 2\theta / p)^2` in
+pixels² on a detector normal to the beam with pixels of side :math:`p` (the parallax :math:`x \tan 2\theta`,
+whatever the distance: ~0.002 px² for a 100 µm chord at 2θ = 6° and 75 µm pixels, ~0.03 px² at 25°). It varies with omega and grows with 2θ; the bandwidth's radial term
+depends on θ only, the core shows in the tangential widths too, so spots at the same omega and other θ separate
+them. A free length per spot would not: it would absorb the bandwidth's radial signature. Only the variance enters
+to second order: a Gaussian along the beam stands for the chord's box, the two differing in their fourth cumulant
+(:math:`-1.2\,v^2` for a box of variance :math:`v`), a correction to the spot's radial profile of order
+:math:`v^2 (\tan 2\theta/p)^4 \lesssim 10^{-3}` px⁴.
 
 Its unknowns are shared, the beam's :math:`\sigma_\delta, \sigma_y, \sigma_z` (in :math:`R`, through
 :func:`anri.fwd.render._peak_cov`) and the detector's :math:`\sigma_1, \sigma_2, \phi`, and each spot's own: an
@@ -637,9 +646,9 @@ point by :math:`\epsilon(\vec{d} - \hat{k}\,\vec{n} \cdot \vec{d} / \vec{n} \cdo
 
 The crystal's width across the beam is left out: the beam's (a focused beam's ~0.5-2 µm, its profile) moves a spot by
 :math:`v\,|\hat{u} \cdot \vec{m}(\hat{y})| \lesssim v / p`, so a 2 µm beam adds :math:`(2/75)^2/12 \approx 6 \times 10^{-5}`
-pixel² at 75 µm pixels, 0.6% of a core of 0.1 pixel's variance. The nodes stand for the box exactly in its moments
-up to order :math:`2Q - 1` (Gauss-Legendre's exactness for polynomials of that degree): with Q = 4 the sources'
-mean, variance :math:`t^2/12` and kurtosis are the box's (``tests/theory/test_detector.py::test_spot_move``).
+pixel² at 75 µm pixels, 0.6% of a core of 0.1 pixel's variance. The nodes carry the Gaussian's moments exactly up to
+order :math:`2Q - 1` (Gauss-Hermite's exactness for polynomials of that degree): with Q = 4 its mean, variance
+:math:`s^2` and fourth moment (``tests/theory/test_detector.py::test_spot_move``).
 
 The fit is Fisher scoring: the Poisson information :math:`\sum_c \partial_p\lambda_c\,\partial_q\lambda_c /
 \lambda_c` from one forward Jacobian of every window, a Levenberg-Marquardt damping of each block's diagonal, and each
@@ -667,7 +676,7 @@ What the fit determines, and what it must be given. Three groups of terms blur a
 
   so the ratio is constant to order :math:`(2\theta)^2`, and the two cannot both be fitted. The sensor's kernel is
   given (its thickness from the detector's specification, its absorption length from tables at the energy) and the
-  crystal's length is fitted, through its shape (a cube of known side) and pose.
+  crystal's path length is fitted, as a function of omega.
 - **An isotropic orientation spread of the crystal** (mosaic, or a wobble of the rotation axis) adds
   :math:`\sigma^2/\sin^2\eta = \sigma^2\cot^2\eta + \sigma^2` to the omega variance (:eq:`ps-omega`): the same as
   raising :math:`\sigma_z^2` and :math:`\sigma_y^2` by :math:`\sigma^2` each. Only the detector plane tells them apart,
@@ -682,7 +691,7 @@ What the fit determines, and what it must be given. Three groups of terms blur a
   to a few percent by the counts. **Measured:** the matched spots of ma6512, ma7389 and ihma936 (54 and 72 keV).
 
 **Anri's rule:** the detector stage fits the bandwidth, both convergences, the point spread (core, wing and its
-fraction) and the crystal's chord (a cube of given side: its in-plane turn and its height); it is given the sensor's kernel and takes the calibrant's orientation spread as
+fraction) and the crystal's path length along the beam at each omega; it is given the sensor's kernel and takes the calibrant's orientation spread as
 zero. It reports the correlations of its fitted parameters (from the Fisher information of :eq:`det-fit` at the optimum) beside
 their values: a correlation near one means a systematic error in one term has moved the other.
 

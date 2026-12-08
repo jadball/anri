@@ -629,8 +629,8 @@ def stage_rings(
 
 
 def stage_detector(
-    source: str, out: str | None = None, *, parfile: str | None = None, side: float | None = None,
-    axis: int | None = None, max_rate: float | None = None, frames: int = 9, slow_frames: int = 25, pixels: int = 15,
+    source: str, out: str | None = None, *, parfile: str | None = None, size: float | None = None,
+    knots: int = 25, max_rate: float | None = None, frames: int = 9, slow_frames: int = 25, pixels: int = 15,
     slow_pixels: int = 21, max_spots: int = 600, max_iter: int = 100, seed: int = 0, command: str | None = None,
     log: Callable = print,
 ) -> str:  # fmt: skip
@@ -640,7 +640,8 @@ def stage_detector(
     calibrated by :func:`stage_rotation`, gives every spot's reflection and centre; each isolated one is read in a
     window of raw frames and pixels and rendered there (:func:`anri.fwd.render.render_peaks`), and all are fitted
     together (:func:`anri.calib.detector.fit_spots`): the bandwidth, both convergences, the point spread (a core, a
-    wing and its fraction) and the crystal's chord along the beam. The sensor's kernel is given (the detector's
+    wing and its fraction) and the crystal's path length along the beam at each omega (any shape: the sd of the
+    sources along the beam, at ``knots`` omegas). The sensor's kernel is given (the detector's
     ``sensor``), the crystal's orientation spread taken as zero. The spots are fitted twice: all of them, then those
     whose predicted instantaneous peak rate (:func:`anri.calib.detector.peak_rate`) is inside the counter's linear
     range (``max_rate``); the second is the result. :func:`write_params` writes it into the parameter file.
@@ -655,10 +656,10 @@ def stage_detector(
     parfile
         An anri parameter file (``.toml``): the detector's distortion, mask, sensor and ``max_rate``, and the start
         of the beam's spreads and point spread. Required
-    side
-        The crystal's side, um: a cube with a face normal to a crystal axis. Required
-    axis
-        That crystal axis (0, 1 or 2: a row of the UBI); default: each is fitted, the most likely kept
+    size
+        The crystal's rough size along the beam, um: the start of its path length (fitted). Required
+    knots
+        Omegas, evenly over the scan, at which the path length is fitted (linear in its log between them)
     max_rate
         The counter's linear range, counts / s per pixel (default: the detector's ``max_rate``; one is needed)
     frames, pixels
@@ -687,15 +688,15 @@ def stage_detector(
     from . import detector
 
     log, lines = recorder(log)
-    options = {"source": source, "parfile": parfile, "side": side, "axis": axis, "max_rate": max_rate,
+    options = {"source": source, "parfile": parfile, "size": size, "knots": knots, "max_rate": max_rate,
                "frames": frames, "slow_frames": slow_frames, "pixels": pixels, "slow_pixels": slow_pixels,
                "max_spots": max_spots, "max_iter": max_iter, "seed": seed}  # fmt: skip
     prov = read_provenance(source)
     if prov["stage"] != "rotation":
         msg = f"{source} is a {prov['stage']} file: give a single rotation's calibration (python -m anri.calib rotation)"
         raise ValueError(msg)
-    if not parfile or side is None:
-        msg = "give parfile (the detector's distortion, mask, sensor and max_rate) and side (the crystal's, um)"
+    if not parfile or size is None:
+        msg = "give parfile (the detector's distortion, mask, sensor and max_rate) and size (the crystal's along the beam, um)"
         raise ValueError(msg)
     parfile = os.path.abspath(parfile)
     ds = io.read_dataset(prov["resolved"]["dataset_file"])
@@ -737,8 +738,8 @@ def stage_detector(
     conv = resp.get("convergence") or (6e-5, 6e-5)
     psf_w = resp.get("psf_wing") or (0.1, 1.3)
     start = {"bandwidth": (resp.get("bandwidth") or 1e-3) / 2.3548, "ky": conv[0], "kz": conv[1],
-             "core": resp.get("psf") or 0.15, "wing": psf_w[1], "fraction": psf_w[0], "turn": 0.0,
-             "height": 0.0}  # fmt: skip
+             "core": resp.get("psf") or 0.15, "wing": psf_w[1], "fraction": psf_w[0],
+             "length": float(size) / np.sqrt(12.0)}  # fmt: skip
     # the spots: raw pixel and frame of each matched peak, slow or fast by its predicted omega spread
     import jax.numpy as jnp
 
@@ -779,19 +780,14 @@ def stage_detector(
                        "index": ix})  # fmt: skip
         names.append(name)
         log(f"{name}: {len(ix)} windows of {F} frames x {S} x {S} pixels read")
-    crystal = {"ubi": ubi, "centre": centre, "side": float(side), "dty": dty}
+    crystal = {"ubi": ubi, "centre": centre, "dty": dty}
 
-    def fit(use: list | None, label: str) -> tuple:
+    def fit(use: list | None, label: str) -> dict:
         gr = [{**x, "use": None if use is None else u} for x, u in zip(groups, use or [None] * len(groups))]
-        best = None
-        for a in [axis] if axis is not None else [0, 1, 2]:
-            log(f"{label}: the face normal to crystal axis {a}")
-            r = detector.fit_spots(gr, {**crystal, "axis": a}, geom, row, det_shape, start, max_iter, log)
-            if best is None or r["nll"] < best[0]["nll"]:
-                best = (r, a)
-        return best
+        log(label)
+        return detector.fit_spots(gr, crystal, geom, row, det_shape, start, knots, max_iter, log)
 
-    all_fit, best_axis = fit(None, "every spot")
+    all_fit = fit(None, "every spot")
     rates = []
     for gr, res in zip(groups, all_fit["groups"]):
         s_om = detector.omega_spread(ubi, centre, gr["hkl"], gr["branch"], geom, dty, all_fit["bandwidth"],
@@ -800,17 +796,18 @@ def stage_detector(
     use = [r < max_rate for r in rates]
     log(f"predicted peak rates: {sum(int(u.sum()) for u in use)} of {sum(len(u) for u in use)} spots below "
         f"{max_rate:.3g} counts/s")  # fmt: skip
-    res, _ = fit(use, "below max_rate")
+    res = fit(use, "below max_rate")
     resolved = {"dataset_file": prov["resolved"]["dataset_file"], "masterfile": ds["masterfile"], "scan": scan,
                 "parfile": parfile, "detector": g["detector"], "detector_mask": files["mask"],
                 "spatial_correction": files["spatial_source"], "sensor": list(resp["sensor"]), "max_rate": max_rate,
-                "axis": best_axis, "exposure": exposure, "step": step, "dty": dty, "start": start}  # fmt: skip
+                "exposure": exposure, "step": step, "dty": dty, "start": start}  # fmt: skip
     with h5py.File(out, "w") as hf:
         write_provenance(hf, "detector", source, options, resolved, command)
         for name, r in (("fit", res), ("fit_all", all_fit)):
             gg = hf.create_group(name)
             for k in detector.SHARED:
                 gg.attrs[k], gg.attrs[k + "_se"] = r[k], r[k + "_se"]
+            gg.attrs["knots"] = r["knots"]
             gg.attrs["nll"], gg.attrs["n_spots"], gg.attrs["converged"] = r["nll"], r["n_spots"], r["converged"]
             gg["correlation"] = r["correlation"]
         for name, gr, a, b, rate, u in zip(names, groups, all_fit["groups"], res["groups"], rates, use):
@@ -824,7 +821,7 @@ def stage_detector(
             wg["lam"] = np.where(np.isfinite(b["lam"]), b["lam"], a["lam"]).astype(np.float32)
     write_results(out, {**{k: res[k] for k in detector.SHARED}, **{f"{k}_se": res[f"{k}_se"] for k in detector.SHARED},
                         "bandwidth_fwhm": 2.3548 * res["bandwidth"], "n_spots": res["n_spots"],
-                        "n_spots_all": all_fit["n_spots"], "axis": best_axis})  # fmt: skip
+                        "n_spots_all": all_fit["n_spots"]})  # fmt: skip
     log(f"bandwidth {2.3548 * res['bandwidth']:.3g} FWHM; convergence ({res['ky']:.3g}, {res['kz']:.3g}) rad; point "
         f"spread core {res['core']:.3f} px, wing {res['wing']:.3f} px holding {res['fraction']:.3f} -> {out}")  # fmt: skip
     write_log(out, lines)

@@ -37,9 +37,9 @@ cube in a focused beam). `--exclude` leaves out ImageD11 2D peaks given by index
 Its checks are the scan fit's (the log, the residuals, the strain left, below).
 
 Then, per experiment (the beam's spreads change with it), on an undeformed crystal's single rotation calibrated
-first: `python -m anri.calib detector <..._rotation.h5> --parfile block.toml --side 100` (-> `<...>_detector.h5`)
+first: `python -m anri.calib detector <..._rotation.h5> --parfile block.toml --size 100` (-> `<...>_detector.h5`)
 fits the beam's bandwidth and convergence, the detector's point spread (a core, a wing and its fraction) and the
-crystal's chord along the beam to every isolated spot in windows of the raw frames. It is given the sensor (the
+crystal's path length along the beam at each omega (any shape) to every isolated spot in windows of the raw frames. It is given the sensor (the
 detector's `sensor`: absorption length and thickness, needed: the fit cannot tell it from the crystal's length) and
 the counter's linear range (the detector's `max_rate`, or `--max-rate`), and takes the crystal's orientation spread as
 zero. It fits all spots, then again those whose predicted instantaneous peak rate is below `max_rate`: the second is
@@ -72,7 +72,7 @@ the result. `python -m anri.calib params <..._detector.h5> <out.toml>` writes th
 | rings | `--tols`, `--free` | each (ring, η sector)'s offset from its ring before and after: every ring flat at zero after the fit. A sine in η, the same for every ring, is the centre; one growing with 2θ, a tilt; a constant growing with 2θ, the distance. Keep `--tols` a few pixels wide (one Eiger pixel at 150 mm is 0.03°); rings closer than twice the widest to a neighbour are left out. tilt_x moves no ring, and the wavelength cannot be told from the distance by rings: leave both for `fit` | `read_rings`; `plot_ring_offsets` |
 | rings | `--scans`, `--threshold` | a scan's spots fill its rings well enough summed over every frame; fewer scans for speed | |
 | rings | `--merge` | reflections closer in d* than this are one ring; rings the data cannot separate are merged, not split | |
-| detector | `--side`, `--axis` | the crystal: ask the human for its side (e.g. a 100 um Si cube) and whether one face is normal to a crystal axis (a (100) wafer: yes; its in-plane cut is fitted). Without `--axis` each axis is fitted and the most likely kept (the log names each fit's likelihood) | the log |
+| detector | `--size`, `--knots` | the crystal: ask the human its rough size along the beam (e.g. 100 for a 100 um Si cube), only the start of its path length; any shape. The path length is fitted at `--knots` omegas over the scan (25: 15 degrees on a full turn); check its standard errors (the fit group's length_se attribute): a knot with few spots near it is poorly determined | the log |
 | detector | `--max-rate` | the counter's linear range, counts / s per pixel: the detector's `max_rate` (9.6e6 for an EIGER2 CdTe 75 um pixel, its maker's maximum count rate). Spots above it lose counts and widen; the plot's histogram of predicted rates shows how many are left | `detector_profile`; `plot_detector_profile` |
 | detector | `--frames`, `--pixels`, `--slow-frames`, `--slow-pixels`, `--max-spots` | the windows: wide enough for the wing (about 4 wing sd either side) and, for slow spots near the rotation axis, their whole crossing; a few hundred spots. Check the radial profile: data above the model a pixel or two out is a wing the model lacks | `detector_profile`; `plot_detector_profile` |
 | detector | the result | before believing it: the fit converged (`fit` attrs), the correlations (`fit/correlation`) are not near one, and `fit_all` and `fit` agree where the rate does not matter (the bandwidth); a bandwidth far from the experiment's expected (at ID11 ~1.25e-3 FWHM at 72 keV, ~0.9e-3 at 54 keV) is worth asking the human about (the monochromator's second crystal may be detuned) | `detector_profile` |

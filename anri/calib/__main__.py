@@ -3,7 +3,7 @@
     python -m anri.calib rings <..._dataset.h5 | image> [options] -> <...>_rings.h5
     python -m anri.calib fit <..._fit.h5> [options]      -> <...>_calib.h5
     python -m anri.calib rotation <..._dataset.h5> [options] -> <...>_rotation.h5 (one rotation: a crystal or grains)
-    python -m anri.calib detector <..._rotation.h5> --parfile <.toml> --side <um> -> <...>_detector.h5 (the beam's
+    python -m anri.calib detector <..._rotation.h5> --parfile <.toml> --size <um> -> <...>_detector.h5 (the beam's
                                                          spreads and the detector's point spread, on one crystal)
     python -m anri.calib pars <..._calib.h5> <folder>    ImageD11 parameter files (geometry.par, <phase>.par,
                                                          pars.json) and <phase>.cif at the calibrated lattice

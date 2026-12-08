@@ -5,10 +5,10 @@
 Every spot of an undeformed crystal, calibrated first by a single rotation (UBI and centre), is rendered by
 :func:`anri.fwd.render.render_peaks` in a window of raw frames and pixels around it, and the windows are fitted
 together (Poisson). Shared: the bandwidth, the two convergences, the point spread (a core, a wing and the wing's
-fraction) and the crystal's shape along the beam (a cube of known side: the turn of its faces about the one along a
-crystal axis, and the beam's height in it). Each spot: its intensity, its background and a small shift of its centre
-in (sc, fc, omega). Each spot's light comes from :data:`NODES` points along the beam's chord through the cube
-(Gauss-Legendre: :eq:`det-spot-move`); the sensor's depth kernel and the distortion are the renderer's.
+fraction) and the spread of the sources along the beam as a function of omega (the crystal's path length, any
+shape: :func:`length_at`). Each spot: its intensity, its background and a small shift of its centre
+in (sc, fc, omega). Each spot's light comes from :data:`NODES` points along the beam
+(Gauss-Hermite: :eq:`det-spot-move`); the sensor's depth kernel and the distortion are the renderer's.
 
 :func:`fit_spots` fits; :func:`peak_rate` predicts each spot's instantaneous peak rate (:eq:`det-rate`), from which
 the stage keeps the spots inside the counter's linear range.
@@ -25,78 +25,63 @@ import numpy as np
 from anri.fwd.render import _peak_cov, render_peaks
 from anri.geom.gonio import scan_to_sample
 
-NODES = 4  # Gauss-Legendre points along the beam (moments of the chord's box exact to order 7)
-SHARED = ("bandwidth", "ky", "kz", "core", "wing", "fraction", "turn", "height")
+NODES = 4  # Gauss-Hermite points along the beam (the Gaussian's moments exact to order 7)
+SHARED = ("bandwidth", "ky", "kz", "core", "wing", "fraction", "length")  # "length": the along-beam sd at each knot
 PER_SPOT = ("intensity", "background", "d_sc", "d_fc", "d_omega")
 TOL = 1e-3  # the fit stops when a step gains less log-likelihood than this
 CHUNK = 8  # spots per step of the likelihood's map (memory: the renderer's cells of CHUNK x NODES x 2 peaks)
 
 
-def cube_normals(ubi: jax.Array, axis: int, turn: jax.Array) -> jax.Array:
-    """Return the [3, 3] unit normals (columns) of a cube's faces in the sample frame.
+def length_at(omega: jax.Array, knots: jax.Array, log_sd: jax.Array) -> jax.Array:
+    """Return the sd of the sources along the beam (um) at each omega (degrees).
 
-    One is along the crystal's real-space axis ``axis`` (a row of the UBI), the others turned by ``turn`` (radians)
-    about it from the next crystal axis.
+    Linear in log between the knots (increasing omegas, degrees: the scan's range, evenly), constant beyond the ends.
     """
-    n1 = ubi[axis] / jnp.linalg.norm(ubi[axis])
-    m = ubi[(axis + 1) % 3] - jnp.dot(ubi[(axis + 1) % 3], n1) * n1
-    m = m / jnp.linalg.norm(m)
-    n2 = jnp.cos(turn) * m + jnp.sin(turn) * jnp.cross(n1, m)
-    return jnp.stack([n1, n2, jnp.cross(n1, n2)], 1)
+    u = jnp.interp(omega, knots, jnp.arange(knots.shape[0], dtype=omega.dtype))
+    i = jnp.clip(jnp.floor(u).astype(int), 0, knots.shape[0] - 2)
+    f = u - i
+    return jnp.exp((1 - f) * log_sd[i] + f * log_sd[i + 1])
 
 
-def cube_chord(o: jax.Array, b: jax.Array, normals: jax.Array, side: float) -> tuple:
-    """Return where the line o + s b (o relative to the cube's centre) enters and leaves a cube: (s_in, s_out).
+def beam_nodes(omega: jax.Array, centre: jax.Array, sd: jax.Array, geom: dict, dty: float) -> tuple:
+    """Return the sources along the beam at each spot's omega, as :data:`NODES` Gauss-Hermite points.
 
-    The cube has this side and these face normals (columns); s_out <= s_in where the line misses it.
-    """
-    nb, no = normals.T @ b, normals.T @ o
-    nb = jnp.where(nb >= 0, jnp.maximum(nb, 1e-12), jnp.minimum(nb, -1e-12))
-    a, c = (-side / 2 - no) / nb, (side / 2 - no) / nb
-    return jnp.max(jnp.minimum(a, c)), jnp.min(jnp.maximum(a, c))
-
-
-def chord_nodes(omega: jax.Array, centre: jax.Array, normals: jax.Array, side: float, geom: dict,
-                dty: float) -> tuple:  # fmt: skip
-    """Return the beam's chord through the cube at each spot's omega, as :data:`NODES` Gauss-Legendre points.
+    A Gaussian of sd ``sd`` [n] (um) along the beam's line in the sample frame, centred where the line passes
+    closest to ``centre`` (where along the beam is each spot's offset's: only the spread matters).
 
     Returns
     -------
     tuple
-        Points [n, NODES, 3] (sample frame) and their weights [n, NODES] (summing to the chord's length / its length:
-        1 where the beam crosses the cube, 0 where it misses), and the chord's length [n]
+        Points [n, NODES, 3] (sample frame) and their weights [n, NODES] (summing to 1)
     """
-    x, w = np.polynomial.legendre.leggauss(NODES)
+    x, w = np.polynomial.hermite.hermgauss(NODES)
 
-    def one(om: jax.Array) -> tuple:
+    def one(om: jax.Array, s: jax.Array) -> tuple:
         o = scan_to_sample(jnp.zeros(3), geom["frame"], om, dty)
         b = scan_to_sample(geom["k_in_lab"], geom["frame"], om, dty) - o
-        s0, s1 = cube_chord(o - centre, b, normals, side)
-        length = jnp.maximum(s1 - s0, 0.0)
-        s = 0.5 * (s0 + s1) + 0.5 * length * jnp.asarray(x)
-        return o + s[:, None] * b, jnp.asarray(w) / 2 * (length > 0), length
+        b = b / jnp.linalg.norm(b)
+        s0 = jnp.dot(centre - o, b)
+        return o + (s0 + np.sqrt(2.0) * s * jnp.asarray(x))[:, None] * b, jnp.asarray(w) / np.sqrt(np.pi)
 
-    return jax.vmap(one)(omega)
+    return jax.vmap(one)(omega, sd)
 
 
 def _shared(theta: jax.Array) -> dict:
     """Return the shared parameters from the fit's vector.
 
     The sds of the bandwidth (d lambda / lambda), the convergences (rad) and the point spread's core and wing (px),
-    the wing's fraction, the cube's turn (rad) and the beam's height in it (um).
+    the wing's fraction, and the sd along the beam at each knot (um).
     """
     e = jnp.exp(theta[:5])
     return {"bandwidth": e[0], "ky": e[1], "kz": e[2], "core": e[3], "wing": e[4],
-            "fraction": jax.nn.sigmoid(theta[5]), "turn": theta[6], "height": theta[7]}  # fmt: skip
+            "fraction": jax.nn.sigmoid(theta[5]), "length": jnp.exp(theta[6:])}  # fmt: skip
 
 
 def _model_chunk(theta: jax.Array, spots: jax.Array, d: dict, c: dict, window: tuple, det_shape: tuple) -> jax.Array:
     """Return the expected counts [C, n_cells] of one chunk of spots (:eq:`det-fit`)."""
     p = _shared(theta)
     n = spots.shape[0]
-    normals = cube_normals(d["ubi"], d["axis"], p["turn"])
-    centre = d["centre"] + jnp.array([0.0, 0.0, 1.0]) * p["height"]
-    pos, w, _ = chord_nodes(c["omega"], centre, normals, d["side"], d["geom"], d["dty"])
+    pos, w = beam_nodes(c["omega"], d["centre"], length_at(c["omega"], d["knots"], theta[6:]), d["geom"], d["dty"])
     ent = {"ubi": jnp.broadcast_to(d["ubi"], (n * NODES, 3, 3)), "pos": pos.reshape(-1, 3),
            "density": w.reshape(-1), "offset": jnp.repeat(spots[:, 2:5], NODES, 0)}  # fmt: skip
     e = jnp.arange(n * NODES)
@@ -185,7 +170,7 @@ def _group(counts: np.ndarray, good: np.ndarray, spots: dict, idx: np.ndarray) -
 
 
 def fit_spots(groups: list, crystal: dict, geom: dict, row: dict, det_shape: tuple, start: dict,
-              max_iter: int = 100, log: Callable | None = None) -> dict:  # fmt: skip
+              knots: int = 25, max_iter: int = 100, log: Callable | None = None) -> dict:  # fmt: skip
     """Fit the beam's spreads, the point spread and the crystal's chord to spots in windows of raw frames.
 
     (Theory page, detector: :eq:`det-fit`; "What the fit determines, and what it must be given".)
@@ -200,8 +185,7 @@ def fit_spots(groups: list, crystal: dict, geom: dict, row: dict, det_shape: tup
         in the row's sorted order, first slow pixel [n, F], first fast pixel [n, F])
         (:func:`anri.fwd.render.render_peaks`), and optionally "use" [n], which spots to fit (default all)
     crystal
-        "ubi" [3, 3], "centre" [3] (sample frame: the rotation's fitted position), "side" (um), "axis" (0, 1 or 2:
-        the crystal axis normal to one of its faces) and "dty" (the rotation's)
+        "ubi" [3, 3], "centre" [3] (sample frame: the rotation's fitted position) and "dty" (the rotation's)
     geom, row
         As :func:`anri.fwd.render.render_row`: the geometry with the sensor's kernel and the distortion (raw pixels),
         and a beam wide against the crystal (its chord stands for the pencil beam); the scan's frames
@@ -209,27 +193,32 @@ def fit_spots(groups: list, crystal: dict, geom: dict, row: dict, det_shape: tup
         (n_slow, n_fast)
     start
         Starting values of :data:`SHARED`: sds of the bandwidth (d lambda / lambda) and convergences (rad), core and
-        wing (px), fraction, turn (rad), height (um)
+        wing (px), fraction, and the sd along the beam (um: one number, or one per knot)
+    knots
+        Knots of the sd along the beam in omega, evenly over the scan's range (:func:`length_at`)
     max_iter, log
         Fisher-scoring iterations (each one forward Jacobian of every window); progress messages
 
     Returns
     -------
     dict
-        Each of :data:`SHARED` and its standard error (``<name>_se``); "correlation" [8, 8], of the shared parameters
-        in the fit's own parametrisation (logs of the spreads, the fraction's logit), from the Fisher information at
+        Each of :data:`SHARED` and its standard error (``<name>_se``; "length" [knots] the sd along the beam at each
+        knot, at omega "knots" degrees); "correlation" [6 + knots, 6 + knots], of the shared parameters in the fit's
+        own parametrisation (logs of the spreads and lengths, the fraction's logit), from the Fisher information at
         the optimum with each spot's parameters profiled out; per group "spots" [n, 5] (:data:`PER_SPOT`, NaN where
         not used) and "lam" [n, F, S, W] (the model); "nll" (the half deviance: the negative log-likelihood less its
         saturated value), "n_spots", "converged", "iterations"
     """
     log = log or (lambda m: None)
-    d = {"ubi": jnp.asarray(crystal["ubi"]), "centre": jnp.asarray(crystal["centre"]), "side": float(crystal["side"]),
-         "axis": int(crystal["axis"]), "dty": float(crystal["dty"]), "geom": geom, "row": row}  # fmt: skip
+    om = np.asarray(row["omega_sorted"])
+    knot_omega = np.linspace(om.min(), om.max(), knots)
+    d = {"ubi": jnp.asarray(crystal["ubi"]), "centre": jnp.asarray(crystal["centre"]), "dty": float(crystal["dty"]),
+         "geom": geom, "row": row, "knots": jnp.asarray(knot_omega)}
     idxs = [np.flatnonzero(np.ones(len(gr["hkl"]), bool) if gr.get("use") is None else gr["use"]) for gr in groups]
     data = tuple(_group(gr["counts"], gr["good"], gr, ix) for gr, ix in zip(groups, idxs))
     theta0 = np.array([np.log(start["bandwidth"]), np.log(start["ky"]), np.log(start["kz"]), np.log(start["core"]),
-                       np.log(start["wing"]), np.log(start["fraction"] / (1 - start["fraction"])), start["turn"],
-                       start["height"]])  # fmt: skip
+                       np.log(start["wing"]), np.log(start["fraction"] / (1 - start["fraction"])),
+                       *np.log(np.broadcast_to(start["length"], (knots,)))])  # fmt: skip
     n_shared = len(theta0)
     @jax.jit
     def models(theta: jax.Array, sps: tuple) -> tuple:
@@ -300,10 +289,12 @@ def fit_spots(groups: list, crystal: dict, geom: dict, row: dict, det_shape: tup
     se = np.sqrt(np.clip(np.diag(cov), 0, None))
     corr = cov / np.outer(se, se)
     theta = jnp.asarray(theta)
-    p = {k: float(v) for k, v in _shared(theta).items()}
-    out = dict(p)
-    for i, k in enumerate(SHARED):  # each value's standard error, from that of its parametrisation
-        out[f"{k}_se"] = float(se[i] * (p[k] if i < 5 else p[k] * (1 - p[k]) if i == 5 else 1.0))
+    p = {k: np.asarray(v, np.float64) for k, v in _shared(theta).items()}
+    out = {k: float(v) if v.ndim == 0 else v for k, v in p.items()}
+    for i, k in enumerate(SHARED[:6]):  # each value's standard error, from that of its parametrisation
+        out[f"{k}_se"] = float(se[i] * (p[k] if i < 5 else p[k] * (1 - p[k])))
+    out["length_se"] = se[6:] * p["length"]
+    out["knots"] = knot_omega
     lams = models(theta, sps)
     out["groups"] = []
     for gr, g, ix, sp, lam in zip(groups, data, idxs, sps, lams):
@@ -315,8 +306,9 @@ def fit_spots(groups: list, crystal: dict, geom: dict, row: dict, det_shape: tup
         out["groups"].append({"spots": per, "lam": full})
     out.update({"correlation": corr, "nll": nll, "n_spots": int(sum(g["n"] for g in data)), "converged": converged,
                 "iterations": it})  # fmt: skip
-    log(f"{out['n_spots']} spots: " + ", ".join(f"{k} {p[k]:.4g} ({out[k + '_se']:.2g})" for k in SHARED)
-        + f"; {'converged' if converged else 'not converged'} after {it} iterations")  # fmt: skip
+    log(f"{out['n_spots']} spots: " + ", ".join(f"{k} {out[k]:.4g} ({out[k + '_se']:.2g})" for k in SHARED[:6])
+        + f", length {np.round(out['length'], 1)} um; {'converged' if converged else 'not converged'} after {it} "
+        "iterations")  # fmt: skip
     return out
 
 
