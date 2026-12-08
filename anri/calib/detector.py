@@ -102,7 +102,7 @@ def _model_chunk(theta: jax.Array, spots: jax.Array, d: dict, c: dict, window: t
 
 def _chunk_scores(theta: jax.Array, s: jax.Array, c: dict, n: jax.Array, good: jax.Array, d: dict, window: tuple,
                   det_shape: tuple) -> tuple:  # fmt: skip
-    """Return one chunk's half deviance, and per spot its score [C, 13] and Fisher information [C, 13, 13].
+    """Return one chunk's half deviance, per spot its score [C, 13] and Fisher information [C, 13, 13], and the model.
 
     Over the shared parameters, then the spot's own (:data:`PER_SPOT`). Each cell's term is lam - n + n log(n / lam)
     (zero when lam = n: the same minimum as :eq:`det-fit`, on the scale of the number of cells); its derivative in a
@@ -121,7 +121,7 @@ def _chunk_scores(theta: jax.Array, s: jax.Array, c: dict, n: jax.Array, good: j
     nll = jnp.sum(jnp.where(good, lam - n + jax.scipy.special.xlogy(n, n) - n * jnp.log(lam), 0.0))
     r = jnp.where(good, 1.0 - n / lam, 0.0)
     w = jnp.where(good, 1.0 / lam, 0.0)
-    return nll, jnp.einsum("jc,jck->jk", r, J), jnp.einsum("jc,jck,jcl->jkl", w, J, J)
+    return nll, jnp.einsum("jc,jck->jk", r, J), jnp.einsum("jc,jck,jcl->jkl", w, J, J), lam
 
 
 def _solve(g: np.ndarray, F: np.ndarray, n_shared: int, mu: float) -> tuple:
@@ -214,22 +214,47 @@ def fit_spots(groups: list, crystal: dict, geom: dict, row: dict, det_shape: tup
     log = log or (lambda m: None)
     om = np.asarray(row["omega_sorted"])
     knot_omega = np.linspace(om.min(), om.max(), knots)
-    d = {"ubi": jnp.asarray(crystal["ubi"]), "centre": jnp.asarray(crystal["centre"]), "dty": float(crystal["dty"]),
-         "geom": geom, "row": row, "knots": jnp.asarray(knot_omega)}
-    idxs = [np.flatnonzero(np.ones(len(gr["hkl"]), bool) if gr.get("use") is None else gr["use"]) for gr in groups]
-    data = tuple(_group(gr["counts"], gr["good"], gr, ix) for gr, ix in zip(groups, idxs))
+    # the arrays enter the jitted functions as arguments, never as constants of their closures: XLA folds constants
+    # at compile time, and the distortion maps (72 MB) and the windows took the compile from minutes to far longer
+    spatial = geom.get("spatial")
+    geom_s = {k: v for k, v in geom.items() if k != "spatial"}
+
+    def with_arrays(big: tuple) -> dict:
+        g = geom_s if big[0] is None else {**geom_s, "spatial": big[0]}
+        return {"ubi": big[1], "centre": big[2], "dty": float(crystal["dty"]), "geom": g, "row": row,
+                "knots": big[3]}  # fmt: skip
+    # every spot is kept and those not used are masked (no measured cells: no information, left unmoved), so the
+    # shapes, and with them the compiled program, are the same whichever spots are used: a refit of fewer spots comes
+    # from the compilation cache
+    uses = [np.ones(len(gr["hkl"]), bool) if gr.get("use") is None else np.asarray(gr["use"], bool) for gr in groups]
+    data = tuple(_group(gr["counts"], np.asarray(gr["good"], bool) & u[:, None, None, None], gr,
+                        np.arange(len(gr["hkl"]))) for gr, u in zip(groups, uses))  # fmt: skip
     theta0 = np.array([np.log(start["bandwidth"]), np.log(start["ky"]), np.log(start["kz"]), np.log(start["core"]),
                        np.log(start["wing"]), np.log(start["fraction"] / (1 - start["fraction"])),
                        *np.log(np.broadcast_to(start["length"], (knots,)))])  # fmt: skip
     n_shared = len(theta0)
-    @jax.jit
-    def models(theta: jax.Array, sps: tuple) -> tuple:
-        return tuple(jax.lax.map(lambda a, w=g["window"]: _model_chunk(theta, a[0], d, a[1], w, det_shape),
-                                 (sp, g["chunks"])) for sp, g in zip(sps, data))  # fmt: skip
+    big = (None if spatial is None else tuple(jnp.asarray(x) for x in spatial), jnp.asarray(crystal["ubi"]),
+           jnp.asarray(crystal["centre"]), jnp.asarray(knot_omega),
+           tuple((g["chunks"], g["counts"], g["good"]) for g in data))  # fmt: skip
 
-    # each spot's start: the background its counts' median, the intensity the rest over the unit-intensity model
+    @jax.jit
+    def _scores(theta: jax.Array, sps: tuple, big: tuple) -> tuple:
+        d = with_arrays(big)
+        out = [jax.lax.map(lambda a, w=g["window"]: _chunk_scores(theta, a[0], a[1], a[2], a[3], d, w, det_shape),
+                           (sp, *arr)) for sp, g, arr in zip(sps, data, big[4])]  # fmt: skip
+        nll = sum(jnp.sum(o[0]) for o in out)
+        g = jnp.concatenate([o[1].reshape(-1, n_shared + 5) for o in out])
+        F = jnp.concatenate([o[2].reshape(-1, n_shared + 5, n_shared + 5) for o in out])
+        return nll, g, F, tuple(o[3] for o in out)
+
+    def evaluate(theta: np.ndarray, sps: tuple) -> tuple:
+        v, g, F, lams = _scores(jnp.asarray(theta), sps, big)
+        return float(v), np.asarray(g), np.asarray(F), lams
+
+    # each spot's start: the background its counts' median, the intensity the rest over the unit-intensity model (one
+    # evaluation of the same program the fit uses: no second one to compile)
     sp0 = []
-    unit = models(jnp.asarray(theta0), tuple(jnp.zeros((g["n_chunks"], CHUNK, 5)) for g in data))
+    unit = evaluate(theta0, tuple(jnp.zeros((g["n_chunks"], CHUNK, 5)) for g in data))[3]
     for g, u in zip(data, unit):
         u = np.asarray(u).reshape(g["n_chunks"] * CHUNK, -1) - 1.0  # the background exp(0) = 1 removed
         cnt = np.asarray(g["counts"]).reshape(len(u), -1)
@@ -242,25 +267,13 @@ def fit_spots(groups: list, crystal: dict, geom: dict, row: dict, det_shape: tup
         sp0.append(s.ravel())
     sps = tuple(jnp.asarray(x.reshape(g["n_chunks"], CHUNK, 5)) for x, g in zip(sp0, data))
 
-    @jax.jit
-    def scores(theta: jax.Array, sps: tuple) -> tuple:
-        out = [jax.lax.map(lambda a, w=g["window"]: _chunk_scores(theta, a[0], a[1], a[2], a[3], d, w, det_shape),
-                           (sp, g["chunks"], g["counts"], g["good"])) for sp, g in zip(sps, data)]  # fmt: skip
-        nll = sum(jnp.sum(o[0]) for o in out)
-        g = jnp.concatenate([o[1].reshape(-1, n_shared + 5) for o in out])
-        F = jnp.concatenate([o[2].reshape(-1, n_shared + 5, n_shared + 5) for o in out])
-        return nll, g, F
-
-    def evaluate(theta: np.ndarray, sps: tuple) -> tuple:
-        v, g, F = scores(jnp.asarray(theta), sps)
-        return float(v), np.asarray(g), np.asarray(F)
 
     # Fisher scoring, Levenberg-Marquardt damped, each spot's parameters eliminated by the Schur complement: invariant
     # to each parameter's scale (a spot's intensity and offsets have curvatures from 1e3 to 1e9). Stops when a step
     # gains less than TOL in log-likelihood; the warm start, only a start (the joint fit moves every spot's parameters
     # too), at WARM_TOL or WARM_ITER: a few spots with weakly determined offsets can creep for many steps.
     theta = theta0.copy()
-    nll, g, F = evaluate(theta, sps)
+    nll, g, F, lams = evaluate(theta, sps)
     it, converged = 0, False  # it counts both phases; max_iter bounds the joint one
     # first each spot's own parameters with the shared ones held (their starts are rough: a joint step from there
     # moves the shared ones to make up for them), then all together
@@ -286,7 +299,7 @@ def fit_spots(groups: list, crystal: dict, geom: dict, row: dict, det_shape: tup
                     break
                 continue
             gain = nll - trial[0]
-            theta, sps, (nll, g, F) = theta + dt, tuple(sps_new), trial
+            theta, sps, (nll, g, F, lams) = theta + dt, tuple(sps_new), trial
             mu = max(mu / 10.0, 1e-9)
             log(f"iteration {it}{'' if joint else ' (spots only)'}: half deviance {nll:.8g} (-{gain:.3g}), " + ", ".join(
                 f"{k} {float(v):.4g}" if v.ndim == 0 else f"{k} {np.round(np.asarray(v), 1)}"
@@ -309,16 +322,15 @@ def fit_spots(groups: list, crystal: dict, geom: dict, row: dict, det_shape: tup
         out[f"{k}_se"] = float(se[i] * (p[k] if i < 5 else p[k] * (1 - p[k])))
     out["length_se"] = se[6:] * p["length"]
     out["knots"] = knot_omega
-    lams = models(theta, sps)
     out["groups"] = []
-    for gr, g, ix, sp, lam in zip(groups, data, idxs, sps, lams):
-        per = np.full((len(gr["hkl"]), 5), np.nan)
-        per[ix] = np.asarray(sp).reshape(-1, 5)[: g["n"]]
+    for gr, g, u, sp, lam in zip(groups, data, uses, sps, lams):
+        per = np.asarray(sp).reshape(-1, 5)[: g["n"]].copy()
         per[:, :2] = np.exp(per[:, :2])
-        full = np.full(gr["counts"].shape, np.nan)
-        full[ix] = np.asarray(lam).reshape(-1, *g["window"])[: g["n"]]
+        per[~u] = np.nan
+        full = np.asarray(lam).reshape(-1, *g["window"])[: g["n"]].copy()
+        full[~u] = np.nan
         out["groups"].append({"spots": per, "lam": full})
-    out.update({"correlation": corr, "nll": nll, "n_spots": int(sum(g["n"] for g in data)), "converged": converged,
+    out.update({"correlation": corr, "nll": nll, "n_spots": int(sum(u.sum() for u in uses)), "converged": converged,
                 "iterations": it})  # fmt: skip
     log(f"{out['n_spots']} spots: " + ", ".join(f"{k} {out[k]:.4g} ({out[k + '_se']:.2g})" for k in SHARED[:6])
         + f", length {np.round(out['length'], 1)} um; {'converged' if converged else 'not converged'} after {it} "
