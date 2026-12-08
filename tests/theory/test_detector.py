@@ -527,22 +527,22 @@ def test_fluorescence_table():
 
 def _counters():
     n, tau = sp.symbols("n tau", positive=True)
-    return n, tau, {"non-paralysable": n / (1 + n * tau), "paralysable": n * sp.exp(-n * tau)}
+    return n, tau, {"non-paralysable": n / (1 + n * tau)}
 
 
 def test_counter_concave():
-    """Both counters increase and are concave on n tau < 1 (written n tau = u / (1 + u), u > 0)."""
+    """The non-paralysable counter increases and is concave for every n > 0."""
     n, tau, fs = _counters()
     u = sp.symbols("u", positive=True)
     for f in fs.values():
         d1, d2 = sp.diff(f, n), sp.diff(f, n, 2)
-        at = {n: u / (1 + u) / tau}
+        at = {n: u / tau}
         assert sp.simplify(d1.subs(at)).is_positive
         assert sp.simplify(-d2.subs(at)).is_positive
 
 
 def test_count_loss_second_order():
-    """f(n) = n - tau n^2 + O(tau^2) for both counters, its inverse r + tau r^2, so the corrected mean rate is the
+    """f(n) = n - tau n^2 + O(tau^2), its inverse r + tau r^2, so the corrected mean rate is the
     true mean less tau times the rate's variance over the frame."""
     n, tau, fs = _counters()
     r, m1, m2 = sp.symbols("r m1 m2", positive=True)  # a rate; the frame means of n and n^2

@@ -466,22 +466,26 @@ Counting at high rates
 ----------------------
 
 A photon-counting pixel registers photons at a mean rate :math:`f(n)` when they arrive at a rate :math:`n`, less than
-:math:`n` once their pulses overlap. Over a frame of length :math:`T` it registers :math:`R`, and the detector's count-rate
-correction reports :math:`C`, inverting :math:`f` as if the rate had been constant over the frame:
+:math:`n` once their pulses overlap. A conventional counter is paralysable: pulses that pile up hold the discriminator
+above threshold and are lost, and at high enough rates it stops counting. The Eiger2's retrigger (on in every scan so
+far, AGENTS.md) checks the signal again after a set dead time :math:`\tau`, about one pulse's width, after each count,
+and counts again if it is still above threshold, so its counting is non-paralysable [DECTRIS2026]_ (section 3.2.4).
+Over a frame of length :math:`T` it registers :math:`R`, and the detector's count-rate correction reports :math:`C`,
+inverting :math:`f` as if the rate had been constant over the frame (it is set from the configured count time):
 
 .. math::
     :label: det-count
 
     R = \int_0^T f\big(n(t)\big)\, dt, \qquad C = T\, f^{-1}(R / T), \qquad N = \int_0^T n(t)\, dt;
     \qquad
-    f(n) = \frac{n}{1 + n\tau} \ \text{(non-paralysable)}, \quad f(n) = n e^{-n\tau} \ \text{(paralysable, below } n = 1/\tau).
+    f(n) = \frac{n}{1 + n\tau}.
 
-**Definition:** the counter's two textbook models, dead time :math:`\tau`, and the correction as the Eiger applies it,
-frame by frame (its settings: AGENTS.md).
+**Definition:** the textbook non-paralysable counter with dead time :math:`\tau`, and the correction as the Eiger
+applies it, frame by frame. **Cited:** non-paralysable counting with retrigger, [DECTRIS2026]_ (section 3.2.4); the
+manual gives neither :math:`\tau` nor the correction's formula.
 
-Both :math:`f` are increasing and concave on :math:`n < 1/\tau`, so by Jensen's inequality the correction is exact only
-for a constant rate, and short of it otherwise; to second order in :math:`\tau` the shortfall is the rate's variance
-over the frame, the same for both models:
+:math:`f` is increasing and concave, so by Jensen's inequality the correction is exact only for a constant rate, and
+short of it otherwise; to second order in :math:`\tau` the shortfall is the rate's variance over the frame:
 
 .. math::
     :label: det-count-loss
@@ -490,8 +494,8 @@ over the frame, the same for both models:
     \qquad
     N - C = \tau \int_0^T \big(n(t) - \bar{n}\big)^2 dt + O(\tau^2), \quad \bar{n} = N / T.
 
-**Proof:** ``tests/theory/test_detector.py::test_counter_concave`` (:math:`f' > 0`, :math:`f'' < 0` on :math:`n\tau < 1`),
-``tests/theory/test_detector.py::test_count_loss_second_order`` (:math:`f(n) = n - \tau n^2 + O(\tau^2)` for both,
+**Proof:** ``tests/theory/test_detector.py::test_counter_concave`` (:math:`f' > 0`, :math:`f'' < 0`),
+``tests/theory/test_detector.py::test_count_loss_second_order`` (:math:`f(n) = n - \tau n^2 + O(\tau^2)`,
 :math:`f^{-1}(r) = r + \tau r^2 + O(\tau^2)`, so :math:`C/T = \overline{n} - \tau(\overline{n^2} - \overline{n}^2)`).
 
 A spot that crosses its Bragg condition in a time much shorter than the frame delivers its photons in a burst. For
@@ -519,9 +523,17 @@ above an instantaneous rate of order :math:`10^7` counts/s per pixel (uncertain 
 predicted :math:`\sigma_t`). The effect follows the instantaneous rate: it does not follow detector position, 2θ or the
 frame's mean rate (spots spread over several frames stay sharp at ~10 Mcps sustained), it has no memory over 1-10 s,
 and it is the same in the 7/8+1 and 28×12+1 fill modes. In the 43.5 keV attenuation series the brightest pixel of the
-strongest spots falls as the flux rises, as a paralysable counter's does past :math:`n = 1/\tau`. The widening is
-larger than a loss confined to the central pixel gives a spot narrower than a pixel; its mechanism (paralysis,
-pile-up, space charge in the CdTe) is not settled.
+strongest spots falls as the flux rises. A non-paralysable counter's count only levels off, towards
+:math:`T/\tau`, so with retrigger on the loss must arise before the counter: in the front end (the amplifier or its
+baseline at extreme local rates) or in the sensor (space charge or polarisation in the CdTe, which would also spread
+charge to neighbouring pixels). The widening is larger than a loss confined to the central pixel gives a spot narrower
+than a pixel, and no single :math:`\tau` in :eq:`det-count` fits both the losses and the widening; the mechanism is
+not settled.
+
+The onset agrees with the maximum count rate DECTRIS specifies, :math:`1.7 \times 10^9` photons/s/mm², which is
+:math:`9.6 \times 10^6` per 75 µm pixel. **Cited:** [DECTRIS2025]_ (table 3.1), the same as for the silicon
+sensor. Spots spread over several frames at about that rate sustained stay sharp, as :eq:`det-count-loss` expects of a
+constant rate the correction inverts.
 
 **Anri's rule:** a spot whose predicted instantaneous peak rate is above the counter's linear range is not used to
 measure the point spread, the sensor or the beam, and a model that does not model the counter does not fit it as if
