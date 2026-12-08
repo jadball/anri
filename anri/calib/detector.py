@@ -29,6 +29,7 @@ NODES = 4  # Gauss-Legendre points along the chord (the box's moments exact to o
 SHARED = ("bandwidth", "ky", "kz", "core", "wing", "fraction", "length")  # "length": the chord at each knot (um)
 PER_SPOT = ("intensity", "background", "d_sc", "d_fc", "d_omega")
 TOL = 1e-3  # the fit stops when a step gains less log-likelihood than this
+WARM_TOL, WARM_ITER = 1.0, 30  # the spots-only warm start: it stops at a gain below 1 in log-likelihood, or 30 steps
 CHUNK = 8  # spots per step of the likelihood's map (memory: the renderer's cells of CHUNK x NODES x 2 peaks)
 
 
@@ -197,7 +198,8 @@ def fit_spots(groups: list, crystal: dict, geom: dict, row: dict, det_shape: tup
     knots
         Knots of the chord along the beam in omega, evenly over the scan's range (:func:`length_at`)
     max_iter, log
-        Fisher-scoring iterations (each one forward Jacobian of every window); progress messages
+        Fisher-scoring iterations of the joint fit (each one forward Jacobian of every window), after a warm start of
+        each spot's own parameters (at most :data:`WARM_ITER`); progress messages
 
     Returns
     -------
@@ -255,15 +257,17 @@ def fit_spots(groups: list, crystal: dict, geom: dict, row: dict, det_shape: tup
 
     # Fisher scoring, Levenberg-Marquardt damped, each spot's parameters eliminated by the Schur complement: invariant
     # to each parameter's scale (a spot's intensity and offsets have curvatures from 1e3 to 1e9). Stops when a step
-    # gains less than TOL in log-likelihood.
+    # gains less than TOL in log-likelihood; the warm start, only a start (the joint fit moves every spot's parameters
+    # too), at WARM_TOL or WARM_ITER: a few spots with weakly determined offsets can creep for many steps.
     theta = theta0.copy()
     nll, g, F = evaluate(theta, sps)
-    it, converged = 0, False
+    it, converged = 0, False  # it counts both phases; max_iter bounds the joint one
     # first each spot's own parameters with the shared ones held (their starts are rough: a joint step from there
     # moves the shared ones to make up for them), then all together
     for joint in (False, True):
-        mu, done = 1e-3, False
-        while it < max_iter:
+        mu, done, k_phase = 1e-3, False, 0
+        while (k_phase < max_iter) if joint else (k_phase < WARM_ITER):
+            k_phase += 1
             it += 1
             dt, ds, _ = _solve(g, F, n_shared, mu)
             if not joint:
@@ -287,7 +291,7 @@ def fit_spots(groups: list, crystal: dict, geom: dict, row: dict, det_shape: tup
             log(f"iteration {it}{'' if joint else ' (spots only)'}: half deviance {nll:.8g} (-{gain:.3g}), " + ", ".join(
                 f"{k} {float(v):.4g}" if v.ndim == 0 else f"{k} {np.round(np.asarray(v), 1)}"
                 for k, v in _shared(jnp.asarray(theta)).items()))  # fmt: skip
-            if gain < TOL:
+            if gain < (TOL if joint else WARM_TOL):
                 done = True
                 break
         converged = done and joint

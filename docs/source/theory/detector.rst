@@ -681,7 +681,10 @@ The fit is Fisher scoring: the Poisson information :math:`\sum_c \partial_p\lamb
 spot's own parameters eliminated by the Schur complement (a spot's cells depend on the shared parameters and its own
 only). The step is invariant to each parameter's scale, which matters here: a spot's intensity and offsets have
 curvatures from :math:`10^3` to :math:`10^9`, and a quasi-Newton fit (L-BFGS) of a simulation stopped with the wing at an
-infinite width, where its gradient vanishes. It stops when a step gains less than :math:`10^{-3}` in log-likelihood.
+infinite width, where its gradient vanishes. It stops when a step gains less than :math:`10^{-3}` in log-likelihood. It
+starts with each spot's own parameters alone, the shared ones held (their starts are rough, and a joint step from
+there moves the shared ones to make up for the spots'); that warm start stops at a gain below 1 or after 30 steps, as
+the joint fit moves every spot's parameters too.
 
 **Code:** :func:`anri.calib.detector.fit_spots`; no level-2 check (a fit: tested at levels 3 and 4).
 

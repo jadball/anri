@@ -669,8 +669,9 @@ def stage_detector(
     max_spots
         Spots fitted at most: every slow one, then fast ones chosen at random (``seed``)
     max_iter
-        Fisher-scoring iterations of each fit (it stops sooner when a step gains less than
-        :data:`anri.calib.detector.TOL` in log-likelihood)
+        Fisher-scoring iterations of each joint fit (it stops sooner when a step gains less than
+        :data:`anri.calib.detector.TOL` in log-likelihood), after a warm start of each spot's own parameters (at most
+        :data:`anri.calib.detector.WARM_ITER` iterations)
     command, log
         The command line, if run from one (recorded), and progress messages
 
