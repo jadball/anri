@@ -632,8 +632,10 @@ class TestEndToEnd(unittest.TestCase):
         nr = nk + pad
         vox = np.asarray(anri.geom.scan.recon_positions(nr, 1.0), np.float32)
         scan = {"y0": 0.0, "dty0": float(ds["ybincens"][0]), "frame": nscope_frame(), "ystep": 1.0, "n_rows": nk, "om0": om0}
+        # blocks of ~128 voxels (block_bytes 1e9 / 16): the default 1 GB padded these ~120 to 1024 or 2048
         f, cand = ix.occupancy.fit_occupancy(
-            H, pred, rings["ring_j"], vox, scan, (1.0, 1.0, 360, 180), k=16, n_iter=2, log=lambda m: None
+            H, pred, rings["ring_j"], vox, scan, (1.0, 1.0, 360, 180), k=16, n_iter=2, block_bytes=1e9 / 16,
+            log=lambda m: None,
         )
         frac, U_pop, _, _ = ix.populations.group(f, cand, U_kept, ops, 1.8 * 5.0)
         # voxels well inside each grain find it as their main population, to within the grid's spacing
@@ -650,7 +652,7 @@ class TestEndToEnd(unittest.TestCase):
             U_l, step = ix.local.children(U_l[use], step), step / 3
             pred = ix.search.predictions(U_l, B, rings, geom, 0.2)
             f_l, c_l = ix.occupancy.fit_occupancy(H, pred, rings["ring_j"], vox, scan, (1.0, 1.0, 360, 180), n_iter=2,
-                                                  log=lambda m: None, given=given)  # fmt: skip
+                                                  block_bytes=1e9 / 16, log=lambda m: None, given=given)  # fmt: skip
         _, U_pop_l, _, _ = ix.populations.group(f_l, c_l, U_l, ops, 1.8 * 5.0)
         for g, sel in ((0, (vox[:, 0] < -0.9) & (vox[:, 0] > -2.6)), (1, (vox[:, 0] > 0.9) & (vox[:, 0] < 2.6))):
             sel &= np.abs(vox[:, 1]) < 2.6
