@@ -76,26 +76,29 @@ def censored_below(mu: jax.Array, censor: ArrayLike) -> tuple[jax.Array, jax.Arr
         return jnp.logaddexp(s, jnp.where(mu > 0, j * log_mu, -jnp.inf) - gammaln(j + 1.0))
 
     log_sum = jax.lax.fori_loop(1, n, exact, jnp.zeros_like(mu))
-    q = gammaincc(c + 1, mu)
-    deep = q < _TINY
-    x = jnp.where(deep, mu, 1.0)
-
     eps = jnp.finfo(mu.dtype).eps
 
-    def more(st: tuple) -> jax.Array:  # at least ceil(c) terms (the bound needs k > c - 1), then to float precision
-        k, t, s = st
-        return (k < n) | ((k < 1000) & jnp.any(jnp.abs(t) > eps * jnp.abs(s)))
+    def real(log_sum: jax.Array) -> jax.Array:  # a real c: Q(c + 1, mu), or P(n = c) S in its deep tail
+        q = gammaincc(c + 1, mu)
+        deep = q < _TINY
+        x = jnp.where(deep, mu, 1.0)
 
-    def tail(st: tuple) -> tuple:
-        k, t, s = st
-        t = t * (c - k + 1) / x
-        return k + 1, t, s + t
+        def more(st: tuple) -> jax.Array:  # at least ceil(c) terms (the bound needs k > c - 1), then to float precision
+            k, t, s = st
+            return (k < n) | ((k < 1000) & jnp.any(jnp.abs(t) > eps * jnp.abs(s)))
 
-    one = jnp.ones_like(mu)
-    t0 = jnp.where(deep, one, 0.0)  # bins outside the deep tail don't use S: no terms, so they never hold the loop
-    _, _, S = jax.lax.while_loop(more, tail, (jnp.ones((), jnp.int32), t0, one))
-    log_q_mu = jnp.log(jnp.where(deep, 1.0, q)) + mu
-    log_q_mu = jnp.where(c == jnp.floor(c), log_sum, jnp.where(deep, log_pmf_mu + jnp.log(S), log_q_mu))
+        def tail(st: tuple) -> tuple:
+            k, t, s = st
+            t = t * (c - k + 1) / x
+            return k + 1, t, s + t
+
+        one = jnp.ones_like(mu)
+        t0 = jnp.where(deep, one, 0.0)  # bins outside the deep tail don't use S: no terms, so they never hold the loop
+        _, _, S = jax.lax.while_loop(more, tail, (jnp.ones((), jnp.int32), t0, one))
+        return jnp.where(deep, log_pmf_mu + jnp.log(S), jnp.log(jnp.where(deep, 1.0, q)) + mu)
+
+    # an integer c (0 included: plain Poisson) needs only the exact sum; gammaincc, most of the cost, is skipped
+    log_q_mu = jax.lax.cond(c == jnp.floor(c), lambda s: s, real, log_sum)
     log_q_mu = jnp.where((mu > 0) | (c > 0), log_q_mu, 0.0)
     return log_q_mu, 1.0 - jnp.exp(jnp.where(mu > 0, log_pmf_mu, jnp.where(c > 0, -jnp.inf, 0.0)) - log_q_mu)
 
