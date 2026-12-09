@@ -45,6 +45,32 @@ def is_zero(expr: sp.Expr | sp.MatrixBase) -> bool:
     return sp.expand(num) == 0 or sp.simplify(sp.expand(expr)) == 0
 
 
+def gauss_integral(f: sp.Expr, x: sp.Symbol) -> sp.Expr:
+    """The integral of f over the real line in x, for f a sum of polynomials in x times exp(-a x^2 + b x + c), a > 0.
+
+    Exactly, term by term: the integral of x^k exp(-a x^2 + b x + c) is the k-th derivative in b of
+    sqrt(pi / a) exp(b^2 / (4 a) + c) (differentiate the Gaussian integral under the sign). A term of another form is
+    left to ``sp.integrate``. Far faster than ``sp.integrate`` on the refiner's moments."""
+    total = sp.Integer(0)
+    for term in sp.Add.make_args(sp.expand(f)):
+        poly, expo = sp.Integer(1), sp.Integer(0)
+        for fac in sp.Mul.make_args(term):
+            if isinstance(fac, sp.exp):
+                expo += fac.args[0]
+            else:
+                poly *= fac
+        q = sp.Poly(sp.expand(expo), x)
+        if q.degree() != 2 or not poly.is_polynomial(x):
+            total += sp.integrate(term, (x, -sp.oo, sp.oo), conds="none")
+            continue
+        a, b, c = -q.coeff_monomial(x**2), q.coeff_monomial(x), q.coeff_monomial(1)
+        bb = sp.Dummy("b")
+        base = sp.sqrt(sp.pi / a) * sp.exp(bb**2 / (4 * a) + c)
+        p = sp.Poly(poly, x)
+        total += sum(coef * sp.diff(base, bb, k[0]) for k, coef in p.terms()).subs(bb, b)
+    return total
+
+
 def rank(M: sp.MatrixBase) -> int:
     """Exact rank over the rationals (entries must be rational)."""
     return DomainMatrix.from_Matrix(M).convert_to(sp.QQ).rank()
