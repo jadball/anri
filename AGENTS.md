@@ -106,7 +106,12 @@ data files record is at the end of this section.
   general they use different rows: their convergences differ. The beamline script `siguess(energy)` suggests rows
   and distances: e.g. at 43.44 keV horizontal row 8 at 92.65 mm with vertical row 6 at 152.87 mm. `shnee` moves both
   chips along the beam and `axmo` (mounted on it) the vertical one only, both positive away from the sample; their
-  absolute values mean nothing. The row in use is not recorded.
+  absolute values mean nothing. The row in use is not recorded. The beamline's `lenscalc.py` (`siguess`) places them:
+  f = R / (2 N δ) + L/6 for a row of N lenses and length L = 20 mm × N/392 (R = 12.5 µm), image distance from the
+  source at 99 m, `shnee` = that distance less L/2 for the horizontal row, `axmo` = the same for the vertical row less
+  `shnee`. Differences of recorded positions are more reliable than the positions, so match the pair: ma6512's Si
+  rotation (54 keV, `shnee` 137.695, `axmo` 39.65) fits horizontal row 8 and vertical row 7 to 1.3 mm and 0.01 mm.
+  The human gives the rows when known.
 - **Al CRL boxes:** two 2D boxes of fixed lens counts, used one at a time or together: **102 lenses, 173 lenses, or
   both (275)**. Not a number chosen per energy: these three are the only choices. Lenses of apex radius R = 30 µm,
   10 µm between apexes; 96 m from a source of 60 µm (h) × 20 µm (v). Each set is designed to focus at ~50 cm at one
