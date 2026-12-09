@@ -176,14 +176,14 @@ JAX is slow in three ways, and all three leave the GPU idle:
 
 Before handing code over: count, from the code, the compiles and host syncs per pass and per run, and the size of each compiled program, and check them on
 a small case (`JAX_LOG_COMPILES=1` lists every compile; `XLA_FLAGS=--xla_dump_to=<dir> --xla_dump_hlo_as_text` writes each
-program's HLO before and after optimisation).
+program's HLO before and after optimisation). Check the property the maintainer asked for with the code's own
+output (e.g. the grid size printed by `--check`).
 
 **A slow start is not always a slow compile.** Before investigating the compiler, check with `JAX_LOG_COMPILES=1`
 which program is compiling: the log prints `Compiling jit(f)` when a compile starts and `Finished XLA compilation
 of jit(f)` when it ends. If the big program has not started compiling, the time is on the host (an eager loop, a
 transfer, file reading), whatever the CPU load looks like; a stream of small modules (`jit_add`, `jit_stage`,
-`jit_convert_element_type`) is an eager loop. Check the property the maintainer asked for with the code's
-own output (e.g. the grid size printed by `--check`).
+`jit_convert_element_type`) is an eager loop.
 
 ## Scale
 
