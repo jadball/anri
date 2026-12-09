@@ -62,8 +62,9 @@ class TestFusionBarrier(unittest.TestCase):
         want = np.asarray(jnp.sin(x) * x**2)
         dwant = np.asarray(jnp.cos(x) * x**2 + 2 * x * jnp.sin(x))
         for missing in (False, True):
-            with mock.patch.object(jax.lax, "optimization_barrier", None) if missing else contextlib.nullcontext():
+            # as on JAX 0.4.30, which has no public barrier (create: the attribute may not exist at all)
+            absent = mock.patch.object(jax.lax, "optimization_barrier", None, create=True)
+            with absent if missing else contextlib.nullcontext():
                 np.testing.assert_array_equal(np.asarray(jax.jit(jax.vmap(f))(x)), want)
                 d = jax.vmap(jax.jacfwd(f))(x)
                 np.testing.assert_allclose(np.asarray(d), dwant, rtol=1e-6)
-
