@@ -180,6 +180,15 @@ jobs:
         run: |
           ${{ matrix.task.run }}
 
+      # A step that times out is not stopped: its pytest runs on and keeps writing the cache, and the save then fails
+      # ("file changed as we read it"), so a re-run would start from the old cache. Stop it first.
+      - name: Stop the tests
+        if: always() && matrix.task.name == 'Test'
+        run: |
+          pkill -INT -f pytest || true
+          sleep 10
+          pkill -KILL -f pytest || true
+
       - name: Count cached JAX programs (after)
         if: always() && matrix.task.name == 'Test'
         run: |

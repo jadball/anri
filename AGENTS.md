@@ -51,34 +51,19 @@ Consequences for methods:
 - **Spreads are anisotropic:** use a full 3 × 3 covariance in rotation, not one width.
 - **Phantoms must render real bananas:** where a phantom's orientation varies continuously along the rays, check that its peaks are continuous arcs, not a ladder of sub-peaks spaced by the voxel grid's orientation steps, before using it to judge a method. Separate maxima from real structure (twins, cells misoriented beyond the instrument's resolution) are expected and fine. Path averaging (each voxel taking its rays' average) is the failure to test for: shifts shrunk towards the grain mean.
 
-### The instrument: ESRF ID11 focusing optics
+### ESRF ID11
 
-Most data come from scanning 3DXRD at ID11. The beam is focused by one of these, or both together:
+Most data come from scanning 3DXRD at ID11. What is known about the ESRF, the beamline, its optics, the beam, the
+stations and the detector is in `agents/id11.md`. **Read it before anything that depends on them** (bandwidth,
+convergence, focus and beam size, point spread, count rate, what the masterfiles record); don't assume from
+memory. Keep beamtime-specific values out of it.
 
-- **Si planar nanolenses:** two 1D lenses (one horizontal, one vertical). f ~ 10 cm, physical aperture 50 µm, effective aperture ~38 µm at 40-55 keV (Snigirev et al., Proc. SPIE 6705, 670506, 2007).
-- **Al CRL boxes:** two 2D boxes, 96 m from a source of 60 µm (h) × 20 µm (v); lenses of R = 30 µm, 10 µm between apexes.
+### What the data are
 
-  | Energy | Lenses | f | Effective aperture |
-  |---|---|---|---|
-  | 43 keV | 102 | 50.4 cm | 118 µm |
-  | 56 keV | 173 | 50.5 cm | 115 µm |
-  | 70 keV | 275 (both boxes) | 49.6 cm | 105 µm |
-
-- **Stations:** NSCOPE and TDXRD. TDXRD has a bigger rotation stage with ~1 µm radial runout, comparable to the voxel size: the sample moves across the beam by up to ~1 µm, periodically in omega. That shifts voxels between dty rows (a position error); it does not widen peaks in omega, which only rotations do.
-- **Measured resolution** (`anri/sandbox/indexer/peak_widths.py` on undeformed Si crystals, Al CRLs, 0.05° frames, both stations): peak cores are narrower than one frame at every η, ~0.05° near η = 0 (~0.15 mrad vertical convergence). Bright peaks also have weak tails over 5-9 frames, most likely thermal diffuse scattering (they are not fitted as extra populations). So measured omega widths beyond this are the sample's.
-- **Overfocusing:** a transfocator ~60 m from the source is sometimes set to overfocus, sending a divergent beam into the lenses. This enlarges the beam at the sample, by an amount chosen per experiment. E.g. the Si cube calibration of ma7389: Al CRLs focused to 0.5 µm FWHM at the focus, then transfocated upstream to ~2 µm FWHM.
-- **Monochromator and bandwidth:** double Laue Si(111), nominal Δλ/λ 2e-3 FWHM (the simulator's default). Across the ring it looks much smaller: on an undeformed 100 µm Si cube at 72.24 keV (Al CRLs, `python -m anri.calib detector` with the sensor's depth kernel), the high-2θ spots allow at most ~3e-4 FWHM. The 1e-3 used so far (the sandbox refiner, the detector stage's default) came from an older Si fit without the depth kernel, which it probably absorbed. Not settled: the beam's convergence is not yet in that fit, and a residual 2θ dependence there is unexplained. Ask for it, and measure it; don't assume one value.
-- **Detector:** Eiger2 CdTe, 750 µm sensor; absorption length 111 µm at 43.6 keV, 328 µm at 65.3, 431 µm at 72.2 (xraylib: `module load jupyter-slurm`). A thick sensor smears each spot outward along its ray by where its photons stop (the renderer's `geom["sensor"]`). Photon counting with a double threshold at the photon energy, the lower one about half of it: when that is below the Cd / Te K lines (23-31 keV), escaped fluorescence is counted a pixel or two away. So the point spread is a core of ~0.2-0.3 px plus a wing of ~1.1-1.5 px holding ~28% of a spot's counts at 43.6 keV but ~8% at 72 keV (thresholds above the K lines). One Gaussian cannot be it (the renderer's `geom["psf_mix"]`); measure it per energy and threshold with `python -m anri.calib detector`. A wrong one is not harmless: the sandbox refiner absorbed the missing wing as voxel-to-voxel strain.
-- **Beam profile:** Gaussian across dty, its width measured per experiment. The dty step is usually set to the beam FWHM, sometimes a little over- or undersampled (the indexer assumes FWHM = dty step).
 - **Frames integrate through motion, always.** Omega rotates continuously, so every frame integrates over its whole omega step. In some scans dty also moves slowly during the rotation, so a frame integrates through dty too; each frame has its own dty reading (the indexer bins frames by it). A model must integrate each frame over its omega range, and over its dty range where dty moves: never treat a frame as one omega or one dty.
 - **Intensities:** normalised frame by frame to a monitor counter when the indexer's `--monitor` is given (as ImageD11's `DataSet.set_monitor`). Ignore extinction; absorption along the incoming and diffracted paths can matter.
 - **The sparse data are thresholded:** segmentation keeps only pixels above a cut, so the faint parts of a peak (the ends of a banana, its tails) can be missing. Treat pixels below the cut as censored, not as zero, and don't fit only the bright core.
-
-Consequences:
-
-- **Convergence at the sample** is at most about effective aperture / f: ~0.2 mrad (0.012°) for the Al CRLs, ~0.4-0.5 mrad for the Si lenses, whatever comes in upstream. It also widens spots across the ring: σ ~ 8e-5 rad (Al CRLs) at 180 mm is ~0.2 px, the size of the core the detector stage fits on Si, which does not model convergence yet.
-- **What widens a peak in omega and η** (convergence, bandwidth, orientation spread, axis wobble) and which reflections measure which: `docs/source/theory/peak_shape.rst` (`ps-omega`) and `refiner.rst` (the instrument's omega kernel). Near η = 0 and 180° every term but the horizontal convergence is magnified; an undeformed single crystal (e.g. a Si cube) separates instrument from sample.
-- **Which optics, energy and overfocus a dataset used** is not in the data files: ask the maintainer. The beam size across dty depends on it.
+- **What widens a peak in omega and η** (convergence, bandwidth, orientation spread, axis wobble) and which reflections measure which: `docs/source/theory/peak_shape.rst` (`ps-omega`) and `refiner.rst` (the instrument's omega kernel). Near η = 0 and 180° every term but the horizontal convergence is magnified; an undeformed single crystal (e.g. a Si cube) separates instrument from sample (the instrument's values: `agents/id11.md`).
 
 ## Use JAX
 
@@ -167,7 +152,7 @@ The maintainer often runs code on a GPU machine you cannot reach. A broken or sl
 through the code first**: read every line on the hot path and predict what it costs. Don't write, run and patch in a
 loop. When you hand code over, say what you checked and what you could not.
 
-JAX is slow in two ways, and both leave the GPU idle:
+JAX is slow in three ways, and all three leave the GPU idle:
 
 - **Recompiling.** Every new array shape, or new static argument, compiles again (single-threaded, seconds to minutes
   for a big function). On a path that runs many times, every shape must be fixed: pad to fixed sizes or buckets,
@@ -176,11 +161,29 @@ JAX is slow in two ways, and both leave the GPU idle:
   Lengths that change between calls (e.g. after re-linearising) must be bucketed.
 - **Waiting on the host.** Many small calls from a Python loop, or a transfer back to the host (`float()`,
   `np.asarray`, `.item()`) in the loop, serialise the GPU. Do each pass as a few large jitted calls, and bring back
-  one number, or one compact array per large block.
+  one number, or one compact array per large block. A JAX function called per item from a Python loop, outside
+  `jit`, is the worst case: each call dispatches every operation separately, and copies to the device every array
+  it is given (a 72 MB distortion map per spot once took a stage 20 minutes). Batch it with `jit(vmap(...))` and
+  pass big arrays as arguments, copied once.
+- **Compiling one huge program.** `jit` inlines every call, whatever module it lives in, so XLA sees one flat graph;
+  its compile time grows with that graph, and much faster on GPU (autotuning and a kernel compile per matrix product,
+  loop unrolling, `ptxas`) than on CPU. Keep each compiled program small: jit a method's per-chunk kernel, and loop
+  over chunks with `lax.scan` or `lax.map` around it (no unrolling), so the body compiles once whatever the number of
+  chunks. Put `jacfwd` and `vmap` inside the kernel, not around the whole pass. Batch small products (3 × 3
+  rotations, projections) over a leading axis with `vmap` or `einsum`, so they stay a few large `dot`s rather than
+  hundreds of small ones. A stage's kernels have a unit test that records their optimised HLO size and compile count,
+  so a program that grows fails a test rather than a GPU run.
 
-Before handing code over: count, from the code, the compiles and host syncs per pass and per run, and check them on
-a small case (`JAX_LOG_COMPILES=1` lists every compile). Check the property the maintainer asked for with the code's
-own output (e.g. the grid size printed by `--check`).
+Before handing code over: count, from the code, the compiles and host syncs per pass and per run, and the size of each compiled program, and check them on
+a small case (`JAX_LOG_COMPILES=1` lists every compile; `XLA_FLAGS=--xla_dump_to=<dir> --xla_dump_hlo_as_text` writes each
+program's HLO before and after optimisation). Check the property the maintainer asked for with the code's own
+output (e.g. the grid size printed by `--check`).
+
+**A slow start is not always a slow compile.** Before investigating the compiler, check with `JAX_LOG_COMPILES=1`
+which program is compiling: the log prints `Compiling jit(f)` when a compile starts and `Finished XLA compilation
+of jit(f)` when it ends. If the big program has not started compiling, the time is on the host (an eager loop, a
+transfer, file reading), whatever the CPU load looks like; a stream of small modules (`jit_add`, `jit_stage`,
+`jit_convert_element_type`) is an eager loop.
 
 ## Scale
 

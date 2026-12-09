@@ -194,6 +194,120 @@ class TestLoad(unittest.TestCase):
             spatial = params.load(os.path.join(d, "edf.toml"))["tables"]["detector"]["eiger"]["spatial"]
             self.assertEqual(sorted(spatial), ["file", "kind"])  # no stale centre_offset
 
+    def test_groups_side_by_side(self):
+        """Groups of different quantities share a table; only a quantity set in one group but not its others collides."""
+        wl = '[beam]\ngroup = { fitted = "cal.h5", id = "1" }\nwavelength = { value = 0.2, unit = "angstrom" }\n'
+        spreads = ('[beam]\ngroup = { fitted = "det.h5", id = "2" }\nbandwidth = { value = 1e-3, unit = "1" }\n'
+                   'fwhm = { value = 2.0, unit = "um" }\ncorrelation = [[1.0, -0.8], [-0.8, 1.0]]\n')  # fmt: skip
+        with tempfile.TemporaryDirectory() as d:
+            _files(d, {"cal.toml": wl + 'polarisation = { value = 0.99, unit = "1" }\n', "both.toml": 'base = ["cal.toml"]\n' + spreads,
+                       "bad.toml": 'base = ["both.toml"]\n[beam]\nbandwidth = { value = 2e-3, unit = "1" }\n',
+                       "new_wl.toml": 'base = ["both.toml"]\n' + wl.replace('id = "1"', 'id = "3"')})  # fmt: skip
+            got = params.load(os.path.join(d, "both.toml"))
+            beam = got["tables"]["beam"]
+            g = params.groups(beam)
+            self.assertEqual([(r["id"], sorted(r["quantities"])) for r in g],
+                             [("1", ["polarisation", "wavelength"]), ("2", ["bandwidth", "fwhm"])])  # fmt: skip
+            self.assertEqual(g[1]["correlation"][0][1], -0.8)
+            self.assertNotIn("correlation", beam)  # each group's inside its record
+            tables, text = params.read(os.path.join(d, "both.toml"))
+            self.assertEqual(params.tomllib.loads(text), tables)  # the merged text reads back
+            with open(os.path.join(d, "merged.toml"), "w") as f:
+                f.write(text)
+            self.assertEqual(params.groups(params.load(os.path.join(d, "merged.toml"))["tables"]["beam"]), g)
+            with self.assertRaisesRegex(ValueError, r"sets \['bandwidth'\] of the group beam"):
+                params.load(os.path.join(d, "bad.toml"))
+            with self.assertRaisesRegex(ValueError, r"sets \['wavelength'\] of the group beam"):
+                params.load(os.path.join(d, "new_wl.toml"))  # the calibration's group also holds the polarisation
+
+
+    def test_layout_refusals(self):
+        """The convergence in [beam], a sensor of one quantity and two optics tables are refused, saying where."""
+        with tempfile.TemporaryDirectory() as d:
+            _files(d, {"conv.toml": '[beam]\nconvergence = { value = [8e-5, 8e-5], unit = "rad" }\n',
+                       "sensor.toml": '[detector.eiger]\nsensor = { value = [111.0, 750.0], unit = "um" }\n',
+                       "al.toml": "[optics.al_crl]\nlenses = 102\n", "si.toml": "[optics.si_lens]\nrow = 3\n",
+                       "two.toml": 'base = ["al.toml", "si.toml"]\n'})  # fmt: skip
+            for name, match in (("conv.toml", r"\[optics.al_crl\] convergence"), ("sensor.toml", "thickness"),
+                                ("two.toml", "2 optics tables")):  # fmt: skip
+                with self.assertRaisesRegex(ValueError, match):
+                    params.load(os.path.join(d, name))
+
+    def test_tiers(self):
+        """Each quantity's tier, from its name."""
+        want = {"gonio.instrument": "station", "gonio.offsets.dty": "block", "detector.eiger.shape": "detector",
+                "detector.eiger.sensor.thickness": "detector", "detector.eiger.max_rate": "detector",
+                "detector.eiger.sensor.absorption": "detector_energy", "detector.eiger.psf.core": "detector_energy",
+                "detector.eiger.threshold": "detector_energy", "beam.wavelength": "beam", "beam.bandwidth": "beam",
+                "beam.fwhm": "block", "optics.al_crl.convergence": "optics", "detector.eiger.pose.tilts[0]": "setup",
+                "phases.Fe": None}  # fmt: skip
+        self.assertEqual({q: params.tier(q) for q in want}, want)
+
+    def test_partners(self):
+        """par-partners on hand-written files: two lenses at one energy (the theory page's worked example) load; a
+        chain mixing one fit's groups with another's is refused, naming both, unless accepted (logged); a held value
+        changed since is refused."""
+        def group(fid: str, partners: list, held: dict) -> str:
+            h = ", ".join(f'"{q}" = ' + (f'"{r}"' if isinstance(r, str) else "{ " + r[0] + " }") for q, r in held.items())
+            return f'group = {{ fitted = "{fid}.h5", id = "{fid}", partners = {partners!r}, held = {{ {h} }} }}\n'.replace("'", '"')
+
+        nominal = ('value = 750.0, unit = "um", source = "nominal"',)  # a held value (a fit id is a string)
+        pose = ['detector.eiger.pose.distance']
+        spreads = ["beam.bandwidth", "optics.al_crl.convergence", "detector.eiger.psf.core"]
+        files = {
+            "det.toml": '[detector.eiger.sensor]\nthickness = { value = 750.0, unit = "um", source = "nominal" }\n',
+            # the Al rotation: wavelength and the Al setup's pose
+            "beam.toml": "[beam]\n" + group("rotAl", pose, {}) + 'wavelength = { value = 0.23, unit = "angstrom" }\n',
+            "al_setup.toml": "[detector.eiger.pose]\n" + group("rotAl", ["beam.wavelength"], {})
+                             + 'distance = { value = 1.5e5, unit = "um" }\n',
+            # the Si rotation, holding the Al rotation's wavelength
+            "si_setup.toml": "[detector.eiger.pose]\n" + group("rotSi", [], {"beam.wavelength": "rotAl"})
+                             + 'distance = { value = 1.6e5, unit = "um" }\n',
+            # the Al detector fit: bandwidth, the Al lens's convergence and the core, holding the sensor
+            "beam_det.toml": 'base = ["beam.toml"]\n[beam]\n' + group("detAl", spreads[1:], {
+                "detector.eiger.sensor.thickness": nominal, "beam.wavelength": "rotAl"})
+                + 'bandwidth = { value = 1e-3, unit = "1" }\n',
+            "al.toml": "[optics.al_crl]\n" + group("detAl", [spreads[0], spreads[2]], {"beam.wavelength": "rotAl"})
+                       + 'convergence = { value = [6e-5, 6e-5], unit = "rad" }\n',
+            "det_e.toml": "[detector.eiger.psf]\n" + group("detAl", spreads[:2], {"beam.wavelength": "rotAl"})
+                          + 'core = { value = 0.2, unit = "px" }\n',
+            # the Si detector fit, the point spread and bandwidth held
+            "si.toml": "[optics.si_lens]\n" + group("detSi", [], {"beam.bandwidth": "detAl", "detector.eiger.psf.core":
+                                                                  "detAl", "detector.eiger.sensor.thickness": nominal})
+                       + 'convergence = { value = [8e-5, 7e-5], unit = "rad" }\n',
+            # a later bandwidth, from a fit of its own
+            "beam_new.toml": 'base = ["beam.toml"]\n[beam]\n' + group("detNew", [], {})
+                             + 'bandwidth = { value = 2e-3, unit = "1" }\n',
+            "det_thick.toml": '[detector.eiger.sensor]\nthickness = { value = 500.0, unit = "um", source = "nominal" }\n',
+        }  # fmt: skip
+        chains = {"al_block.toml": ["det.toml", "beam_det.toml", "al.toml", "det_e.toml", "al_setup.toml"],
+                  "si_block.toml": ["det.toml", "beam_det.toml", "si.toml", "det_e.toml", "si_setup.toml"],
+                  "mixed.toml": ["det.toml", "beam_new.toml", "al.toml", "det_e.toml", "al_setup.toml"],
+                  "thick.toml": ["det_thick.toml", "beam_det.toml", "si.toml", "det_e.toml", "si_setup.toml"]}  # fmt: skip
+        with tempfile.TemporaryDirectory() as d:
+            _files(d, files)
+            _files(d, {n: f"base = {b!r}\n".replace("'", '"') for n, b in chains.items()})
+            for ok in ("al_block.toml", "si_block.toml"):
+                self.assertEqual(params.load(os.path.join(d, ok))["accepted"], [])
+            with self.assertRaisesRegex(ValueError, "(optics.al_crl.convergence|detector.eiger.psf.core) was fitted with "
+                                                    "beam.bandwidth from fit detAl; this chain has it from fit detNew"):  # fmt: skip
+                params.load(os.path.join(d, "mixed.toml"))
+            with self.assertRaisesRegex(ValueError, r"holding detector.eiger.sensor.thickness = 750.0 um \(nominal\); "
+                                                    "this chain has 500.0 um"):  # fmt: skip
+                params.load(os.path.join(d, "thick.toml"))
+            _files(d, {"accepted.toml": 'base = ["mixed.toml"]\naccept = ["optics.al_crl.convergence", '
+                                        '"detector.eiger.psf.core"]\n'})  # fmt: skip
+            logged = []
+            _, text = params.read(os.path.join(d, "accepted.toml"), logged.append)
+            self.assertEqual(sum("accepted" in m for m in logged), 2)
+            self.assertIn('accept = ["optics.al_crl.convergence", "detector.eiger.psf.core"]', text)  # the record
+            self.assertEqual(params.tomllib.loads(text)["accept"], ["optics.al_crl.convergence", "detector.eiger.psf.core"])
+            self.assertIn("fit detSi", params.fits(os.path.join(d, "si_block.toml")))
+            _files(d, {"old.toml": '[beam]\ngroup = { fitted = "x.h5", id = "1", held = ["beam.bandwidth"] }\n'
+                                   'wavelength = { value = 0.2, unit = "angstrom" }\n'})  # fmt: skip
+            with self.assertRaisesRegex(ValueError, "write the calibration again"):
+                params.load(os.path.join(d, "old.toml"))
+
 
 GEOMETRY = ('[gonio]\ninstrument = "ESRF_ID11_TDXRD"\nomega = "diffrz"\ndty = "diffty"\n'
             '[gonio.offsets]\ndiffry = { value = 0.0213, unit = "deg" }\ndiffty = { value = -0.0123, unit = "mm" }\n'
@@ -311,9 +425,11 @@ class TestResponse(unittest.TestCase):
         """The beam's spreads and the detector's response in anri's units; None where absent; given() prefers the
         option and refuses a value nothing gives."""
         q = params.quantity
-        tables = {"beam": {"bandwidth": q(3e-4, "1"), "convergence": q([0.08, 0.05], "mrad"), "profile": "box",
-                           "size": q([0.6, 0.4], "mm"), "fwhm": q(2.0, "um")},
-                  "detector": {"eiger": {"shape": [2162, 2068], "sensor": q([0.111, 0.75], "mm"),
+        tables = {"beam": {"bandwidth": q(3e-4, "1"), "profile": "box", "size": q([0.6, 0.4], "mm"),
+                           "fwhm": q(2.0, "um")},
+                  "optics": {"slits": {"convergence": q([0.08, 0.05], "mrad")}},
+                  "detector": {"eiger": {"shape": [2162, 2068],
+                                         "sensor": {"absorption": q(0.111, "mm"), "thickness": q(0.75, "mm")},
                                          "psf": {"core": q(0.29, "px"), "wing": q(1.28, "px"), "fraction": q(0.32, "1")}}}}  # fmt: skip
         r = params.response(tables)
         self.assertEqual((r["bandwidth"], r["profile"], r["fwhm"], r["shape"], r["psf"], r["psf_wing"]),
@@ -321,6 +437,7 @@ class TestResponse(unittest.TestCase):
         np.testing.assert_allclose(r["convergence"], (8e-5, 5e-5), rtol=4 * np.finfo(float).eps)
         np.testing.assert_allclose(r["size"], (600.0, 400.0), rtol=4 * np.finfo(float).eps)
         np.testing.assert_allclose(r["sensor"], (111.0, 750.0), rtol=4 * np.finfo(float).eps)
+        self.assertEqual(r["optics"], "slits")
         none = params.response({})
         self.assertTrue(all(v is None for v in none.values()))
         self.assertEqual(params.given("bandwidth", 1e-3, r), 1e-3)

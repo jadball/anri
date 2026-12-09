@@ -16,6 +16,9 @@ os.environ.setdefault("JAX_PLATFORMS", "cpu")
 _user = os.environ.get("USER") or os.environ.get("USERNAME") or "user"  # one folder per user on shared machines
 os.environ.setdefault("JAX_COMPILATION_CACHE_DIR", os.path.join(tempfile.gettempdir(), f"anri-jax-cache-{_user}"))
 os.environ.setdefault("JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS", "0")  # the many small compiles add up too
+# no size limit: with one, every write lists the whole cache (~13 us a file), and the tests write thousands of small
+# programs; with a CI cache of tens of thousands of files that made some tests 10-100x slower
+os.environ.setdefault("JAX_COMPILATION_CACHE_MAX_SIZE", "-1")
 
 import anri.utils
 

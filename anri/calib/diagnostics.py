@@ -1,6 +1,6 @@
 """The numbers behind the calibration's choices and results, from its stage files (no plotting).
 
-For the rings: :func:`read_rings`. For the detector's point spread: :func:`detector_profile`. For the scan's fit, in the order of its choices: :func:`read_occupancy` and
+For the rings: :func:`read_rings`. For the detector stage (the beam's spreads and the point spread): :func:`detector_profile`. For the scan's fit, in the order of its choices: :func:`read_occupancy` and
 :func:`occupancy_kept` (``--min-occ``), :func:`match_distances` (``--tols``, and again after the fit), then the
 result, :func:`read_calib`, with :func:`residual_trends` (``--clip``) and :func:`strain_left` (``--min-peaks``).
 :mod:`anri.calib.plots` draws them.
@@ -192,34 +192,47 @@ def strain_left(calib: dict) -> dict:
 
 
 def detector_profile(detector_file: str, edges: np.ndarray | None = None) -> dict:
-    """Read a detector-response fit (:func:`anri.calib.stages.stage_detector`): its radial profile, data and models.
+    """Read a detector fit (:func:`anri.calib.stages.stage_detector`): its radial profile, data against the model.
 
-    Every measured window pixel, binned by its radial offset from its spot's fitted centre (pixels), summed over the
-    spots: the data, the one-Gaussian model and the core + wing model (each with its background). A point spread
-    with a wing shows as data above the one Gaussian a pixel or two out.
+    Each fitted window, summed over its frames, binned by each pixel's distance from the model's centre (its
+    intensity-weighted centroid, background removed), summed over the spots the result used: a wing the model lacks
+    shows as data above it a pixel or two out.
 
     Parameters
     ----------
     detector_file
         From :func:`anri.calib.stages.stage_detector`
     edges
-        Bin edges, pixels (default -5 to 5 by 0.5)
+        Bin edges, pixels (default 0 to 7 by 0.25)
 
     Returns
     -------
     dict
-        "edges", "data", "one", "two" (sums per bin), and "response", "low", "high" (each fit's attributes:
-        core, wing, fraction, one, nll_one, nll_two, n)
+        "edges", "data", "model", "background" (sums per bin); "fit" and "fit_all" (each fit's attributes); "rate"
+        and "use" (every spot's predicted peak rate and whether the result used it)
     """
-    edges = np.arange(-5.0, 5.01, 0.5) if edges is None else np.asarray(edges)
+    edges = np.arange(0.0, 7.01, 0.25) if edges is None else np.asarray(edges)
+    nb = len(edges) - 1
+    out = {"edges": edges, "data": np.zeros(nb), "model": np.zeros(nb), "background": np.zeros(nb), "rate": [],
+           "use": []}  # fmt: skip
     with h5py.File(detector_file, "r") as h:
-        w = {k: h[f"windows/{k}"][()] for k in ("counts", "good", "one", "two", "radial_offset")}
-        fits = {name: dict(h["response" if name == "response" else f"response/{name}"].attrs)
-                for name in ("response", "low", "high")}  # fmt: skip
-    k = np.digitize(w["radial_offset"], edges) - 1
-    ok = w["good"] & (k >= 0) & (k < len(edges) - 1)
-    out = {"edges": edges, **fits}
-    for name in ("counts", "one", "two"):
-        out["data" if name == "counts" else name] = np.bincount(k[ok], w[name][ok], minlength=len(edges) - 1)
+        out["fit"], out["fit_all"] = dict(h["fit"].attrs), dict(h["fit_all"].attrs)
+        for name in h["windows"]:
+            w, sp = h[f"windows/{name}"], h[f"spots/{name}"]
+            cnt, good, lam = w["counts"][()], w["good"][()], w["lam"][()]
+            use, bg = sp["use"][()], sp["params"][()][:, 1]
+            out["rate"].append(sp["rate"][()])
+            out["use"].append(use)
+            n_frames = cnt.shape[1]
+            for k in np.flatnonzero(use):
+                g = good[k].all(0)  # pixels measured in every frame
+                c, m = cnt[k].sum(0), lam[k].sum(0)
+                sig = np.clip(m - bg[k] * n_frames, 0, None)
+                rr, cc = np.indices(c.shape)
+                r0, c0 = (sig * rr).sum() / sig.sum(), (sig * cc).sum() / sig.sum()
+                b = np.digitize(np.hypot(rr - r0, cc - c0)[g], edges) - 1
+                ok = (b >= 0) & (b < nb)
+                for key, v in (("data", c[g]), ("model", m[g]), ("background", np.full(g.sum(), bg[k] * n_frames))):
+                    out[key] += np.bincount(b[ok], v[ok], minlength=nb)
+    out["rate"], out["use"] = np.concatenate(out["rate"]), np.concatenate(out["use"])
     return out
-

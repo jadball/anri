@@ -486,11 +486,11 @@ class TestParameterFile(unittest.TestCase):
         det = params.detector_table(PARS, (2162, 2068), "set")
         det["psf"] = {"core": params.quantity(0.29, "px"), "wing": params.quantity(1.28, "px"),
                       "fraction": params.quantity(0.32, "1")}  # fmt: skip
-        det["sensor"] = params.quantity([111.0, 750.0], "um")
+        det["sensor"] = {"thickness": params.quantity(750.0, "um"), "absorption": params.quantity(111.0, "um")}
         beam = {"wavelength": params.quantity(PARS["wavelength"], "angstrom"), "bandwidth": params.quantity(3e-4, "1"),
-                "convergence": params.quantity([1.5e-4, 1e-4], "rad"), "profile": "gaussian",
-                "fwhm": params.quantity(8.0, "um"), "polarisation": params.quantity(0.98, "1")}  # fmt: skip
+                "profile": "gaussian", "fwhm": params.quantity(8.0, "um"), "polarisation": params.quantity(0.98, "1")}  # fmt: skip
         tables = {"gonio": {"instrument": "ESRF_ID11_NSCOPE", "omega": "rot", "dty": "dty"}, "beam": beam,
+                  "optics": {"si_lens": {"convergence": params.quantity([1.5e-4, 1e-4], "rad")}},
                   "detector": {"eiger": det}}  # fmt: skip
         quiet = {"omega_step": 2.0, "dty_step": 8.0, "margin": 0.25, "absorption": False, "log": lambda m: None}
         with tempfile.TemporaryDirectory() as tmp:

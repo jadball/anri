@@ -52,7 +52,7 @@ from anri.geom.beam import beam_offsets, beam_weight
 from anri.geom.gonio import nearest_omega, scan_to_lab
 from anri.geom.paths import attenuation_map, edge_distances, ray_directions, transmission
 from anri.maths.rotation import skew
-from anri.maths.utils import bin_fractions, exponential_slices, truncated_moments
+from anri.maths.utils import bin_fractions, exponential_slices, fusion_barrier, truncated_moments
 
 from .peak import get_centroid, hkl_to_k_omega, make_propagator
 
@@ -245,7 +245,8 @@ def render_peaks(
     entry, hkl_idx, branch
         [B] int indices of the peaks: map entry, row of ``hkls``, and 0 / 1 for etasign +1 / -1
     entries
-        Map entries, see :func:`render_row`
+        Map entries, see :func:`render_row`; here also optionally "offset" [N, 3], a shift of each entry's peaks'
+        centres in (sc, fc, omega) (pixels, pixels, degrees), as a fit frees each spot's centre
     hkls, F2
         [Nh, 3] hkls and [Nh] structure factors squared
     geom, row
@@ -375,6 +376,11 @@ def _window_cells(
     p_o, m_o, v_o = truncated_moments(
         row["omega_edges"][fclip], row["omega_edges"][fclip + 1], mu_o, jnp.sqrt(oo)
     )  # [wo]
+    # the barriers below keep each stage's small arrays ([wo], [wo, ws]) as arrays: without them XLA:GPU's priority
+    # fusion copied their ndtr chains into every consumer's kernel and re-costed those kernels after each merge, ~25 s
+    # a step, which took the detector fit's compile past 20 minutes. They change no value, and save recomputing the
+    # chains per cell.
+    p_o, m_o, v_o = fusion_barrier((p_o, m_o, v_o))
     d_o = m_o - mu_o
 
     # slow | omega in the frame
@@ -392,6 +398,7 @@ def _window_cells(
     rows = i0[:, None] + jnp.arange(ws)  # [wo, ws]
     cols = j0[:, None] + jnp.arange(wf)  # [wo, wf]
     p_s, m_s, v_s = truncated_moments(rows - 0.5, rows + 0.5, mu_s_o[:, None], sd_s_o[:, None])  # [wo, ws]
+    p_s, m_s, v_s = fusion_barrier((p_s, m_s, v_s))
 
     # fast | slow in the row, omega in the frame. Within the frame, omega is taken as N(m_o, v_o) and slow | omega
     # is Gaussian, so (slow, omega) are jointly Gaussian there: integrate omega out given slow, then average over
@@ -407,6 +414,7 @@ def _window_cells(
     mu_f_so = mu_f + g_s * (m_s - mu_s) + g_o * (e_o - mu_o)  # [wo, ws]
     dfds = g_s + g_o * k  # [wo] slope of E[fast | slow] within the frame
     sd_f_so = jnp.sqrt(var_f_so + g_o**2 * var_o_s[:, None] + dfds[:, None] ** 2 * v_s)  # [wo, ws]
+    mu_f_so, sd_f_so = fusion_barrier((mu_f_so, sd_f_so))
     p_f = bin_fractions(
         cols[:, None, :] - 0.5, cols[:, None, :] + 0.5, mu_f_so[..., None], sd_f_so[..., None]
     )  # [wo, ws, wf]
@@ -596,13 +604,16 @@ def _sensor_cells(
         return (ss + var * u[0] ** 2, ff + var * u[1] ** 2, oo, sf + var * u[0] * u[1], so, fo)
 
     out = _window_cells(mu, widened(jnp.mean(v + r**2)), org, row, window, det_shape)
-    frac, per_frame, decay = jnp.zeros_like(out[0]), jnp.zeros_like(out[8][1]), jnp.zeros_like(out[8][2])
-    for k in range(SENSOR_SLICES):  # a mixture over one window: cells and faces add, each face's decay is the largest
-        mk = jnp.stack([mu[0] + r[k] * u[0], mu[1] + r[k] * u[1], mu[2]])
-        cells = _window_cells(mk, widened(v[k]), out[7], row, window, det_shape)
-        frac = frac + cells[0] / SENSOR_SLICES
-        per_frame = per_frame + cells[8][1] / SENSOR_SLICES
-        decay = jnp.maximum(decay, cells[8][2])
+
+    def slice_cells(rk: jax.Array, vk: jax.Array) -> tuple:
+        mk = jnp.stack([mu[0] + rk * u[0], mu[1] + rk * u[1], mu[2]])
+        cells = _window_cells(mk, widened(vk), out[7], row, window, det_shape)
+        return cells[0], cells[8][1], cells[8][2]
+
+    # a mixture over one window: cells and faces add, each face's decay is the largest. Batched over the slices, not
+    # a Python loop: one copy of the window's code in the compiled program instead of SENSOR_SLICES
+    frac, per_frame, decay = jax.vmap(slice_cells)(r, v)
+    frac, per_frame, decay = frac.sum(0) / SENSOR_SLICES, per_frame.sum(0) / SENSOR_SLICES, decay.max(0)
     return (frac, *out[1:8], (out[8][0], per_frame, decay))  # omega is not changed: its faces are the window's
 
 
@@ -720,6 +731,8 @@ def _render_peaks(
         etasign = 1.0 - 2.0 * br
         sig = entries["sig_rot"][e] if "sig_rot" in entries else None
         mu, shape, valid = _peak_shape(ubi, pos, hkl, etasign, sig, row, geom)
+        if "offset" in entries:  # a fitted shift of the centre (sc, fc, omega): anri.calib.detector.fit_spots
+            mu = mu + entries["offset"][e]
         # the beam's variation within the peak's omega profile folded into its Gaussian; each frame keeps the
         # residual of the true weight (its own dty, any profile) against that expansion, at its mean omega
         mu, shape, beam, (om_c, lb, beta, gam) = _beam_fold(pos, mu, shape, row, geom)

@@ -187,7 +187,7 @@ def test_binned_gaussian_log_concave():
 
 
 def test_mixture_not_log_concave():
-    """A two-Gaussian point spread (core sd 0.25 px with 72% of the light, wing sd 1.3 px with 28%, AGENTS.md's 43.6
+    """A two-Gaussian point spread (core sd 0.25 px with 72% of the light, wing sd 1.3 px with 28%, agents/id11.md's 43.6
     keV numbers), binned in 1 px cells about its centre, is not log-concave: b_1^2 < b_0 b_2, so the light beyond a
     face can exceed b r^n. Cell masses evaluated at 30 digits: b_0 b_2 / b_1^2 = 3.30, and two cells out the light is
     7.8 times b_1 r^2 (r = b_1 / b_0)."""

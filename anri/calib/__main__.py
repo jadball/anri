@@ -3,10 +3,14 @@
     python -m anri.calib rings <..._dataset.h5 | image> [options] -> <...>_rings.h5
     python -m anri.calib fit <..._fit.h5> [options]      -> <...>_calib.h5
     python -m anri.calib rotation <..._dataset.h5> [options] -> <...>_rotation.h5 (one rotation: a crystal or grains)
+    python -m anri.calib detector <..._rotation.h5> --parfile <.toml> --size <um> -> <...>_detector.h5 (the beam's
+                                                         spreads and the detector's point spread, on one crystal)
     python -m anri.calib pars <..._calib.h5> <folder>    ImageD11 parameter files (geometry.par, <phase>.par,
                                                          pars.json) and <phase>.cif at the calibrated lattice
-    python -m anri.calib params <..._calib.h5> <out.toml> an anri parameter file: the fitted groups (and the CIF)
+    python -m anri.calib params <..._calib.h5> <out.toml> the fitted groups, each in a new variant of its tier's file,
+                                                         and out.toml using them (and the CIF)
     python -m anri.calib show <any stage file> [--log]   how it was made, back to the dataset
+    python -m anri.calib show <params.toml>              the fits behind a parameter file's chain, and what each held
 
 rings fits the distance, beam centre, tilt_y and tilt_z to a known phase's powder rings (ImageD11's powder
 calibration), so that the sample indexes; ``params`` writes the result as an anri parameter file (and the phase's
@@ -47,7 +51,7 @@ STAGES = {
     "detector": (_stages.stage_detector, ("source",)),
 }
 # command-line arguments that are not stage options
-NOT_OPTIONS = ("command", "n_cpu", "params", "out", "source", "file", "log", "folder", "detector_name")
+NOT_OPTIONS = ("command", "n_cpu", "params", "out", "source", "file", "log", "folder", "detector_name", "optics_name")
 
 
 def log(msg: str) -> None:
@@ -66,10 +70,10 @@ def parser() -> argparse.ArgumentParser:
     helps = {"rings": "fit the geometry to powder rings, close enough to index",
              "fit": "fit the geometry to an indexed map and the scan's peaks",
              "rotation": "fit the geometry to a single rotation's grains (a crystal, or a box beam's grains)",
-             "detector": "fit the detector's point spread (a core and a wing) to isolated spots in raw frames"}  # fmt: skip
+             "detector": "fit the beam's spreads and the detector's point spread to a calibrated crystal's spots"}  # fmt: skip
     sources = {"rings": "ImageD11 DataSet (..._dataset.h5; its sparse pixels are summed) or a detector image",
                "fit": "anri.index fit stage file", "rotation": "ImageD11 DataSet (..._dataset.h5) of one rotation",
-               "detector": "ImageD11 DataSet (..._dataset.h5) with its raw frames"}  # fmt: skip
+               "detector": "a single rotation's calibration (..._rotation.h5) of one crystal"}  # fmt: skip
     for name, (func, skip) in STAGES.items():
         q = sub.add_parser(name, parents=[common], help=helps[name])
         q.add_argument("source", help=sources[name])
@@ -80,14 +84,16 @@ def parser() -> argparse.ArgumentParser:
     w.add_argument("source", help="calibration file")
     w.add_argument("folder", help="where to write geometry.par, <phase>.par, pars.json and <phase>.cif")
 
-    q = sub.add_parser("params", help="write a calibration as an anri parameter file (TOML): its fitted groups")
-    q.add_argument("source", help="calibration file (rings, fit or detector)")
-    q.add_argument("out", help="the parameter file to write (.toml)")
+    q = sub.add_parser("params", help="write a calibration's fitted groups into its tiers' files, and a file using them")
+    q.add_argument("source", help="calibration file (rings, fit, rotation or detector)")
+    q.add_argument("out", help="the parameter file to write (.toml), based on the calibration's and the new variants")
     q.add_argument("--detector", dest="detector_name",
                    help="the detector's name (default: the start's; needed if it was ImageD11's)")  # fmt: skip
+    q.add_argument("--optics", dest="optics_name",
+                   help="the optics table's name, for a detector fit's convergence (default: the start's)")  # fmt: skip
 
-    s = sub.add_parser("show", help="how a stage file was made, all the way back to the dataset")
-    s.add_argument("file")
+    s = sub.add_parser("show", help="how a stage file was made, back to the dataset; or a parameter file's fits")
+    s.add_argument("file", help="a stage file (.h5), or a parameter file (.toml): the graph of fits behind its chain")
     s.add_argument("--log", action="store_true", help="also print what each stage logged")
     return p
 
@@ -101,12 +107,15 @@ def main(argv: list | None = None) -> None:
     """Run the subcommand named on the command line."""
     args = parse_args(argv)
     if args.command == "show":
+        if args.file.endswith(".toml"):
+            print(params.fits(args.file))
+            return
         from anri.io.provenance import show
 
         print(show(args.file, log=args.log))
         return
     if args.command == "params":
-        print(_stages.write_params(args.source, args.out, args.detector_name))
+        print(_stages.write_params(args.source, args.out, args.detector_name, args.optics_name))
         return
     if args.command == "pars":
         print(_stages.write_pars(args.source, args.folder))
