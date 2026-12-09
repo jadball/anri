@@ -35,8 +35,16 @@ jobs:
         python-version: ["3.9", "3.14"]
         task:
           - name: Test
+            # Unit tests first, so they finish first. Coverage on 3.14 only, through sys.monitoring (COVERAGE_CORE=sysmon,
+            # Python 3.12+): 3.9's sys.settrace slows Python-heavy tests, the sympy proofs above all. The 30 slowest tests
+            # are listed in every run, so a new slow one shows.
             run: |
-              pytest --cov --cov-branch --cov-report=xml -v --color=yes tests/
+              cov=""
+              if [ "$PYTHON_VERSION" = "3.14" ]; then
+                cov="--cov --cov-branch --cov-report=xml"
+                export COVERAGE_CORE=sysmon
+              fi
+              pytest $cov --durations=30 -v --color=yes tests/unit tests/theory tests/reference
         
         # exclude:
         #   - os: windows-latest
@@ -123,33 +131,54 @@ jobs:
           conda info
           conda list
 
-      # Compiled XLA programs, kept between runs: most of the tests' time is compiling (see conftest.py). Each run
+      # Compiled XLA programs, kept between runs: much of the tests' time is compiling (see conftest.py). Each run
       # saves the cache it ends with, also when the tests fail or run out of time, so that a re-run of a change to
-      # compiled code starts warm; bump CACHE_PREFIX to start from an empty one.
-      - name: Restore compiled JAX programs
+      # compiled code starts warm; bump CACHE_PREFIX to start from an empty one. Keys name the branch (a PR's head
+      # branch). main's latest cache is restored first and the branch's own on top, into one folder, so a branch
+      # whose last run stopped part way still has every program main compiled.
+      - name: Restore compiled JAX programs (main)
         if: matrix.task.name == 'Test'
         uses: actions/cache/restore@v6
         with:
           path: ${{ runner.temp }}/jax-cache
-          key: jax-${{ env.CACHE_PREFIX }}-${{ runner.os }}-py${{ matrix.python-version }}-${{ github.sha }}
-          restore-keys: jax-${{ env.CACHE_PREFIX }}-${{ runner.os }}-py${{ matrix.python-version }}-
+          key: jax-${{ env.CACHE_PREFIX }}-${{ runner.os }}-py${{ matrix.python-version }}-main-${{ github.sha }}
+          restore-keys: jax-${{ env.CACHE_PREFIX }}-${{ runner.os }}-py${{ matrix.python-version }}-main-
+
+      - name: Restore compiled JAX programs (branch)
+        if: matrix.task.name == 'Test'
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ runner.temp }}/jax-cache
+          key: jax-${{ env.CACHE_PREFIX }}-${{ runner.os }}-py${{ matrix.python-version }}-${{ github.head_ref || github.ref_name }}-${{ github.sha }}
+          restore-keys: jax-${{ env.CACHE_PREFIX }}-${{ runner.os }}-py${{ matrix.python-version }}-${{ github.head_ref || github.ref_name }}-
+
+      - name: Count cached JAX programs (before)
+        if: matrix.task.name == 'Test'
+        run: |
+          echo "JAX cache before the tests: $(find '${{ runner.temp }}/jax-cache' -name '*-cache' 2>/dev/null | wc -l) programs"
 
       - name: ${{ matrix.task.name }}
         timeout-minutes: 60
         env:
           JAX_COMPILATION_CACHE_DIR: ${{ runner.temp }}/jax-cache
+          PYTHON_VERSION: ${{ matrix.python-version }}  # read by the Test task's command
         run: |
           ${{ matrix.task.run }}
+
+      - name: Count cached JAX programs (after)
+        if: always() && matrix.task.name == 'Test'
+        run: |
+          echo "JAX cache after the tests: $(find '${{ runner.temp }}/jax-cache' -name '*-cache' 2>/dev/null | wc -l) programs"
 
       - name: Save compiled JAX programs
         if: always() && matrix.task.name == 'Test'
         uses: actions/cache/save@v6
         with:
           path: ${{ runner.temp }}/jax-cache
-          key: jax-${{ env.CACHE_PREFIX }}-${{ runner.os }}-py${{ matrix.python-version }}-${{ github.sha }}-${{ github.run_attempt }}
+          key: jax-${{ env.CACHE_PREFIX }}-${{ runner.os }}-py${{ matrix.python-version }}-${{ github.head_ref || github.ref_name }}-${{ github.sha }}-${{ github.run_attempt }}
       
       - name: Upload coverage reports to Codecov
-        if: matrix.task.name == 'Test'
+        if: matrix.task.name == 'Test' && matrix.python-version == '3.14'
         uses: codecov/codecov-action@v7
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
