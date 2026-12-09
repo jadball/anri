@@ -740,6 +740,27 @@ fraction) and the crystal's path length along the beam at each omega (one conver
 zero. It reports the correlations of its fitted parameters (from the Fisher information of :eq:`det-fit` at the optimum) beside
 their values: a correlation near one means a systematic error in one term has moved the other.
 
+A shared term measured better elsewhere can be held instead (``fix``): the beam's bandwidth carried over from another
+detector's fit of the same beam, or the convergence of an unfocused beam, the source's few µrad, below what the spots
+resolve. **Anri's rule:** a held term is the human's, named with its value in the stage's options and in the parameter
+file's ``held``, and its error is not in the others' standard errors. Near the optimum of the fit with every term
+free, :math:`-\log L \approx \tfrac{1}{2}(\vec{\theta} - \hat{\vec{\theta}})^T \matr{\Sigma}^{-1} (\vec{\theta} -
+\hat{\vec{\theta}})` (:math:`\matr{\Sigma}` its covariance, in the fit's parametrisation: the logs of the spreads); holding
+the terms :math:`h` off their optimum by :math:`\vec{\delta}` moves the fitted ones :math:`f` by their regression on them:
+
+.. math::
+    :label: det-held
+
+    \Delta\vec{\theta}_f = -\matr{\Lambda}_{ff}^{-1}\matr{\Lambda}_{fh}\,\vec{\delta}
+    = \matr{\Sigma}_{fh}\matr{\Sigma}_{hh}^{-1}\,\vec{\delta},
+    \qquad \matr{\Lambda} = \matr{\Sigma}^{-1}.
+
+**Proof:** ``tests/theory/test_detector.py::test_held_shift`` (the quadratic's minimum over :math:`f` at fixed
+:math:`h`, and the block inverse).
+
+So where the data determine a held term, the same fit with it free is run beside it, and the two compared: a
+correlation near one passes a held error on whole, scaled by the ratio of the standard errors.
+
 Each spot's instantaneous peak rate is then predicted (:eq:`det-burst`) from the fit, with the frame's exposure
 :math:`T` and its omega step :math:`\Delta\omega`, the rotation being at constant speed through the frame:
 

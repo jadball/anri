@@ -458,5 +458,76 @@ class TestWriteCif(unittest.TestCase):
             self.assertTrue(any("wavelength" in q for q in fits.values()))
             self.assertIn("pose", loaded["detector"]["eiger"])  # the base's
 
+    def test_write_params_held(self):
+        """A detector fit that held some shared parameters (--fix): they are named in every group's held, written
+        without su (held whole) or with su 0 (one number of a list), and left out of the correlation; a group held whole
+        is not written, and is refused if the start's values are not those the fit held."""
+        import os
+        import tempfile
+
+        import h5py
+
+        from anri.calib.stages import write_params
+        from anri.io import params
+        from anri.io.provenance import write_provenance
+
+        base = """[beam]
+bandwidth = { value = 7e-4, unit = "1", source = "set" }
+convergence = { value = [2e-6, 3e-6], unit = "rad", source = "set" }
+[detector.frelon]
+pixel = { value = [46.2, 46.2], unit = "um", source = "nominal" }
+"""
+        fit = {"core": 0.6, "wing": 3.0, "fraction": 0.2, "bandwidth": 7e-4 / 2.3548, "ky": 2e-6, "kz": 3e-6}
+        corr = np.eye(6)
+        corr[3, 4] = corr[4, 3] = 0.4  # core with wing
+        corr[0, 1] = corr[1, 0] = 0.3  # bandwidth with ky
+
+        def detector_file(path: str, fixed: list, values: dict) -> str:
+            with h5py.File(path, "w") as h:
+                write_provenance(h, "detector", None, {}, {"parfile": start, "detector": "frelon",
+                                                           "sensor": [20.0, 40.0]})  # fmt: skip
+                g = h.create_group("fit")
+                for k, v in values.items():
+                    g.attrs[k], g.attrs[k + "_se"] = v, 0.0 if k in fixed else v / 100
+                g.attrs["fixed"] = ",".join(fixed)
+                c = corr.copy()
+                for k in fixed:
+                    i = ["bandwidth", "ky", "kz", "core", "wing", "fraction"].index(k)
+                    c[i, :], c[:, i] = np.nan, np.nan
+                g["correlation"] = c
+            return path
+
+        with tempfile.TemporaryDirectory() as tmp:
+            start = os.path.join(tmp, "start.toml")
+            with open(start, "w") as f:
+                f.write(base)
+            # the bandwidth and kz held: the convergence's ky fitted
+            part = write_params(detector_file(os.path.join(tmp, "a_detector.h5"), ["bandwidth", "kz"], fit),
+                                os.path.join(tmp, "a.toml"))  # fmt: skip
+            t = params.load(part)["tables"]
+            beam = next(g for g in params.groups(t["beam"]) if g["fitted"].endswith("a_detector.h5"))
+            self.assertEqual(beam["held"], ["beam.bandwidth", "beam.convergence[1]"])
+            with open(part) as f:
+                raw = params.tomllib.loads(f.read())
+            self.assertNotIn("su", raw["beam"]["bandwidth"])
+            self.assertEqual(raw["beam"]["convergence"]["su"], [2e-8, 0.0])
+            self.assertEqual(raw["beam"]["correlation"], [[1.0]])  # ky's alone
+            psf = raw["detector"]["frelon"]["psf"]
+            self.assertEqual(psf["group"]["held"], ["detector.frelon.sensor", "beam.bandwidth", "beam.convergence[1]"])
+            np.testing.assert_allclose(psf["correlation"], corr[3:, 3:])
+            # the beam held whole at the start's values: only the point spread written
+            whole = write_params(detector_file(os.path.join(tmp, "b_detector.h5"), ["bandwidth", "ky", "kz"], fit),
+                                 os.path.join(tmp, "b.toml"))  # fmt: skip
+            with open(whole) as f:
+                raw = params.tomllib.loads(f.read())
+            self.assertNotIn("beam", raw)
+            self.assertEqual(raw["detector"]["frelon"]["psf"]["group"]["held"],
+                             ["detector.frelon.sensor", "beam.bandwidth", "beam.convergence"])  # fmt: skip
+            # ... and at other values: refused
+            other = detector_file(os.path.join(tmp, "c_detector.h5"), ["bandwidth", "ky", "kz"],
+                                  {**fit, "bandwidth": 5e-4 / 2.3548})  # fmt: skip
+            with self.assertRaises(ValueError):
+                write_params(other, os.path.join(tmp, "c.toml"))
+
 if __name__ == "__main__":
     unittest.main()

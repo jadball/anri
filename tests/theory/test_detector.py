@@ -621,3 +621,24 @@ def test_sensor_length():
     var = sp.integrate((s - mean) ** 2 * dens, (s, 0, sp.oo)) * sp.sin(tt) ** 2
     assert is_zero(box - t**2 * sp.tan(tt) ** 2 / 12)
     assert is_zero(var / box - 12 * ell**2 * sp.cos(tt) ** 2 / t**2)
+
+
+# ---------------------------------------------------------------------------------------------- det-held
+
+
+def test_held_shift():
+    """det-held: minimising the quadratic (theta - hat)^T Sigma^-1 (theta - hat) over the fitted block f, the held block
+    h at hat_h + delta, moves f by -Lambda_ff^-1 Lambda_fh delta = Sigma_fh Sigma_hh^-1 delta (two fitted, two held, a
+    general symmetric Sigma)."""
+    n, nf = 4, 2
+    S = sp.Matrix(n, n, lambda i, j: sp.Symbol(f"s{min(i, j)}{max(i, j)}"))
+    L = S.inv()
+    df = sp.Matrix(sp.symbols("f0:2"))
+    delta = sp.Matrix(sp.symbols("d0:2"))
+    x = sp.Matrix.vstack(df, delta)
+    q = (x.T * L * x)[0]
+    sol = sp.solve([sp.diff(q, v) for v in df], list(df), dict=True)[0]
+    got = sp.Matrix([sol[v] for v in df])
+    want = S[:nf, nf:] * S[nf:, nf:].inv() * delta
+    assert is_zero(got - want)
+    assert is_zero(-L[:nf, :nf].inv() * L[:nf, nf:] * delta - want)

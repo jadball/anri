@@ -631,8 +631,8 @@ def stage_rings(
 def stage_detector(
     source: str, out: str | None = None, *, parfile: str | None = None, size: float | None = None,
     knots: int = 25, max_rate: float | None = None, frames: int = 9, slow_frames: int = 25, pixels: int = 15,
-    slow_pixels: int = 21, max_spots: int = 600, max_iter: int = 100, one_convergence: bool = False, seed: int = 0,
-    command: str | None = None, log: Callable = print,
+    slow_pixels: int = 21, max_spots: int = 600, max_iter: int = 100, one_convergence: bool = False,
+    fix: dict | None = None, seed: int = 0, command: str | None = None, log: Callable = print,
 ) -> str:  # fmt: skip
     """Fit the beam's spreads and the detector's point spread to a calibrated crystal's spots in raw frames.
 
@@ -675,6 +675,10 @@ def stage_detector(
     one_convergence
         Fit one convergence for both directions (ky = kz): where the core and the convergences cannot be told apart
         (few slow spots below ``max_rate``) and the lens is filled alike in both directions
+    fix
+        Shared parameters held, not fitted, as ``NAME=VALUE``: "bandwidth" (a FWHM, as the parameter files'), "ky",
+        "kz" (sds, rad), "core", "wing" (px), "fraction". E.g. the beam's spreads carried over from another detector's
+        fit of the same beam (theory page, detector: "What the fit determines, and what it must be given")
     command, log
         The command line, if run from one (recorded), and progress messages
 
@@ -695,7 +699,7 @@ def stage_detector(
     options = {"source": source, "parfile": parfile, "size": size, "knots": knots, "max_rate": max_rate,
                "frames": frames, "slow_frames": slow_frames, "pixels": pixels, "slow_pixels": slow_pixels,
                "max_spots": max_spots, "max_iter": max_iter, "one_convergence": one_convergence,
-               "seed": seed}  # fmt: skip
+               "fix": None if fix is None else {k: float(v) for k, v in fix.items()}, "seed": seed}  # fmt: skip
     prov = read_provenance(source)
     if prov["stage"] != "rotation":
         msg = f"{source} is a {prov['stage']} file: give a single rotation's calibration (python -m anri.calib rotation)"
@@ -745,6 +749,10 @@ def stage_detector(
     start = {"bandwidth": (resp.get("bandwidth") or 1e-3) / 2.3548, "ky": conv[0], "kz": conv[1],
              "core": resp.get("psf") or 0.15, "wing": psf_w[1], "fraction": psf_w[0],
              "length": float(size)}  # fmt: skip
+    # held values, in the fit's units (its bandwidth an sd), and the start set to them
+    fixed = {k: float(v) / (2.3548 if k == "bandwidth" else 1.0) for k, v in (fix or {}).items()}
+    start.update(fixed)
+    detector._parameter_map(np.zeros(6 + knots), one_convergence, fixed)  # refuses a bad name before reading
     # the spots: raw pixel and frame of each matched peak, slow or fast by its predicted omega spread
     import jax
     import jax.numpy as jnp
@@ -796,7 +804,8 @@ def stage_detector(
     def fit(use: list | None, label: str) -> dict:
         gr = [{**x, "use": None if use is None else u} for x, u in zip(groups, use or [None] * len(groups))]
         log(label)
-        return detector.fit_spots(gr, crystal, geom, row, det_shape, start, knots, max_iter, one_convergence, log)
+        return detector.fit_spots(gr, crystal, geom, row, det_shape, start, knots, max_iter, one_convergence, fixed,
+                                  log)  # fmt: skip
 
     all_fit = fit(None, "every spot")
     rates = []
@@ -820,6 +829,7 @@ def stage_detector(
                 gg.attrs[k], gg.attrs[k + "_se"] = r[k], r[k + "_se"]
             gg.attrs["knots"] = r["knots"]
             gg.attrs["nll"], gg.attrs["n_spots"], gg.attrs["converged"] = r["nll"], r["n_spots"], r["converged"]
+            gg.attrs["fixed"] = ",".join(r["fixed"])
             gg["correlation"] = r["correlation"]
         for name, gr, a, b, rate, u in zip(names, groups, all_fit["groups"], res["groups"], rates, use):
             sg = hf.create_group(f"spots/{name}")
@@ -1034,21 +1044,45 @@ def _write_response(detector_file: str, path: str, detector: str | None) -> str:
         c = corr[np.ix_(i, i)]
         return (c + c.T) / 2 if np.all(np.isfinite(c)) else None
 
+    fixed = [k for k in str(a.get("fixed", "")).split(",") if k]
     record = {"fitted": os.path.abspath(detector_file), "id": prov["id"]}
     fw = 2.3548  # FWHM / sd of a Gaussian: the parameter files' bandwidth is a FWHM
-    beam = {"group": {**record, "held": []},
-            "bandwidth": params.quantity(fw * float(a["bandwidth"]), "1", "fitted", fw * float(a["bandwidth_se"])),
-            "convergence": params.quantity([float(a["ky"]), float(a["kz"])], "rad", "fitted",
-                                           [float(a["ky_se"]), float(a["kz_se"])])}  # fmt: skip
-    psf = {"group": {**record, "held": [f"detector.{detector}.sensor"]},
-           "core": params.quantity(float(a["core"]), "px", "fitted", float(a["core_se"])),
-           "wing": params.quantity(float(a["wing"]), "px", "fitted", float(a["wing_se"])),
-           "fraction": params.quantity(float(a["fraction"]), "1", "fitted", float(a["fraction_se"]))}  # fmt: skip
-    for t, names in ((beam, ["bandwidth", "ky", "kz"]), (psf, ["core", "wing", "fraction"])):
-        c = sub(names)
+    # each shared parameter's quantity, and its full name when held (a held number has su 0, a quantity held whole none)
+    whole = {"bandwidth": "beam.bandwidth", "core": f"detector.{detector}.psf.core",
+             "wing": f"detector.{detector}.psf.wing", "fraction": f"detector.{detector}.psf.fraction"}  # fmt: skip
+    if {"ky", "kz"} <= set(fixed):
+        whole["ky"] = whole["kz"] = "beam.convergence"
+    else:
+        whole.update({"ky": "beam.convergence[0]", "kz": "beam.convergence[1]"})
+    held = list(dict.fromkeys(whole[k] for k in SHARED[:6] if k in fixed))
+    sus = {k: 0.0 if k in fixed else float(a[k + "_se"]) for k in SHARED[:6]}
+
+    def one(name: str, value: float, unit: str) -> dict:
+        if name in fixed:
+            return params.quantity(value, unit, "set")
+        return params.quantity(value, unit, "fitted", sus[name] * (fw if name == "bandwidth" else 1.0))
+
+    beam = {"group": {**record, "held": held}, "bandwidth": one("bandwidth", fw * float(a["bandwidth"]), "1"),
+            "convergence": params.quantity([float(a["ky"]), float(a["kz"])], "rad", "fitted", [sus["ky"], sus["kz"]])}
+    if {"ky", "kz"} <= set(fixed):
+        beam["convergence"] = params.quantity([float(a["ky"]), float(a["kz"])], "rad", "set")
+    psf = {"group": {**record, "held": [f"detector.{detector}.sensor", *held]},
+           "core": one("core", float(a["core"]), "px"), "wing": one("wing", float(a["wing"]), "px"),
+           "fraction": one("fraction", float(a["fraction"]), "1")}  # fmt: skip
+    tables: dict = {}
+    for t, names, where in ((beam, ["bandwidth", "ky", "kz"], ("beam",)), (psf, ["core", "wing", "fraction"],
+                                                                            ("detector", detector, "psf"))):  # fmt: skip
+        free = [n for n in names if n not in fixed]
+        if not free:  # a group held whole is not this fit's: the start's values must be the ones it held
+            _check_held(start, names, a, detector)
+            continue
+        c = sub(free)
         if c is not None:
             t["correlation"] = c.tolist()
-    tables = {"beam": beam, "detector": {detector: {"psf": psf}}}
+        node = tables
+        for w in where[:-1]:
+            node = node.setdefault(w, {})
+        node[where[-1]] = t
     folder = os.path.dirname(os.path.abspath(path))
     head = f"# written by anri from the detector fit {os.path.abspath(detector_file)}"
     if start.endswith(".toml"):
@@ -1056,6 +1090,25 @@ def _write_response(detector_file: str, path: str, detector: str | None) -> str:
     with open(path, "w", encoding="utf-8") as f:
         f.write(params.dumps_tables(tables, head))
     return path
+
+
+def _check_held(parfile: str, names: list, fit: dict, detector: str) -> None:
+    """Refuse a group the detector fit held whole at values other than the parameter file's it started from.
+
+    Such a group is not written (the start's stands), so the values the fit used must be the start's.
+    """
+    from anri.io import params
+
+    r = params.response(params.load(parfile)["tables"], detector)
+    start = {"bandwidth": r.get("bandwidth"), "ky": (r.get("convergence") or (None, None))[0],
+             "kz": (r.get("convergence") or (None, None))[1], "core": r.get("psf"),
+             "wing": (r.get("psf_wing") or (None, None))[1], "fraction": (r.get("psf_wing") or (None, None))[0]}  # fmt: skip
+    used = {k: float(fit[k]) * (2.3548 if k == "bandwidth" else 1.0) for k in names}
+    differ = [k for k in names if start[k] is None or not np.isclose(used[k], start[k], rtol=1e-6)]
+    if differ:
+        msg = (f"the fit held {names} whole, {differ} at values other than {parfile}'s: a parameter file from it would "
+               "not hold the values its point spread was fitted with; put them in the parameter file instead")
+        raise ValueError(msg)
 
 
 def run_command(path: str) -> str:
