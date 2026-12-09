@@ -1,9 +1,11 @@
 """Pytest configuration shared by all tests."""
 
+from __future__ import annotations
+
 import logging
 import os
+import sys
 import tempfile
-from collections.abc import Iterator
 
 import pytest
 
@@ -29,15 +31,28 @@ anri.utils.setup()
 logging.getLogger("jax").setLevel(logging.WARNING)
 
 
-@pytest.fixture(autouse=True, scope="module")
-def _clear_jax_caches() -> Iterator[None]:
-    """Drop every compiled program after each test module (the disk cache keeps them for the next run).
+# one process keeps every program it compiles, each with its own memory mappings: over tests/unit from an empty cache,
+# 64,000 mappings and 5 GB by tests/unit/fwd, where XLA aborts at Linux's default limit of 65,530, and one class of
+# test_render.py alone adds 26,000. So JAX's programs are dropped after any test that leaves more than this many (a
+# later test needing one loads it from the disk cache, but traces it again: ~1 s a render, so not after every test)
+_MAX_MAPS = 30_000
 
-    One process keeps every program it compiles, each with its own memory mappings: over tests/unit from an empty
-    cache, 64,000 mappings and 5 GB by tests/unit/fwd, where XLA aborts at Linux's default limit of 65,530. Cleared
-    after each module, ~1,200 mappings (issue #88).
-    """
-    yield
-    import jax
 
-    jax.clear_caches()
+def _n_maps() -> int:
+    """Count this process's memory mappings: -1 where /proc is not there (macOS, Windows)."""
+    try:
+        with open("/proc/self/maps", "rb") as f:
+            return f.read().count(b"\n")
+    except OSError:
+        return -1
+
+
+def pytest_runtest_teardown(item: pytest.Item, nextitem: pytest.Item | None) -> None:
+    """Drop JAX's compiled programs after a test that leaves too many mappings; without /proc, after each module."""
+    jax = sys.modules.get("jax")
+    if jax is None:
+        return
+    n = _n_maps()
+    new_module = nextitem is None or nextitem.path != item.path
+    if n > _MAX_MAPS or (n < 0 and new_module):
+        jax.clear_caches()

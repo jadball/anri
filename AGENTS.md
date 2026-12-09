@@ -143,8 +143,8 @@ the sources' own accuracy (digits given, a fit's stated error). They are evidenc
   bound, proved or **Measured:**.
 - **A failing check is a finding**, not a tolerance to raise: report it, and fix the code or the page.
 - **Run tests one process per file** (`pytest tests/theory/test_x.py`) while working: it is quickest. The whole suite
-  also runs in one process (CI): `conftest.py` clears JAX's compiled programs after each test module, without which
-  one process held 64,000 memory mappings and XLA aborted at Linux's limit.
+  also runs in one process (CI): `conftest.py` clears JAX's compiled programs once the process holds 30,000 memory
+  mappings; without that, one process held 64,000 and XLA aborted at Linux's limit.
 
 ## Reason through code before running it
 
