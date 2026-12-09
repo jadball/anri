@@ -156,8 +156,8 @@ Consequences:
   were in (`instrument/positioners/aly` close to 0: the Al CRLs; ma6512, ma7389 and ihma936 at 54 keV), the slits
   (`s7`-`s9`: s8 a few metres upstream of the Al CRLs, normally wide open; s9 between the Al and Si lens positions,
   so it does not cut the beam into the Al CRLs), the fill mode
-  (`instrument/machine/filling_mode`) and the Eiger's thresholds and difference mode. Not recorded: which lens boxes
-  boxes were used, the monochromator's crystal section and bend, the beam size, and the Eiger's other settings:
+  (`instrument/machine/filling_mode`) and the Eiger's thresholds and difference mode. Not recorded: which Al CRL boxes or Si lens rows
+  were used, the monochromator's crystal section and bend, the beam size, and the Eiger's other settings:
   ask the maintainer, or measure them (bandwidth and convergence from a Si rotation, `det-split`).
 
 ## Use JAX
