@@ -136,21 +136,36 @@ jobs:
       # compiled code starts warm; bump CACHE_PREFIX to start from an empty one. Keys name the branch (a PR's head
       # branch). main's latest cache is restored first and the branch's own on top, into one folder, so a branch
       # whose last run stopped part way still has every program main compiled.
+      # XLA:CPU may key its programs by the host CPU, and the runners vary (Intel and AMD seen): a cache from another
+      # CPU model would miss. Each model keeps its own caches.
+      - name: CPU model for the cache key
+        if: matrix.task.name == 'Test'
+        run: |
+          python - >> "$GITHUB_ENV" <<'PY'
+          import hashlib, os, platform
+          model = platform.processor() or platform.machine()
+          if os.path.exists("/proc/cpuinfo"):
+              model = next((l.split(":", 1)[1].strip() for l in open("/proc/cpuinfo") if l.startswith("model name")), model)
+          print(f"CPU_KEY={hashlib.sha1(model.encode()).hexdigest()[:8]}")
+          print(f"CPU_MODEL={model}")
+          PY
+          tail -2 "$GITHUB_ENV"
+
       - name: Restore compiled JAX programs (main)
         if: matrix.task.name == 'Test'
         uses: actions/cache/restore@v6
         with:
           path: ${{ runner.temp }}/jax-cache
-          key: jax-${{ env.CACHE_PREFIX }}-${{ runner.os }}-py${{ matrix.python-version }}-main-${{ github.sha }}
-          restore-keys: jax-${{ env.CACHE_PREFIX }}-${{ runner.os }}-py${{ matrix.python-version }}-main-
+          key: jax-${{ env.CACHE_PREFIX }}-${{ runner.os }}-py${{ matrix.python-version }}-${{ env.CPU_KEY }}-main-${{ github.sha }}
+          restore-keys: jax-${{ env.CACHE_PREFIX }}-${{ runner.os }}-py${{ matrix.python-version }}-${{ env.CPU_KEY }}-main-
 
       - name: Restore compiled JAX programs (branch)
         if: matrix.task.name == 'Test'
         uses: actions/cache/restore@v6
         with:
           path: ${{ runner.temp }}/jax-cache
-          key: jax-${{ env.CACHE_PREFIX }}-${{ runner.os }}-py${{ matrix.python-version }}-${{ github.head_ref || github.ref_name }}-${{ github.sha }}
-          restore-keys: jax-${{ env.CACHE_PREFIX }}-${{ runner.os }}-py${{ matrix.python-version }}-${{ github.head_ref || github.ref_name }}-
+          key: jax-${{ env.CACHE_PREFIX }}-${{ runner.os }}-py${{ matrix.python-version }}-${{ env.CPU_KEY }}-${{ github.head_ref || github.ref_name }}-${{ github.sha }}
+          restore-keys: jax-${{ env.CACHE_PREFIX }}-${{ runner.os }}-py${{ matrix.python-version }}-${{ env.CPU_KEY }}-${{ github.head_ref || github.ref_name }}-
 
       - name: Count cached JAX programs (before)
         if: matrix.task.name == 'Test'
@@ -175,7 +190,7 @@ jobs:
         uses: actions/cache/save@v6
         with:
           path: ${{ runner.temp }}/jax-cache
-          key: jax-${{ env.CACHE_PREFIX }}-${{ runner.os }}-py${{ matrix.python-version }}-${{ github.head_ref || github.ref_name }}-${{ github.sha }}-${{ github.run_attempt }}
+          key: jax-${{ env.CACHE_PREFIX }}-${{ runner.os }}-py${{ matrix.python-version }}-${{ env.CPU_KEY }}-${{ github.head_ref || github.ref_name }}-${{ github.sha }}-${{ github.run_attempt }}
       
       - name: Upload coverage reports to Codecov
         if: matrix.task.name == 'Test' && matrix.python-version == '3.14'
