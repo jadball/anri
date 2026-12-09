@@ -127,8 +127,8 @@ When you're ready to contribute code to address an open issue, please follow the
         ruff check .
         ty check .
 
-    Tests are run with [`pytest`](https://docs.pytest.org/en/latest/), one file per process (the whole suite in one
-    process compiles more JAX programs than Linux allows memory mappings for):
+    Tests are run with [`pytest`](https://docs.pytest.org/en/latest/), one file per process while you work (the
+    whole suite also runs in one process, as CI runs it):
 
         pytest tests/theory/test_intensity.py
 
