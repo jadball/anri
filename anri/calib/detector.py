@@ -225,13 +225,14 @@ def fit_spots(groups: list, crystal: dict, geom: dict, row: dict, det_shape: tup
     om = np.asarray(row["omega_sorted"])
     knot_omega = np.linspace(om.min(), om.max(), knots)
     # the arrays enter the jitted functions as arguments, never as constants of their closures: XLA folds constants
-    # at compile time, and the distortion maps (72 MB) and the windows took the compile from minutes to far longer
+    # at compile time, and the distortion maps (72 MB) and the windows took the compile from minutes to far longer;
+    # the scan's row too (its omega edges were fused as constants into many of XLA:GPU's kernels)
     spatial = geom.get("spatial")
     geom_s = {k: v for k, v in geom.items() if k != "spatial"}
 
     def with_arrays(big: tuple) -> dict:
         g = geom_s if big[0] is None else {**geom_s, "spatial": big[0]}
-        return {"ubi": big[1], "centre": big[2], "dty": float(crystal["dty"]), "geom": g, "row": row,
+        return {"ubi": big[1], "centre": big[2], "dty": float(crystal["dty"]), "geom": g, "row": big[5],
                 "knots": big[3]}  # fmt: skip
     # every spot is kept and those not used are masked (no measured cells: no information, left unmoved), so the
     # shapes, and with them the compiled program, are the same whichever spots are used: a refit of fewer spots comes
@@ -255,7 +256,8 @@ def fit_spots(groups: list, crystal: dict, geom: dict, row: dict, det_shape: tup
     T[n_shared:, n_fit:] = np.eye(5)
     big = (None if spatial is None else tuple(jnp.asarray(x) for x in spatial), jnp.asarray(crystal["ubi"]),
            jnp.asarray(crystal["centre"]), jnp.asarray(knot_omega),
-           tuple((g["chunks"], g["counts"], g["good"]) for g in data))  # fmt: skip
+           tuple((g["chunks"], g["counts"], g["good"]) for g in data),
+           {k: jnp.asarray(v) for k, v in row.items()})  # fmt: skip
 
     @jax.jit
     def _scores(theta: jax.Array, sps: tuple, big: tuple) -> tuple:
