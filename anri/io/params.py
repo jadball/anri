@@ -467,7 +467,8 @@ def _merge_groups(acc: dict, into: dict, k: str, v: dict, path: str, name: str) 
     replaced (its record and correlation go, logged); one only some of whose quantities it sets is refused: a value is
     only as good as the values it was fitted with.
     """
-    old = into.get(k) if isinstance(into.get(k), dict) else {}
+    got = into.get(k)
+    old = got if isinstance(got, dict) else {}
     given = {q for q, x in v.items() if q not in _GROUP_KEYS and _is_quantity(x)}
     kept = []
     for g in groups(old):

@@ -342,7 +342,7 @@ def fit_spots(groups: list, crystal: dict, geom: dict, row: dict, det_shape: tup
     corr = cov / np.outer(se, se)
     theta = jnp.asarray(theta)
     p = {k: np.asarray(v, np.float64) for k, v in _shared(theta).items()}
-    out = {k: float(v) if v.ndim == 0 else v for k, v in p.items()}
+    out: dict = {k: float(v) if v.ndim == 0 else v for k, v in p.items()}
     for i, k in enumerate(SHARED[:6]):  # each value's standard error, from that of its parametrisation
         out[f"{k}_se"] = float(se[i] * (p[k] if i < 5 else p[k] * (1 - p[k])))
     out["length_se"] = se[6:] * p["length"]

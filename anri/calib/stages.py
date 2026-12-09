@@ -1023,7 +1023,7 @@ def _write_response(detector_file: str, path: str, detector: str | None) -> str:
         corr = np.asarray(h["fit/correlation"]) if "correlation" in h["fit"] else np.eye(len(SHARED))
     order = list(SHARED)
 
-    def sub(names: list) -> list:
+    def sub(names: list) -> np.ndarray | None:
         i = [order.index(n) for n in names]
         c = corr[np.ix_(i, i)]
         return (c + c.T) / 2 if np.all(np.isfinite(c)) else None
