@@ -470,8 +470,7 @@ def fit_spots(groups: list, crystal: dict, geom: dict, row: dict, det_shape: tup
                 "iterations": it, "fixed": sorted(fixed, key=SHARED.index)})  # fmt: skip
     log(f"{out['n_spots']} spots: " + ", ".join(f"{k} {out[k]:.4g} ({out[k + '_se']:.2g})" for k in SHARED[:6])
         + f", length {np.round(out['length'], 1)} um" + (f" ({', '.join(out['fixed'])} fixed)" if fixed else "")
-        + "; {'converged' if converged else 'not converged'} after {it} "
-        "iterations")  # fmt: skip
+        + f"; {'converged' if converged else 'not converged'} after {it} iterations")  # fmt: skip
     return out
 
 
