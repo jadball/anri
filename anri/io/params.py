@@ -26,7 +26,7 @@ import re
 import sys
 from collections.abc import Callable
 from functools import partial
-from typing import TypeVar
+from typing import Any, TypeVar
 
 import numpy as np
 
@@ -169,18 +169,24 @@ def read(path: str, log: Callable | None = None) -> tuple[dict, str]:
     for name, old, new in loaded["overrides"]:
         if log is not None:
             log(f"parameters: {name} from {new} overrides {old}")
+    for msg in loaded["accepted"]:
+        if log is not None:
+            log(f"parameters: accepted (accept = [...]): {msg}")
     return loaded["tables"], merged_text(loaded)
 
 
 def load(path: str) -> dict:
     """Read a parameter file and the files it builds on (``base``), merged (:eq:`par-merge`).
 
-    The bases are read first, in order, each with its own bases, then the file itself; a later value of a quantity
-    replaces an earlier one. A fitted group (a ``group`` record and the quantities its file wrote beside it) goes
+    The bases are read first, in order, each with its own bases, then the file itself; a file reached twice is read
+    once, where it is first reached; a later value of a quantity replaces an earlier one. A fitted group (a ``group`` record and the quantities its file wrote beside it) goes
     together: a later file may replace it whole (every quantity of it), or leave it untouched and add other quantities
     and groups to its table (:func:`groups`), but not set some of its quantities. Relative paths are taken from the
     file that names them (bases, ``[phases]`` and a ``spatial`` table's ``file``). Every quantity (a table with a
-    ``value``) needs a known unit.
+    ``value``) needs a known unit. The merged chain must be consistent (:func:`check_groups`): every group's partners
+    and held values from the fits it records, but where a file of the chain accepts the mismatch (``accept = [...]``,
+    beside ``base``). A ``convergence`` in ``[beam]``, a ``sensor`` written as one quantity and two optics tables are
+    refused (:ref:`theory_parameters`, "The beam and the detector's response").
 
     Parameters
     ----------
@@ -190,12 +196,16 @@ def load(path: str) -> dict:
     Returns
     -------
     dict
-        "tables" (merged, without ``base``), "origins" (each value's full name, e.g. ``detector.eiger.pose.distance``,
-        to the file it came from), "overrides" ((name, earlier file, later file) for each value replaced) and
-        "files" ((path, text) of each file read, in order)
+        "tables" (merged, without ``base`` and ``accept``), "origins" (each value's full name, e.g.
+        ``detector.eiger.pose.distance``, to the file it came from), "overrides" ((name, earlier file, later file) for
+        each value replaced), "files" ((path, text) of each file read, in order), "accept" (the names accepted, every
+        file's) and "accepted" (the mismatches they accepted, as messages)
     """
-    acc: dict = {"tables": {}, "origins": {}, "overrides": [], "files": []}
+    acc: dict = {"tables": {}, "origins": {}, "overrides": [], "files": [], "accept": [], "seen": set()}
     _load(os.path.abspath(path), (), acc)
+    del acc["seen"]
+    _check_layout(acc["tables"])
+    acc["accepted"] = check_groups(acc["tables"], acc["accept"])
     check_files(acc["tables"])
     return acc
 
@@ -281,6 +291,9 @@ def _load(path: str, chain: tuple, acc: dict) -> None:
     if path in chain:
         msg = f"parameter files build on themselves: {' -> '.join((*chain, path))}"
         raise ValueError(msg)
+    if path in acc["seen"]:  # par-merge: a file reached twice is read once, where it was first reached
+        return
+    acc["seen"].add(path)
     with open(path, encoding="utf-8") as f:
         text = f.read()
     tables = tomllib.loads(text)
@@ -288,6 +301,11 @@ def _load(path: str, chain: tuple, acc: dict) -> None:
     if isinstance(bases, str) or not all(isinstance(b, str) for b in bases):
         msg = f'{path}: base must be a list of files, e.g. base = ["id11.toml"]'
         raise ValueError(msg)
+    accept = tables.pop("accept", [])
+    if isinstance(accept, str) or not all(isinstance(a, str) for a in accept):
+        msg = f'{path}: accept must be a list of quantities, e.g. accept = ["optics.al_crl.convergence"]'
+        raise ValueError(msg)
+    acc["accept"] += [a for a in accept if a not in acc["accept"]]
     folder = os.path.dirname(path)
     for b in bases:
         _load(os.path.normpath(os.path.join(folder, b)), (*chain, path), acc)
@@ -506,9 +524,233 @@ def _merge_groups(acc: dict, into: dict, k: str, v: dict, path: str, name: str) 
 def merged_text(loaded: dict) -> str:
     """Write a loaded parameter file (:func:`load`) back as one TOML file, with where each value came from."""
     lines = ["# merged by anri from, in order:", *[f"#   {p}" for p, _ in loaded["files"]]]
+    if loaded.get("accept"):
+        lines.append(f"accept = {_toml_value(loaded['accept'])}")
     body = dumps_tables(loaded["tables"], "\n".join(lines))
     origins = ["", "# where each value came from:", *[f"#   {k} <- {v}" for k, v in sorted(loaded["origins"].items())]]
     return body + "\n".join(origins) + "\n"
+
+
+# a quantity's tier, by what it is shared across (docs/source/theory/parameters.rst, "Files and tiers")
+TIERS = ("station", "detector", "detector_energy", "beam", "optics", "setup", "block")
+
+
+def tier(name: str) -> str | None:
+    """Return the tier of a quantity, from its full name (``detector.eiger.pose.distance``), or None for none.
+
+    (:ref:`theory_parameters`, "Files and tiers".) One of :data:`TIERS`: ``[gonio]``'s instrument and roles the
+    station's; a detector's shape, pixels, o-matrix, mask, distortion, ``max_rate`` and sensor thickness the
+    detector's; its thresholds, the sensor's absorption length and its ``psf`` the detector's at the energy
+    (``detector_energy``); the wavelength, bandwidth and polarisation the beam's; an ``[optics.<name>]`` table's the
+    optics'; a detector's pose the setup's; ``[gonio.offsets]`` and the beam's profile, size and fwhm the block's.
+    """
+    parts = re.sub(r"\[\d+\]$", "", name).split(".")
+    top, rest = parts[0], parts[1:]
+    if top == "gonio":
+        return "block" if rest[:1] in (["offsets"], ["axis"]) else "station"
+    if top == "beam":
+        return "block" if rest[:1] in (["profile"], ["size"], ["fwhm"]) else "beam"
+    if top == "optics":
+        return "optics"
+    if top == "detector":
+        rest = rest[1:]  # the detector's name
+        if rest[:1] == ["pose"]:
+            return "setup"
+        if rest[:1] in (["psf"], ["threshold"], ["upper_threshold"]) or rest[:2] == ["sensor", "absorption"]:
+            return "detector_energy"
+        return "detector"
+    return None
+
+
+def _check_layout(tables: dict) -> None:
+    """Refuse a chain with a convergence in ``[beam]``, a sensor written as one quantity, or two optics tables."""
+    if "convergence" in (tables.get("beam") or {}):
+        msg = ("[beam] convergence: the convergence is the optics', written in the lens's table, e.g. "
+               "[optics.al_crl] convergence = { value = [8e-5, 8e-5], unit = \"rad\" }; the block's base list names the "
+               "lens's file")  # fmt: skip
+        raise ValueError(msg)
+    for name, det in (tables.get("detector") or {}).items():
+        if isinstance(det, dict) and _is_quantity(det.get("sensor")):
+            msg = (f"detector.{name}.sensor is one quantity of two tiers: write [detector.{name}.sensor] with "
+                   "thickness (the detector's) and absorption (its absorption length at the energy), in um")  # fmt: skip
+            raise ValueError(msg)
+    optics = tables.get("optics") or {}
+    if len(optics) > 1:
+        msg = f"the chain has {len(optics)} optics tables, {sorted(optics)}: a block's base list names the one lens that was in"
+        raise ValueError(msg)
+
+
+def _get(tables: dict, name: str) -> Any:  # noqa: ANN401 - a TOML value: a table or a number
+    """Return a value of the tables by its full name (``detector.eiger.pose.distance``), or None."""
+    t: Any = tables
+    for k in name.split("."):
+        if not isinstance(t, dict) or k not in t:
+            return None
+        t = t[k]
+    return t
+
+
+def _strip(name: str) -> str:
+    """Return a full name without its index (``detector.eiger.pose.tilts[0]`` -> ``detector.eiger.pose.tilts``)."""
+    return re.sub(r"\[\d+\]$", "", name)
+
+
+def _all_groups(tables: dict, prefix: str = "") -> list:
+    """Every fitted group of the tables: (its table's full name, its record from :func:`groups`)."""
+    out = []
+    for k, v in tables.items():
+        if isinstance(v, dict) and not _is_quantity(v) and k not in _ATOMIC:
+            name = f"{prefix}{k}"
+            out += [(name, g) for g in groups(v)]
+            out += _all_groups(v, name + ".")
+    return out
+
+
+def _held(g: dict, where: str) -> dict:
+    """Return a group's held values, name to fit id or quantity; refuse the list of names written before partners."""
+    held = g.get("held") or {}
+    if isinstance(held, list):
+        msg = (f"{where}: the group's held is a list of names, written before held values recorded their fits: write "
+               "the calibration again (python -m anri.calib params)")  # fmt: skip
+        raise ValueError(msg)  # noqa: TRY004 - a file's content, refused as every other (load raises ValueError)
+    return held
+
+
+def check_groups(tables: dict, accept: list | tuple = ()) -> list:
+    """Check that a merged chain's fitted groups are consistent (:eq:`par-partners`); return the accepted mismatches.
+
+    Every partner of a group that the chain holds must be in a group of the same fit, or of a fit that held one of
+    the other's values (or whose values the other held). Every value a group held must be in the chain from where it
+    was: in a group of the fit id recorded, or, held as a value, not fitted and equal (its value and unit).
+
+    Parameters
+    ----------
+    tables
+        A merged chain (:func:`load`)
+    accept
+        Quantities whose groups' mismatches are accepted (logged by :func:`read`), not refused
+
+    Returns
+    -------
+    list
+        Each accepted mismatch, as a message
+
+    Raises
+    ------
+    ValueError
+        At the first group with a mismatch not accepted, naming both quantities and both fits
+    """
+    every = _all_groups(tables)
+    index = {f"{t}.{q}": (t, g) for t, g in every for q in g["quantities"]}
+
+    def from_where(name: str) -> str:
+        if name not in index:
+            return "no fit" if _get(tables, name) is not None else "nothing (it is not in the chain)"
+        g = index[name][1]
+        return f"fit {g.get('id')} ({g.get('fitted')})"
+
+    def consistent(g: dict, tg: str, k: dict, tk: str) -> bool:  # par-partners
+        if g.get("id") == k.get("id"):
+            return True
+        hg = {_strip(q): r for q, r in _held(g, tg).items()}
+        hk = {_strip(q): r for q, r in _held(k, tk).items()}
+        return any(hg.get(f"{tk}.{q}") == k.get("id") for q in k["quantities"]) or any(
+            hk.get(f"{tg}.{q}") == g.get("id") for q in g["quantities"])
+
+    accepted = []
+    for t, g in every:
+        members = [f"{t}.{q}" for q in g["quantities"]]
+        first = members[0] if members else t
+        problems, pairs = [], set()
+        for q in g.get("partners") or []:
+            if _get(tables, q) is None:
+                continue  # absent: another lens's optics, another setup's
+            k = index.get(q)
+            pair = None if k is None else (k[0], k[1].get("id"))
+            if (k is None or not consistent(g, t, k[1], k[0])) and pair not in pairs:  # once per group of the chain
+                pairs.add(pair)
+                problems.append(f"{first} was fitted with {q} from fit {g.get('id')}; this chain has it from "
+                                f"{from_where(q)}")  # fmt: skip
+        for q, r in _held(g, t).items():
+            name = _strip(q)
+            if isinstance(r, str):
+                k = index.get(name)
+                if k is None or k[1].get("id") != r:
+                    problems.append(f"{first} was fitted holding {q} from fit {r}; this chain has it from "
+                                    f"{from_where(name)}")  # fmt: skip
+                continue
+            got = _get(tables, name)
+            same = _is_quantity(got) and got["value"] == r.get("value") and got.get("unit") == r.get("unit")
+            if name in index or not same:
+                was = f"{r.get('value')} {r.get('unit')} ({r.get('source', 'set')})"
+                now = (from_where(name) if name in index else
+                       "nothing" if not _is_quantity(got) else f"{got['value']} {got.get('unit')}")  # fmt: skip
+                problems.append(f"{first} was fitted holding {q} = {was}; this chain has {now}")
+        if not problems:
+            continue
+        if any(m in accept for m in members):
+            accepted += problems
+            continue
+        msg = ("; ".join(problems) + f". A value is only as good as the values it was fitted with: choose files fitted "
+               f'together, or accept the mismatch in the block (accept = ["{first}"]), which is logged')  # fmt: skip
+        raise ValueError(msg)
+    return accepted
+
+
+def held_record(tables: dict, name: str, own: dict | None = None) -> object:
+    """Return where a held value came from, as a group records it (:ref:`theory_parameters`, "Quantities fitted together").
+
+    The id of the fit whose group holds it in the tables, or the quantity itself (value, unit, source) for a value no
+    fit made; None if the tables do not have it.
+
+    Parameters
+    ----------
+    tables
+        The chain the fit started from (:func:`load`)
+    name
+        The held value's full name (with an index for one number of a list)
+    own
+        {full name: id} of the quantities the fit itself wrote: a number of its own group that it held
+    """
+    base = _strip(name)
+    if own is not None and base in own:
+        return own[base]
+    for t, g in _all_groups(tables):
+        if base in (f"{t}.{q}" for q in g["quantities"]):
+            return g.get("id")
+    q = _get(tables, base)
+    if not _is_quantity(q):
+        return None
+    return {"value": q["value"], "unit": q["unit"], "source": q.get("source", "set")}
+
+
+def fits(path: str) -> str:
+    """Return the graph of fits behind a parameter file's chain, as text: each fit, what it wrote and held.
+
+    For each fit id: its calibration file, each quantity it wrote (and the file of the chain it came from), its
+    partners and what it held, each with the fit it came from (an arrow to another fit is an edge of the graph); then
+    the mismatches the chain accepts.
+    """
+    loaded = load(path)
+    tables, origins = loaded["tables"], loaded["origins"]
+    by_id: dict = {}
+    for t, g in _all_groups(tables):
+        f = by_id.setdefault(g.get("id"), {"fitted": g.get("fitted"), "wrote": [], "held": {}})
+        for q in g["quantities"]:
+            f["wrote"].append(f"{t}.{q}")
+        f["held"].update(_held(g, t))
+    lines = [f"fits behind {os.path.abspath(path)}:"]
+    for fid, f in by_id.items():
+        lines.append(f"fit {fid}: {f['fitted']}")
+        for q in f["wrote"]:
+            lines.append(f"  wrote {q}  <- {origins.get(q, '?')}")
+        for q, r in sorted(f["held"].items()):
+            if isinstance(r, str):
+                lines.append(f"  held {q}  <- fit {r}" + ("" if r in by_id or r == fid else " (not in this chain)"))
+            else:
+                lines.append(f"  held {q} = {r.get('value')} {r.get('unit')} ({r.get('source', 'set')})")
+    lines += [f"accepted: {m}" for m in loaded["accepted"]]
+    return "\n".join(lines)
 
 
 def detector(tables: dict, name: str | None = None) -> tuple[str, dict]:
@@ -856,13 +1098,17 @@ def response(tables: dict, name: str | None = None) -> dict:
     dict
         "bandwidth" (FWHM of d(lambda) / lambda), "convergence" ((h, v) sd, rad), "profile" ("gaussian" or "box"),
         "size" (a box's (h, v) width, um), "fwhm" (the FWHM of the profile's Gaussian blur, um),
-        "polarisation" (the degree of horizontal polarisation), "shape" ((slow, fast) pixels), "sensor" ((absorption
-        length, thickness), um), "threshold" and "upper_threshold" (the detector's counting thresholds, keV),
+        "polarisation" (the degree of horizontal polarisation), "optics" (the optics table's name, the convergence's),
+        "shape" ((slow, fast) pixels), "sensor" ((absorption length, thickness), um, from the detector's ``sensor``
+        table), "threshold" and "upper_threshold" (the detector's counting thresholds, keV),
         "psf" (the core's sd, px), "psf_wing" ((fraction, sd px), or None for a core alone) and "max_rate" (the
         counter's linear range, counts / s per pixel)
     """
     beam = tables.get("beam") or {}
     det = detector(tables, name)[1] if tables.get("detector") else {}
+    _check_layout(tables)
+    optics_name = next(iter(tables.get("optics") or {}), None)
+    optics = (tables.get("optics") or {}).get(optics_name) or {}
 
     def get(table: dict, key: str, unit: str) -> object:
         if key not in table:
@@ -875,11 +1121,17 @@ def response(tables: dict, name: str | None = None) -> dict:
         msg = "a detector's psf has a wing and its fraction, or neither"
         raise KeyError(msg)
     wing = None if "wing" not in psf else (get(psf, "fraction", "1"), get(psf, "wing", "px"))
-    return {"bandwidth": get(beam, "bandwidth", "1"), "convergence": get(beam, "convergence", "rad"),
+    sensor = det.get("sensor") or {}
+    if ("absorption" in sensor) != ("thickness" in sensor):
+        msg = "a detector's sensor has its absorption length and thickness, or neither"
+        raise KeyError(msg)
+    sensor_um = None if "absorption" not in sensor else (get(sensor, "absorption", "um"), get(sensor, "thickness", "um"))
+    return {"bandwidth": get(beam, "bandwidth", "1"), "convergence": get(optics, "convergence", "rad"),
+            "optics": optics_name,
             "profile": beam.get("profile"), "size": get(beam, "size", "um"), "fwhm": get(beam, "fwhm", "um"),
             "polarisation": get(beam, "polarisation", "1"),
             "shape": None if "shape" not in det else tuple(int(x) for x in det["shape"]),
-            "sensor": get(det, "sensor", "um"), "threshold": get(det, "threshold", "keV"),
+            "sensor": sensor_um, "threshold": get(det, "threshold", "keV"),
             "upper_threshold": get(det, "upper_threshold", "keV"), "psf": get(psf, "core", "px"),
             "psf_wing": wing, "max_rate": get(det, "max_rate", "1/s")}  # fmt: skip
 
@@ -895,7 +1147,8 @@ def given(name: str, option: T | None, file: dict, log: Callable | None = None) 
             log(f"{name}: {option} given, over the parameter file's {file[name]}")
         return option
     if file.get(name) is None:
-        msg = f"give {name}: in the parameter file's [beam] or detector table, or as an option (never assumed)"
+        msg = (f"give {name}: in the parameter file's [beam], [optics.<name>] or detector table, or as an option (never "
+               "assumed)")  # fmt: skip
         raise ValueError(msg)
     return file[name]
 
