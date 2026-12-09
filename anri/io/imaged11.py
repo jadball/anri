@@ -924,13 +924,14 @@ def read_raw_windows(masterfile: str, scan: str, first: np.ndarray, rows: np.nda
     Returns
     -------
     np.ndarray
-        [n, n_frames, n_slow, n_fast] int32 counts; -1 outside the detector or the scan, and where a pixel holds its
-        integer type's largest value (dead pixels, module gaps)
+        [n, n_frames, n_slow, n_fast] float64 values as stored (counts, or ADU: an integrating detector's, which may be
+        negative once its dark is subtracted); NaN outside the detector or the scan, where a pixel holds an integer
+        type's largest value (dead pixels, module gaps), and where a float value is not finite
     """
     F, S, W = window
     name, _, rest = scan.partition("::[")
     offset = int(rest.rstrip("]").split(":")[0]) if rest else 0
-    out = np.full((len(first), F, S, W), -1, np.int32)
+    out = np.full((len(first), F, S, W), np.nan)
     need: dict = {}
     for k, f0 in enumerate(np.asarray(first, int)):
         for j in range(F):
@@ -946,9 +947,10 @@ def read_raw_windows(masterfile: str, scan: str, first: np.ndarray, rows: np.nda
             for k, j in need[fr]:
                 r0, c0 = int(rows[k]), int(cols[k])
                 rs, cs = slice(max(r0, 0), min(r0 + S, ny)), slice(max(c0, 0), min(c0 + W, nx))
-                part = img[rs, cs].astype(np.int64)
+                part = img[rs, cs].astype(np.float64)
                 if bad is not None:
-                    part = np.where(part == bad, -1, part)
+                    part = np.where(img[rs, cs] == bad, np.nan, part)
+                part[~np.isfinite(part)] = np.nan
                 out[k, j, rs.start - r0 : rs.stop - r0, cs.start - c0 : cs.stop - c0] = part
     return out
 

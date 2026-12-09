@@ -814,13 +814,13 @@ def stage_detector(
         r0 = np.round(raw[ix, 0]).astype(int) - S // 2
         c0 = np.round(raw[ix, 1]).astype(int) - S // 2
         cnt = io.read_raw_windows(ds["masterfile"], scan, first, r0, c0, (F, S, S), det_name)
-        good = (cnt >= 0) & (cnt < limit) if quasi else cnt >= 0  # an integrating detector's ceiling: censored
+        good = np.isfinite(cnt) & (np.nan_to_num(cnt) < limit) if quasi else np.isfinite(cnt)  # a ceiling: censored
         for k in range(len(ix)):
             rs = np.clip(np.arange(r0[k], r0[k] + S), 0, det_shape[0] - 1)
             cs = np.clip(np.arange(c0[k], c0[k] + S), 0, det_shape[1] - 1)
             good[k] &= good_px[np.ix_(rs, cs)][None]
         # the origins in the row's sorted order (omega increasing: the file's)
-        groups.append({"counts": np.clip(cnt, 0, None).astype(float), "good": good, "hkl": m["hkl"][ix],
+        groups.append({"counts": np.nan_to_num(cnt), "good": good, "hkl": m["hkl"][ix],
                        "branch": m["branch"][ix], "omega": m["omega"][ix],
                        "origin": (first, np.repeat(r0[:, None], F, 1), np.repeat(c0[:, None], F, 1)),
                        "index": ix})  # fmt: skip

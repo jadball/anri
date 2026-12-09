@@ -470,3 +470,33 @@ class TestReadPeaks(unittest.TestCase):
         np.testing.assert_allclose(pk["omega"][i], [1.0, (0.0 + 3.0) / 4, 2.0])
         np.testing.assert_allclose(pk["dty"][i], [1.0, -1.0, -1.0])
         np.testing.assert_array_equal(pk["n2d"][i], [1, 2, 1])
+
+
+class TestRawWindows(unittest.TestCase):
+    def test_values_and_flags(self):
+        """read_raw_windows: each window's frames as stored, as floats (an integrating detector's dark-subtracted
+        ADU keep their sign and fraction); NaN outside the detector or the scan, at an integer type's largest value,
+        and where a float is not finite; a scan's frame offset (``1.1::[2:]``) counted from."""
+        from anri.io.imaged11 import read_raw_windows
+
+        rng = np.random.default_rng(0)
+        ints = rng.integers(0, 1000, (6, 8, 9)).astype(np.uint16)
+        ints[3, 4, 5] = np.iinfo(np.uint16).max
+        floats = rng.normal(0.0, 5.0, (6, 8, 9))
+        floats[2, 1, 1] = np.nan
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "master.h5")
+            with h5py.File(path, "w") as h:
+                h["1.1/measurement/eiger"] = ints
+                h["1.1/measurement/frelon"] = floats
+            first, rows, cols = np.array([1, 4]), np.array([3, -1]), np.array([4, 7])
+            got = read_raw_windows(path, "1.1::[1:]", first, rows, cols, (3, 3, 3), "eiger")
+            self.assertEqual(got.dtype, np.float64)
+            np.testing.assert_array_equal(got[0, 0], ints[2, 3:6, 4:7])  # frame 1 of the scan is the file's 2
+            self.assertTrue(np.isnan(got[0, 1, 1, 1]))  # the largest uint16: a dead pixel
+            self.assertTrue(np.all(np.isnan(got[1, 1:])))  # frames 5, 6 of the scan: beyond the file
+            self.assertTrue(np.all(np.isnan(got[1, 0, 0])) and np.all(np.isnan(got[1, 0, :, 2])))  # off the detector
+            np.testing.assert_array_equal(got[1, 0, 1:, :2], ints[5, 0:2, 7:9])
+            fl = read_raw_windows(path, "1.1", np.array([1]), np.array([0]), np.array([0]), (2, 2, 2), "frelon")
+            np.testing.assert_array_equal(fl[0, 0], floats[1, :2, :2])  # negative and fractional values kept
+            self.assertTrue(np.isnan(fl[0, 1, 1, 1]))
