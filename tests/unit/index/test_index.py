@@ -754,7 +754,8 @@ class TestFitStage(unittest.TestCase):
             # fewer to fit than all above chance; rtol 1e-3, which the refinement inherits: at the default 1e-6 its
             # orientation MLEM took 17 and 33 iterations, 290 s of this test's 550
             filt = ix.stages.stage_filter(search, min_comp=0.3, rtol=1e-3, log=quiet)
-            fit = ix.stages.stage_fit(filt, cand=32, max_iter=3, log=quiet)  # level 1 and plain: one shape, one compile
+            # blocks of 128 voxels (block_gb 1/16) for the 97 fitted: the default 1 GB padded them to 2048, 20 x the work
+            fit = ix.stages.stage_fit(filt, cand=32, max_iter=3, block_gb=1 / 16, log=quiet)  # level 1 and plain: one shape, one compile
             res = anri.io.provenance.read_provenance(fit)["resolved"]
             self.assertAlmostEqual(res["worst_case_deg"], 2.6 / 27, delta=0.01)  # refined 2.6 -> 0.29, then a level
             pop = ix.stages.stage_populations(fit, log=quiet)
@@ -764,12 +765,12 @@ class TestFitStage(unittest.TestCase):
                 U_pop, frac = h["U_pop"][:, 0], h["frac"][:, 0]
             # the grid's own orientations, as a calibration needs: not refined, one level
             plain = ix.stages.stage_fit(filt, os.path.join(tmp, "plain.h5"), cand=32, max_iter=3, refine_to=0, levels=0,
-                                        log=quiet)  # fmt: skip
+                                        block_gb=1 / 16, log=quiet)  # fmt: skip
             self.assertEqual(anri.io.provenance.read_provenance(plain)["resolved"]["orientation_step"], 3.0)
             # a beam profile, read from a table rebuilt for each level (idx-chord-table)
             lines = []
             beam = ix.stages.stage_fit(filt, os.path.join(tmp, "beam.h5"), cand=32, max_iter=3, refine_to=0, beam=1.0,
-                                       log=lines.append)  # fmt: skip
+                                       block_gb=1 / 16, log=lines.append)  # fmt: skip
             self.assertTrue(any("weights read a " in s and " table" in s for s in lines), msg="\n".join(lines))
             with h5py.File(beam, "r") as h:
                 self.assertTrue(np.isfinite(h["f"][()]).all() and h["f"][()].sum() > 0)
