@@ -19,16 +19,29 @@ from sympy.polys.matrices import DomainMatrix
 from anri.maths.utils import float64
 
 
+def _half_angle(expr: sp.Expr) -> sp.Expr:
+    """expr with each cos x and sin x written in t = tan(x / 2), a new symbol per argument x: (1 - t^2) / (1 + t^2) and
+    2 t / (1 + t^2). Every angle but pi has its t, so an identity in the t is one in the angles (and at pi, by
+    continuity); arguments that are related (q and 2 q) get unrelated t, which only asks for more."""
+    args = {f.args[0] for f in expr.atoms(sp.cos, sp.sin)}
+    sub = {}
+    for x in args:
+        t = sp.Dummy("t", real=True)
+        sub[sp.cos(x)], sub[sp.sin(x)] = (1 - t**2) / (1 + t**2), 2 * t / (1 + t**2)
+    return expr.xreplace(sub)
+
+
 def is_zero(expr: sp.Expr | sp.MatrixBase) -> bool:
     """True if an expression (or every entry of a matrix) simplifies to zero.
 
-    First exactly, as a rational function: over one denominator (``together``), an expanded numerator of 0 is an
-    identity wherever the expression is defined. Only if that is not 0 does ``simplify`` look for identities beyond
-    rational ones (trigonometric, radicals), which is slow: the rational test alone took test_axis_tilt from 68 s to
-    1 s."""
+    First exactly, as a rational function: cos and sin in the half-angle tangent (:func:`_half_angle`), then over one
+    denominator (``together``) an expanded numerator of 0 is an identity wherever the expression is defined. Only if
+    that is not 0 does ``simplify`` look for other identities (radicals, other functions), which is slow: the
+    rational test took test_axis_tilt from 68 s to 1 s."""
     if isinstance(expr, sp.MatrixBase):
         return all(is_zero(e) for e in expr)
-    num, _ = sp.fraction(sp.together(expr))
+    expr = sp.sympify(expr)
+    num, _ = sp.fraction(sp.together(_half_angle(expr)))
     return sp.expand(num) == 0 or sp.simplify(sp.expand(expr)) == 0
 
 
