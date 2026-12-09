@@ -746,10 +746,16 @@ def stage_detector(
              "core": resp.get("psf") or 0.15, "wing": psf_w[1], "fraction": psf_w[0],
              "length": float(size)}  # fmt: skip
     # the spots: raw pixel and frame of each matched peak, slow or fast by its predicted omega spread
+    import jax
     import jax.numpy as jnp
 
-    raw = np.array([np.asarray(_undistort(jnp.asarray([s_, f_]), geom)[0]) for s_, f_ in zip(m["sc"], m["fc"])]) \
-        if "spatial" in geom else np.stack([m["sc"], m["fc"]], 1)  # fmt: skip
+    # one jitted call over every spot, the maps passed as arguments (copied to the device once): spot by spot, each
+    # call ran ~100 small operations outside jit and copied the 72 MB maps again, which took over 20 minutes
+    if "spatial" in geom:
+        undistort = jax.jit(jax.vmap(lambda mu, dx, dy: _undistort(mu, {"spatial": (dx, dy)})[0], (0, None, None)))
+        raw = np.asarray(undistort(jnp.asarray(np.stack([m["sc"], m["fc"]], 1)), *map(jnp.asarray, geom["spatial"])))
+    else:
+        raw = np.stack([m["sc"], m["fc"]], 1)
     fr = np.clip(np.searchsorted(omega, m["omega"]), 0, len(omega) - 1)
     sig_om = detector.omega_spread(ubi, centre, m["hkl"], m["branch"], geom, dty, start["bandwidth"], start["ky"],
                                    start["kz"])  # fmt: skip

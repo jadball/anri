@@ -54,6 +54,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The detector stage (`python -m anri.calib detector`) took over 20 minutes on a GPU before its fit started: it mapped each matched peak to raw pixels through the distortion one at a time, outside `jit` (~100 small operations each, and the two 72 MB distortion maps copied to the device again for every peak). Now one jitted call over every peak, the maps copied once; the pixels are the same.
 - The beam's polarisation is needed only where it is used: the indexer's histogram stage with `--intensity none` and the powder stage (which corrects for none) run without `[beam] polarisation`; the other intensity models still refuse to run without it.
 - `anri.calib.stages.commands` remakes an anri parameter file (`.toml`) with `python -m anri.calib params <calib> <file>`, not `pars` (ImageD11's files, still written for those).
 - `python -m anri.simulate prepare` called from Python with no `phases` takes the parameter file's `[phases]`, as the command line does; the options record only the phases given.
