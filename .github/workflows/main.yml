@@ -43,6 +43,24 @@ jobs:
         #     python-version: "3.14"  # Currently no bslz4-to-sparse wheel for Python 3.14 on Windows
         
         include:
+          # TEMPORARY (PR #84): why one render test takes 0.6 s on main and 210 s here on 3.14. Twice, each its own
+          # process, with the restored compile cache: compiling or running, and does the second run hit the cache?
+          - os: ubuntu-latest
+            python-version: "3.14"
+            task:
+              name: Diagnose
+              run: |
+                lscpu | grep -E "Model name|^CPU\(s\)"
+                ls $JAX_COMPILATION_CACHE_DIR | wc -l
+                for i in 1 2; do
+                  date -u +%T
+                  JAX_LOG_COMPILES=1 pytest -s -q -p no:cacheprovider -p no:logging "tests/unit/fwd/test_render.py::TestBeamFold::test_kink_and_float32" > diag.log 2>&1 || true
+                  grep -a -E "passed|failed" diag.log | tail -1
+                  echo "compiles: $(grep -a -c 'Finished XLA compilation' diag.log), cache hits: $(grep -a -c -i 'cache hit' diag.log)"
+                  grep -a -o -E "Finished XLA compilation of [^ ]+ in [0-9.e+-]+ sec" diag.log | sort -t' ' -k7 -g -r | head -8
+                done
+                date -u +%T
+
           - os: ubuntu-latest
             python-version: "3.14"
             task:
@@ -127,33 +145,12 @@ jobs:
       # saves the cache it ends with, also when the tests fail or run out of time, so that a re-run of a change to
       # compiled code starts warm; bump CACHE_PREFIX to start from an empty one.
       - name: Restore compiled JAX programs
-        if: matrix.task.name == 'Test'
+        if: matrix.task.name == 'Test' || matrix.task.name == 'Diagnose'
         uses: actions/cache/restore@v6
         with:
           path: ${{ runner.temp }}/jax-cache
           key: jax-${{ env.CACHE_PREFIX }}-${{ runner.os }}-py${{ matrix.python-version }}-${{ github.sha }}
           restore-keys: jax-${{ env.CACHE_PREFIX }}-${{ runner.os }}-py${{ matrix.python-version }}-
-
-      # TEMPORARY (PR #84): why one render test takes 0.6 s on main and 210 s here on 3.14. Twice, each its own
-      # process: compiling or running, and does the second run hit the persistent cache?
-      - name: Diagnose one slow test
-        if: matrix.task.name == 'Test'
-        timeout-minutes: 15
-        env:
-          JAX_COMPILATION_CACHE_DIR: ${{ runner.temp }}/jax-cache
-          JAX_LOG_COMPILES: "1"
-        run: |
-          lscpu | grep -E "Model name|^CPU\(s\)"
-          ls $JAX_COMPILATION_CACHE_DIR | wc -l
-          for i in 1 2; do
-            date -u +%T
-            pytest -s -q -p no:cacheprovider -p no:logging "tests/unit/fwd/test_render.py::TestBeamFold::test_kink_and_float32" > diag.log 2>&1 || true
-            grep -a -E "passed|failed" diag.log | tail -1
-            echo "compiles: $(grep -a -c 'Finished XLA compilation' diag.log), cache hits: $(grep -a -c -i 'cache hit' diag.log)"
-            grep -a -o -E "Finished XLA compilation of [^ ]+ in [0-9.e+-]+ sec" diag.log | sort -t' ' -k7 -g -r | head -8
-          done
-          date -u +%T
-          ls $JAX_COMPILATION_CACHE_DIR | wc -l
 
       - name: ${{ matrix.task.name }}
         timeout-minutes: 60
