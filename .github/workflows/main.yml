@@ -43,23 +43,6 @@ jobs:
         #     python-version: "3.14"  # Currently no bslz4-to-sparse wheel for Python 3.14 on Windows
         
         include:
-          # TEMPORARY: why one render test takes 2 s on its own and ~200 s in the full 3.14 run. Warm cache, each its
-          # own process: plain, with coverage, with pytest's log capture (pyproject sets log_level DEBUG), with both.
-          - os: ubuntu-latest
-            python-version: "3.14"
-            task:
-              name: Diagnose
-              run: |
-                set +e +o pipefail  # report, never fail
-                python --version
-                coverage debug sys | grep -E "coverage_version|core|CTracer"
-                T="tests/unit/fwd/test_render.py::TestBeamFold::test_kink_and_float32"
-                mkdir -p "$JAX_COMPILATION_CACHE_DIR"
-                pytest -q -p no:cacheprovider -p no:logging "$T" > /dev/null 2>&1  # warm the cache
-                for opts in "-p no:logging" "-p no:logging --cov --cov-branch" "" "--cov --cov-branch"; do
-                  echo "== pytest $opts: $(pytest -q -p no:cacheprovider $opts "$T" 2>&1 | grep -a -E 'passed|failed' | tail -1)"
-                done
-
           - os: ubuntu-latest
             python-version: "3.14"
             task:
@@ -144,7 +127,7 @@ jobs:
       # saves the cache it ends with, also when the tests fail or run out of time, so that a re-run of a change to
       # compiled code starts warm; bump CACHE_PREFIX to start from an empty one.
       - name: Restore compiled JAX programs
-        if: matrix.task.name == 'Test' || matrix.task.name == 'Diagnose'
+        if: matrix.task.name == 'Test'
         uses: actions/cache/restore@v6
         with:
           path: ${{ runner.temp }}/jax-cache
