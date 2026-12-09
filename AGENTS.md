@@ -152,7 +152,7 @@ The maintainer often runs code on a GPU machine you cannot reach. A broken or sl
 through the code first**: read every line on the hot path and predict what it costs. Don't write, run and patch in a
 loop. When you hand code over, say what you checked and what you could not.
 
-JAX is slow in two ways, and both leave the GPU idle:
+JAX is slow in three ways, and all three leave the GPU idle:
 
 - **Recompiling.** Every new array shape, or new static argument, compiles again (single-threaded, seconds to minutes
   for a big function). On a path that runs many times, every shape must be fixed: pad to fixed sizes or buckets,
@@ -162,9 +162,18 @@ JAX is slow in two ways, and both leave the GPU idle:
 - **Waiting on the host.** Many small calls from a Python loop, or a transfer back to the host (`float()`,
   `np.asarray`, `.item()`) in the loop, serialise the GPU. Do each pass as a few large jitted calls, and bring back
   one number, or one compact array per large block.
+- **Compiling one huge program.** `jit` inlines every call, whatever module it lives in, so XLA sees one flat graph;
+  its compile time grows with that graph, and much faster on GPU (autotuning and a kernel compile per matrix product,
+  loop unrolling, `ptxas`) than on CPU. Keep each compiled program small: jit a method's per-chunk kernel, and loop
+  over chunks with `lax.scan` or `lax.map` around it (no unrolling), so the body compiles once whatever the number of
+  chunks. Put `jacfwd` and `vmap` inside the kernel, not around the whole pass. Batch small products (3 × 3
+  rotations, projections) over a leading axis with `vmap` or `einsum`, so they stay a few large `dot`s rather than
+  hundreds of small ones. A stage's kernels have a unit test that records their optimised HLO size and compile count,
+  so a program that grows fails a test rather than a GPU run.
 
-Before handing code over: count, from the code, the compiles and host syncs per pass and per run, and check them on
-a small case (`JAX_LOG_COMPILES=1` lists every compile). Check the property the maintainer asked for with the code's
+Before handing code over: count, from the code, the compiles and host syncs per pass and per run, and the size of each compiled program, and check them on
+a small case (`JAX_LOG_COMPILES=1` lists every compile; `XLA_FLAGS=--xla_dump_to=<dir> --xla_dump_hlo_as_text` writes each
+program's HLO before and after optimisation). Check the property the maintainer asked for with the code's
 own output (e.g. the grid size printed by `--check`).
 
 ## Scale
