@@ -548,6 +548,37 @@ def omega_bin(om: jax.Array, om0: ArrayLike, b_o: float) -> jax.Array:
     return jnp.floor((om - om0) / b_o).astype(jnp.int32)
 
 
+def frame_bins(b_o: float, step: float, om0: float, ranges: ArrayLike) -> tuple[float, float]:
+    """Return the omega bin width made whole frames, and how far the frames reach beyond their bins (:eq:`idx-frames`).
+
+    Parameters
+    ----------
+    b_o
+        The omega bin width asked for (degrees)
+    step
+        The frames' step: the width of the cells they tile (degrees)
+    om0
+        The first bin's start
+    ranges
+        [n, 2] each frame's omega range (start and stop, either way round), e.g.
+        :func:`anri.io.imaged11.read_omega_ranges`'s, or the cells of the frames' centres where the scan gives no
+        ranges. A frame goes to the bin holding its range's middle
+
+    Returns
+    -------
+    tuple
+        The width k step, k = max(1, round(b_o / step)), and d: the furthest any frame's range reaches beyond its bin's
+        edges (0 for frames that tile the bins)
+    """
+    b = max(1, round(float(b_o) / float(step))) * float(step)
+    r = np.asarray(ranges, float).reshape(-1, 2)
+    r = r[np.all(np.isfinite(r), 1)]
+    lo, hi = r.min(1), r.max(1)
+    o = np.floor((0.5 * (lo + hi) - om0) / b)
+    d = np.maximum(np.maximum(om0 + o * b - lo, hi - (om0 + (o + 1) * b)), 0.0)
+    return b, float(d.max()) if d.size else 0.0
+
+
 def reachable_eta(b_e: float, n_e: int, etacut: float) -> np.ndarray:
     """[n_e] bool: which eta bins (width ``b_e`` from -180) a prediction with ``|sin eta|`` > ``etacut`` can reach.
 
