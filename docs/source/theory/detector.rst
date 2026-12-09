@@ -722,8 +722,21 @@ What the fit determines, and what it must be given. Three groups of terms blur a
   :math:`\sigma_z` -0.81 to -0.89, condition number :math:`2 \times 10^2` to :math:`10^3`, every variance determined
   to a few percent by the counts. **Measured:** the matched spots of ma6512, ma7389 and ihma936 (54 and 72 keV).
 
+  Where few slow spots remain below the counter's linear range, the trade is nearly flat: on ma6512 (one chord, see
+  above) :math:`\sigma_y` went from 45 µrad (235 spots below 9.6e6 counts/s) to zero (174 below 3e6) and back to
+  58 µrad (114 below 1e6), the core from 0.175 to 0.217 and 0.124 px, while :math:`\sigma_z`, the bandwidth and the
+  wing moved by a few percent. **Measured.** The stage's ``one_convergence`` then fits one convergence for both
+  directions. A ray from the point :math:`x` of a thin lens to the point :math:`y` of the sample, a distance
+  :math:`z` downstream, meets it at the angle :math:`(y - x)/z`, so over a crystal larger than the beam the
+  directions spread as the lens's illuminated aperture over :math:`z`, whether the sample is at the focus or not
+  (only the spread at one point of the beam shrinks out of focus, and its mean direction then varies across the
+  beam). A round lens (a 2D CRL) filled alike in both directions, by a beam wider than its aperture, gives
+  :math:`\sigma_y = \sigma_z`. That holds for an unfocused beam onto the lens; a slit in front of it, a
+  transfocator focusing upstream, or 1D lenses can break it, and it is the human's to say.
+
 **Anri's rule:** the detector stage fits the bandwidth, both convergences, the point spread (core, wing and its
-fraction) and the crystal's path length along the beam at each omega; it is given the sensor's kernel and takes the calibrant's orientation spread as
+fraction) and the crystal's path length along the beam at each omega (one convergence for both directions with
+``one_convergence``, an assumption about the optics the human makes); it is given the sensor's kernel and takes the calibrant's orientation spread as
 zero. It reports the correlations of its fitted parameters (from the Fisher information of :eq:`det-fit` at the optimum) beside
 their values: a correlation near one means a systematic error in one term has moved the other.
 

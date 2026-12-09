@@ -631,8 +631,8 @@ def stage_rings(
 def stage_detector(
     source: str, out: str | None = None, *, parfile: str | None = None, size: float | None = None,
     knots: int = 25, max_rate: float | None = None, frames: int = 9, slow_frames: int = 25, pixels: int = 15,
-    slow_pixels: int = 21, max_spots: int = 600, max_iter: int = 100, seed: int = 0, command: str | None = None,
-    log: Callable = print,
+    slow_pixels: int = 21, max_spots: int = 600, max_iter: int = 100, one_convergence: bool = False, seed: int = 0,
+    command: str | None = None, log: Callable = print,
 ) -> str:  # fmt: skip
     """Fit the beam's spreads and the detector's point spread to a calibrated crystal's spots in raw frames.
 
@@ -672,6 +672,9 @@ def stage_detector(
         Fisher-scoring iterations of each joint fit (it stops sooner when a step gains less than
         :data:`anri.calib.detector.TOL` in log-likelihood), after a warm start of each spot's own parameters (at most
         :data:`anri.calib.detector.WARM_ITER` iterations)
+    one_convergence
+        Fit one convergence for both directions (ky = kz): where the core and the convergences cannot be told apart
+        (few slow spots below ``max_rate``) and the lens is filled alike in both directions
     command, log
         The command line, if run from one (recorded), and progress messages
 
@@ -691,7 +694,8 @@ def stage_detector(
     log, lines = recorder(log)
     options = {"source": source, "parfile": parfile, "size": size, "knots": knots, "max_rate": max_rate,
                "frames": frames, "slow_frames": slow_frames, "pixels": pixels, "slow_pixels": slow_pixels,
-               "max_spots": max_spots, "max_iter": max_iter, "seed": seed}  # fmt: skip
+               "max_spots": max_spots, "max_iter": max_iter, "one_convergence": one_convergence,
+               "seed": seed}  # fmt: skip
     prov = read_provenance(source)
     if prov["stage"] != "rotation":
         msg = f"{source} is a {prov['stage']} file: give a single rotation's calibration (python -m anri.calib rotation)"
@@ -786,7 +790,7 @@ def stage_detector(
     def fit(use: list | None, label: str) -> dict:
         gr = [{**x, "use": None if use is None else u} for x, u in zip(groups, use or [None] * len(groups))]
         log(label)
-        return detector.fit_spots(gr, crystal, geom, row, det_shape, start, knots, max_iter, log)
+        return detector.fit_spots(gr, crystal, geom, row, det_shape, start, knots, max_iter, one_convergence, log)
 
     all_fit = fit(None, "every spot")
     rates = []

@@ -176,7 +176,8 @@ def _group(counts: np.ndarray, good: np.ndarray, spots: dict, idx: np.ndarray) -
 
 
 def fit_spots(groups: list, crystal: dict, geom: dict, row: dict, det_shape: tuple, start: dict,
-              knots: int = 25, max_iter: int = 100, log: Callable | None = None) -> dict:  # fmt: skip
+              knots: int = 25, max_iter: int = 100, one_convergence: bool = False,
+              log: Callable | None = None) -> dict:  # fmt: skip
     """Fit the beam's spreads, the point spread and the crystal's chord to spots in windows of raw frames.
 
     (Theory page, detector: :eq:`det-fit`; "What the fit determines, and what it must be given".)
@@ -202,6 +203,10 @@ def fit_spots(groups: list, crystal: dict, geom: dict, row: dict, det_shape: tup
         wing (px), fraction, and the chord along the beam (um: one number, or one per knot)
     knots
         Knots of the chord along the beam in omega, evenly over the scan's range (:func:`length_at`)
+    one_convergence
+        Fit one convergence for both directions (ky = kz, started at their starts' geometric mean): the optics'
+        whole-beam spread when a round lens is filled alike in both (theory page, detector: "What the fit
+        determines, and what it must be given")
     max_iter, log
         Fisher-scoring iterations of the joint fit (each one forward Jacobian of every window), after a warm start of
         each spot's own parameters (at most :data:`WARM_ITER`); progress messages
@@ -238,6 +243,16 @@ def fit_spots(groups: list, crystal: dict, geom: dict, row: dict, det_shape: tup
                        np.log(start["wing"]), np.log(start["fraction"] / (1 - start["fraction"])),
                        *np.log(np.broadcast_to(start["length"], (knots,)))])  # fmt: skip
     n_shared = len(theta0)
+    # the fitted parameters: theta = P phi; one convergence makes ky's and kz's logs one parameter
+    P = np.eye(n_shared)
+    if one_convergence:
+        theta0[1] = theta0[2] = 0.5 * (theta0[1] + theta0[2])
+        P[2, 1] = 1.0
+        P = np.delete(P, 2, axis=1)
+    n_fit = P.shape[1]
+    T = np.zeros((n_shared + 5, n_fit + 5))
+    T[:n_shared, :n_fit] = P
+    T[n_shared:, n_fit:] = np.eye(5)
     big = (None if spatial is None else tuple(jnp.asarray(x) for x in spatial), jnp.asarray(crystal["ubi"]),
            jnp.asarray(crystal["centre"]), jnp.asarray(knot_omega),
            tuple((g["chunks"], g["counts"], g["good"]) for g in data))  # fmt: skip
@@ -254,7 +269,8 @@ def fit_spots(groups: list, crystal: dict, geom: dict, row: dict, det_shape: tup
 
     def evaluate(theta: np.ndarray, sps: tuple) -> tuple:
         v, g, F, lams = _scores(jnp.asarray(theta), sps, big)
-        return float(v), np.asarray(g), np.asarray(F), lams
+        g, F = np.asarray(g) @ T, T.T @ np.asarray(F) @ T  # the score and information of the fitted parameters
+        return float(v), g, F, lams
 
     # each spot's start: the background its counts' median, the intensity the rest over the unit-intensity model (one
     # evaluation of the same program the fit uses: no second one to compile)
@@ -287,10 +303,11 @@ def fit_spots(groups: list, crystal: dict, geom: dict, row: dict, det_shape: tup
         while (k_phase < max_iter) if joint else (k_phase < WARM_ITER):
             k_phase += 1
             it += 1
-            dt, ds, _ = _solve(g, F, n_shared, mu)
+            dt, ds, _ = _solve(g, F, n_fit, mu)
+            dt = P @ dt
             if not joint:
-                ds = -np.einsum("jkl,jl->jk", np.linalg.pinv(F[:, n_shared:, n_shared:] + mu * np.eye(5) * np.diagonal(
-                    F[:, n_shared:, n_shared:], axis1=1, axis2=2)[:, None, :], hermitian=True), g[:, n_shared:])
+                ds = -np.einsum("jkl,jl->jk", np.linalg.pinv(F[:, n_fit:, n_fit:] + mu * np.eye(5) * np.diagonal(
+                    F[:, n_fit:, n_fit:], axis1=1, axis2=2)[:, None, :], hermitian=True), g[:, n_fit:])
                 dt = np.zeros_like(dt)
             sps_new, k = [], 0
             for sp in sps:
@@ -316,9 +333,9 @@ def fit_spots(groups: list, crystal: dict, geom: dict, row: dict, det_shape: tup
                 done = True
                 break
         converged = done and joint
-    _, _, S = _solve(g, F, n_shared, 0.0)
+    _, _, S = _solve(g, F, n_fit, 0.0)
     try:
-        cov = np.linalg.inv(S)
+        cov = P @ np.linalg.inv(S) @ P.T
     except np.linalg.LinAlgError:
         cov = np.full((n_shared, n_shared), np.nan)
     se = np.sqrt(np.clip(np.diag(cov), 0, None))
