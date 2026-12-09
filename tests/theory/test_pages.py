@@ -2,6 +2,7 @@
 tests/theory), defined, or cited, and every proof a page names exists."""
 
 import ast
+import functools
 import os
 import re
 import unittest
@@ -25,6 +26,7 @@ def _pages() -> dict:
     return pages
 
 
+@functools.cache  # each file parsed once, not once per proof that names it
 def _tests(path: str) -> set:
     with open(os.path.join(ROOT, path), encoding="utf-8") as f:
         tree = ast.parse(f.read())
