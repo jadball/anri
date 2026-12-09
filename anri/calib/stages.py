@@ -630,7 +630,8 @@ def stage_rings(
 
 def stage_detector(
     source: str, out: str | None = None, *, parfile: str | None = None, size: float | None = None,
-    knots: int = 25, max_rate: float | None = None, frames: int = 9, slow_frames: int = 25, pixels: int = 15,
+    knots: int = 25, likelihood: str = "poisson", max_rate: float | None = None, max_value: float | None = None,
+    variance: tuple | None = None, frames: int = 9, slow_frames: int = 25, pixels: int = 15,
     slow_pixels: int = 21, max_spots: int = 600, max_iter: int = 100, one_convergence: bool = False,
     fix: dict | None = None, seed: int = 0, command: str | None = None, log: Callable = print,
 ) -> str:  # fmt: skip
@@ -644,7 +645,9 @@ def stage_detector(
     sources along the beam, at ``knots`` omegas). The sensor's kernel is given (the detector's
     ``sensor``), the crystal's orientation spread taken as zero. The spots are fitted twice: all of them, then those
     whose predicted instantaneous peak rate (:func:`anri.calib.detector.peak_rate`) is inside the counter's linear
-    range (``max_rate``); the second is the result. :func:`write_params` writes it into the parameter file.
+    range (``max_rate``), or, for an integrating detector, whose predicted brightest cell is below ``max_value``; the
+    second is the result. :func:`write_params` writes it into the parameter file. Both covariances are reported: the
+    model-based one and the sandwich over spots (:func:`anri.calib.detector.sandwich`), robust to correlated pixels.
 
     Parameters
     ----------
@@ -660,8 +663,20 @@ def stage_detector(
         The crystal's rough size along the beam, um: the start of its path length (fitted). Required
     knots
         Omegas, evenly over the scan, at which the path length is fitted (linear in its log between them)
+    likelihood
+        The pixels' noise: "poisson", a photon counter's counts; "quasi", an integrating detector's ADU (e.g. a
+        Frelon), by the quasi-likelihood of a variance linear in the mean (theory page, detector: "An integrating
+        detector")
     max_rate
-        The counter's linear range, counts / s per pixel (default: the detector's ``max_rate``; one is needed)
+        A photon counter's linear range, counts / s per pixel (default: the detector's ``max_rate``; one is needed
+        with "poisson")
+    max_value
+        An integrating detector's linear range, ADU per pixel and frame (default: the detector's ``max_value``; one
+        is needed with "quasi"): cells at or above it are censored, and the result fits the spots predicted below it
+    variance
+        With "quasi": the start of the variance's slope (ADU) and intercept (ADU^2), V = a mu + b, refitted from the
+        residuals after each fit (the photon transfer: the intercept is the read noise's variance less a times any
+        dark level left in the frames). Required with "quasi"
     frames, pixels
         The window of a spot crossing in a frame or so: frames, and pixels a side (odd)
     slow_frames, slow_pixels
@@ -686,8 +701,10 @@ def stage_detector(
     -------
     str
         The file written: the fits ("fit" the result, "fit_all" every spot: attributes of :data:`anri.calib.detector.SHARED`,
-        their standard errors and the likelihood; "correlation" datasets), each spot ("spots": hkl, branch, omega,
-        group, rate, use, the fit's parameters) and the windows ("windows/<group>": counts, good, lam)
+        their standard errors, model-based and robust, the likelihood and, with "quasi", the variance's slope and
+        intercept; "correlation" and "correlation_robust" datasets), each spot ("spots": hkl, branch, omega, group,
+        "rate" (counts / s) or "peak" (ADU), the prediction against the linear range, use, the fit's parameters, in
+        the frames' units) and the windows ("windows/<group>": counts, good, lam, in the frames' units)
     """
     import anri.io.imaged11 as io
     import anri.io.params as io_params
@@ -696,7 +713,8 @@ def stage_detector(
     from . import detector
 
     log, lines = recorder(log)
-    options = {"source": source, "parfile": parfile, "size": size, "knots": knots, "max_rate": max_rate,
+    options = {"source": source, "parfile": parfile, "size": size, "knots": knots, "likelihood": likelihood,
+               "max_rate": max_rate, "max_value": max_value, "variance": None if variance is None else list(variance),
                "frames": frames, "slow_frames": slow_frames, "pixels": pixels, "slow_pixels": slow_pixels,
                "max_spots": max_spots, "max_iter": max_iter, "one_convergence": one_convergence,
                "fix": None if fix is None else {k: float(v) for k, v in fix.items()}, "seed": seed}  # fmt: skip
@@ -716,7 +734,15 @@ def stage_detector(
     if resp.get("sensor") is None:
         msg = "the detector's sensor (absorption length, thickness) is needed: the fit cannot tell it from the crystal's length"
         raise ValueError(msg)
-    max_rate = io_params.given("max_rate", max_rate, resp, log)
+    quasi = likelihood == "quasi"
+    if likelihood not in ("poisson", "quasi"):
+        msg = f"likelihood {likelihood!r}: 'poisson' (a photon counter) or 'quasi' (an integrating detector's ADU)"
+        raise ValueError(msg)
+    if quasi and (variance is None or len(variance) != 2 or variance[0] <= 0):
+        msg = "give variance: the start of the ADU variance's slope (> 0, ADU) and intercept (ADU^2), V = a mu + b"
+        raise ValueError(msg)
+    limit = io_params.given("max_value" if quasi else "max_rate", max_value if quasi else max_rate, resp, log)
+    ab = (float(variance[0]), float(variance[1])) if quasi and variance is not None else (1.0, 0.0)  # "poisson": as they are
     files = io_params.detector_files(g)
     with h5py.File(source, "r") as h:
         pars = {k: float(v) for k, v in h["geometry"].attrs.items() if k != "lattice_scale"}
@@ -740,7 +766,8 @@ def stage_detector(
     row = make_row(omega, np.full_like(omega, dty))
     with h5py.File(ds["masterfile"], "r") as h:
         det_name = ds["detector"] or "eiger"
-        exposure = float(h[f"{scan.partition('::[')[0]}/instrument/{det_name}/acq_parameters/acq_expo_time"][()])
+        exposure = None if quasi else float(  # the rate's time: a photon counter's only
+            h[f"{scan.partition('::[')[0]}/instrument/{det_name}/acq_parameters/acq_expo_time"][()])
         det_shape = tuple(h[f"{scan.partition('::[')[0]}/measurement/{det_name}"].shape[1:])
     good_px = io.read_mask(files["mask"]) if files["mask"] else np.ones(det_shape, bool)
     # starts: the parameter file's values where it has them
@@ -787,7 +814,7 @@ def stage_detector(
         r0 = np.round(raw[ix, 0]).astype(int) - S // 2
         c0 = np.round(raw[ix, 1]).astype(int) - S // 2
         cnt = io.read_raw_windows(ds["masterfile"], scan, first, r0, c0, (F, S, S), det_name)
-        good = cnt >= 0
+        good = (cnt >= 0) & (cnt < limit) if quasi else cnt >= 0  # an integrating detector's ceiling: censored
         for k in range(len(ix)):
             rs = np.clip(np.arange(r0[k], r0[k] + S), 0, det_shape[0] - 1)
             cs = np.clip(np.arange(c0[k], c0[k] + S), 0, det_shape[1] - 1)
@@ -801,48 +828,71 @@ def stage_detector(
         log(f"{name}: {len(ix)} windows of {F} frames x {S} x {S} pixels read")
     crystal = {"ubi": ubi, "centre": centre, "dty": dty}
 
-    def fit(use: list | None, label: str) -> dict:
-        gr = [{**x, "use": None if use is None else u} for x, u in zip(groups, use or [None] * len(groups))]
-        log(label)
-        return detector.fit_spots(gr, crystal, geom, row, det_shape, start, knots, max_iter, one_convergence, fixed,
-                                  log)  # fmt: skip
+    def fit(use: list | None, label: str, ab: tuple) -> dict:
+        """Fit (in photon-equivalent counts with "quasi": det-quasi), then refit the variance to its residuals."""
+        gr = [{**x, "use": None if use is None else u, "counts": detector.quasi_counts(x["counts"], *ab)}
+              for x, u in zip(groups, use or [None] * len(groups))]  # fmt: skip
+        log(label + (f" (variance {ab[0]:.4g} mu + {ab[1]:.4g} ADU^2)" if quasi else ""))
+        r = detector.fit_spots(gr, crystal, geom, row, det_shape, start, knots, max_iter, one_convergence, fixed, log)
+        r["variance"], r["variance_se"] = ab, (0.0, 0.0)
+        if quasi:  # back to ADU: the model, each spot's intensity (per unit of the rendered shape) and background
+            for x in r["groups"]:
+                x["lam"] = detector.adu(x["lam"], *ab)
+                x["spots"][:, 0] *= ab[0]
+                x["spots"][:, 1] = detector.adu(x["spots"][:, 1], *ab)
+            y = np.concatenate([x["counts"][np.asarray(x["good"], bool) & np.isfinite(m["lam"])]
+                                for x, m in zip(groups, r["groups"])])  # fmt: skip
+            mu = np.concatenate([m["lam"][np.asarray(x["good"], bool) & np.isfinite(m["lam"])]
+                                 for x, m in zip(groups, r["groups"])])  # fmt: skip
+            r["variance"], r["variance_se"] = detector.photon_transfer(y, mu, ab)
+            log(f"photon transfer: variance {r['variance'][0]:.4g} ({r['variance_se'][0]:.2g}) mu + "
+                f"{r['variance'][1]:.4g} ({r['variance_se'][1]:.2g}) ADU^2, from {len(y)} cells")  # fmt: skip
+        return r
 
-    all_fit = fit(None, "every spot")
+    all_fit = fit(None, "every spot", ab)
     rates = []
     for gr, res in zip(groups, all_fit["groups"]):
+        if quasi:  # each spot's predicted brightest cell (ADU), background included
+            rates.append(np.nanmax(res["lam"].reshape(len(res["lam"]), -1), 1))
+            continue
         s_om = detector.omega_spread(ubi, centre, gr["hkl"], gr["branch"], geom, dty, all_fit["bandwidth"],
                                      all_fit["ky"], all_fit["kz"])  # fmt: skip
-        rates.append(detector.peak_rate(res["lam"], res["spots"][:, 1], s_om, exposure, step))
-    use = [r < max_rate for r in rates]
-    log(f"predicted peak rates: {sum(int(u.sum()) for u in use)} of {sum(len(u) for u in use)} spots below "
-        f"{max_rate:.3g} counts/s")  # fmt: skip
-    res = fit(use, "below max_rate")
+        rates.append(detector.peak_rate(res["lam"], res["spots"][:, 1], s_om, float(exposure or 0.0), step))
+    use = [r < limit for r in rates]
+    log(f"predicted {'brightest cells' if quasi else 'peak rates'}: {sum(int(u.sum()) for u in use)} of "
+        f"{sum(len(u) for u in use)} spots below {limit:.3g} {'ADU' if quasi else 'counts/s'}")  # fmt: skip
+    res = fit(use, "below max_value" if quasi else "below max_rate", all_fit["variance"])
     resolved = {"dataset_file": prov["resolved"]["dataset_file"], "masterfile": ds["masterfile"], "scan": scan,
                 "parfile": parfile, "detector": g["detector"], "detector_mask": files["mask"],
-                "spatial_correction": files["spatial_source"], "sensor": list(resp["sensor"]), "max_rate": max_rate,
+                "spatial_correction": files["spatial_source"], "sensor": list(resp["sensor"]),
+                ("max_value" if quasi else "max_rate"): limit,
                 "exposure": exposure, "step": step, "dty": dty, "start": start}  # fmt: skip
     with h5py.File(out, "w") as hf:
         write_provenance(hf, "detector", source, options, resolved, command)
         for name, r in (("fit", res), ("fit_all", all_fit)):
             gg = hf.create_group(name)
             for k in detector.SHARED:
-                gg.attrs[k], gg.attrs[k + "_se"] = r[k], r[k + "_se"]
+                gg.attrs[k], gg.attrs[k + "_se"], gg.attrs[k + "_se_robust"] = r[k], r[k + "_se"], r[k + "_se_robust"]
             gg.attrs["knots"] = r["knots"]
+            if quasi:
+                gg.attrs["variance"], gg.attrs["variance_se"] = r["variance"], r["variance_se"]
             gg.attrs["nll"], gg.attrs["n_spots"], gg.attrs["converged"] = r["nll"], r["n_spots"], r["converged"]
             gg.attrs["fixed"] = ",".join(r["fixed"])
-            gg["correlation"] = r["correlation"]
+            gg["correlation"], gg["correlation_robust"] = r["correlation"], r["correlation_robust"]
         for name, gr, a, b, rate, u in zip(names, groups, all_fit["groups"], res["groups"], rates, use):
             sg = hf.create_group(f"spots/{name}")
             for k in ("hkl", "branch", "omega", "index"):
                 sg[k] = gr[k]
-            sg["rate"], sg["use"], sg["params"], sg["params_all"] = rate, u, b["spots"], a["spots"]
+            sg["peak" if quasi else "rate"], sg["use"], sg["params"], sg["params_all"] = rate, u, b["spots"], a["spots"]
             wg = hf.create_group(f"windows/{name}")
             wg["counts"] = gr["counts"].astype(np.float32)
             wg["good"] = gr["good"]
             wg["lam"] = np.where(np.isfinite(b["lam"]), b["lam"], a["lam"]).astype(np.float32)
     write_results(out, {**{k: res[k] for k in detector.SHARED}, **{f"{k}_se": res[f"{k}_se"] for k in detector.SHARED},
+                        **{f"{k}_se_robust": res[f"{k}_se_robust"] for k in detector.SHARED},
                         "bandwidth_fwhm": 2.3548 * res["bandwidth"], "n_spots": res["n_spots"],
-                        "n_spots_all": all_fit["n_spots"]})  # fmt: skip
+                        "n_spots_all": all_fit["n_spots"],
+                        **({"variance": list(res["variance"]), "variance_se": list(res["variance_se"])} if quasi else {})})  # fmt: skip
     log(f"bandwidth {2.3548 * res['bandwidth']:.3g} FWHM; convergence ({res['ky']:.3g}, {res['kz']:.3g}) rad; point "
         f"spread core {res['core']:.3f} px, wing {res['wing']:.3f} px holding {res['fraction']:.3f} -> {out}")  # fmt: skip
     write_log(out, lines)

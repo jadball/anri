@@ -525,6 +525,124 @@ measure the point spread, the sensor or the beam, and a model that does not mode
 it were linear. Which spots those are is a prediction from the geometry and the spot's intensity, not a cut on what
 was measured.
 
+.. _theory_detector_integrating:
+
+An integrating detector
+-----------------------
+
+An indirect detector (a phosphor, a fibre-optic taper and a CCD, such as ID11's Frelon) does not count photons. Each
+X-ray photon absorbed in the phosphor makes a flash of light, spread over several pixels and read out, with the
+pixels' read noise, as analogue-to-digital units (ADU) at the end of the frame. Photon :math:`p`, arriving at
+:math:`\vec{x}_p` on the detector (a Poisson process of density :math:`\lambda(\vec{x})` photons per unit area over the
+frame), gives pixel :math:`c` the share :math:`k_c(\vec{x}_p)` of its light :math:`G_p`, the :math:`G_p` independent with
+mean :math:`g` (ADU per photon), and the pixel adds read noise :math:`\epsilon_c` of mean 0 and variance
+:math:`\sigma_r^2`, independent between pixels. Then, for pixels :math:`c, d`:
+
+.. math::
+    :label: det-adu
+
+    y_c = \sum_p G_p\, k_c(\vec{x}_p) + \epsilon_c,
+    \qquad
+    \mu_c = \operatorname{E}[y_c] = g \int \lambda\, k_c,
+    \qquad
+    \operatorname{Cov}(y_c, y_d) = \operatorname{E}[G^2] \int \lambda\, k_c k_d + \sigma_r^2\,[c = d].
+
+**Proof:** ``tests/theory/test_detector.py::test_compound_poisson`` (a Poisson number :math:`N` of independent marks
+has :math:`\operatorname{E}\sum X = \nu\operatorname{E}X` and :math:`\operatorname{Cov}(\sum X, \sum Z) =
+\nu\operatorname{E}[XZ]`, by the laws of total expectation and covariance; each small area of the detector is one
+such sum, and the areas are independent).
+
+So the noise is not Poisson in ADU, and neighbouring pixels are correlated: one photon's light lands in several.
+Where :math:`\lambda` is constant over the light's spread, :math:`\int k_c` is the pixel's area :math:`s` (every photon's
+light is shared out whole, :math:`\sum_c k_c = 1`) and
+
+.. math::
+    :label: det-adu-flat
+
+    \operatorname{Var}(y_c) = a\,\mu_c + \sigma_r^2,
+    \qquad
+    a = \kappa\,\frac{\operatorname{E}[G^2]}{g},
+    \quad
+    \kappa = \frac{1}{s}\int k_c^2 \in (0, 1],
+
+the photon transfer: the variance linear in the mean, with a slope below the variance-to-mean of one photon's light by
+:math:`\kappa`, the share of a photon's light that stays together in one pixel. For a spot narrower than the light's
+spread :math:`\kappa` is not one number: a point source at :math:`\vec{x}_0` has :math:`\operatorname{Var}(y_c)/\mu_c =
+(\operatorname{E}[G^2]/g)\,k_c(\vec{x}_0)` (read noise aside), largest at the spot's centre. A frame read without its
+dark subtracted holds a dark level :math:`D` with no shot noise, and :math:`\operatorname{Var}(y_c) = a\,(\mu_c - D) +
+\sigma_r^2`: still linear, with intercept :math:`b = \sigma_r^2 - aD`.
+
+**Proof:** ``tests/theory/test_detector.py::test_compound_poisson`` (:eq:`det-adu` with :math:`\lambda` constant).
+
+A model of the mean, :math:`\mu_c(\vec{\theta})`, is then fitted by its quasi-likelihood: the estimating equation
+:math:`\sum_c (y_c - \mu_c)\,\partial_\theta\mu_c / V(\mu_c) = 0` with a working variance :math:`V`. Its expectation is
+zero at the true :math:`\vec{\theta}` whatever :math:`V` is and however the pixels are correlated, so the estimate is
+consistent; :math:`V` close to the variance makes it efficient. With :math:`V(\mu) = a\mu + b`, the quasi-likelihood
+is a Poisson likelihood after one affine change of units, photon-equivalent counts:
+
+.. math::
+    :label: det-quasi
+
+    Q(\mu; y) = \int_y^\mu \frac{y - t}{at + b}\, dt
+    = \tilde{y}\log\tilde{\mu} - \tilde{\mu} + \text{const}(y),
+    \qquad
+    \tilde{y} = \frac{y}{a} + \frac{b}{a^2}, \quad \tilde{\mu} = \frac{\mu}{a} + \frac{b}{a^2} = \frac{V(\mu)}{a^2},
+
+and its information in :math:`\tilde{\mu}` is the quasi-information in :math:`\mu`: :math:`(\partial\tilde{\mu})^2/\tilde{\mu}
+= (\partial\mu)^2 / V(\mu)`.
+
+**Proof:** ``tests/theory/test_detector.py::test_quasi_poisson`` (:math:`\partial Q/\partial\mu = (y - \mu)/V(\mu)`,
+the Poisson form's derivative the same, and the informations equal), ``tests/theory/test_detector.py::test_quasi_code``.
+
+**Code:** :func:`anri.calib.detector.quasi_counts`, :func:`anri.calib.detector.adu`.
+
+So the Poisson fit of :eq:`det-fit` fits ADU unchanged, given :math:`\tilde{y}` for its counts: its background
+:math:`b_j > 0` is :math:`\tilde{\mu} > 0`, which is :math:`V > 0`. :math:`\tilde{y}` may be negative (read noise in a
+dark pixel); the likelihood is linear in it and stays defined.
+
+The fitted model gives the photon transfer back: the squared residuals :math:`r_c^2 = (y_c - \mu_c)^2` have expectation
+:math:`a\mu_c + b`, a linear model in :math:`(a, b)`, fitted by least squares weighted by :math:`1/V(\mu_c)^2` (the
+variance of :math:`r^2` for a Gaussian :math:`r` being :math:`2V^2`), iterated as :math:`V` changes. A fitted
+:math:`\mu` has its own parameters' share of each residual taken out: the expected sum of squares is short by the
+parameters' number, :math:`5` per spot of a window of :math:`n` cells, so :math:`a` and :math:`b` come out low by
+about :math:`5/n` of themselves (0.25 % for 2,000 cells). Where the light's spread is wider than the spots, :math:`\kappa` changes across a spot (above) and
+:math:`a` is a mean over the spots' cells, not the flat field's.
+
+**Definition:** the photon transfer of the fit's residuals. **Code:** :func:`anri.calib.detector.photon_transfer`; no
+level-2 check (a fit: level 3).
+
+The model-based covariance, the inverse of the quasi-information, holds only if :math:`V` is the variance and the
+pixels are independent; :eq:`det-adu` says they are not. The spots are independent (distinct photons), so the
+covariance of the shared parameters is the sandwich over spots, each spot's own parameters eliminated as in the fit:
+
+.. math::
+    :label: det-sandwich
+
+    \operatorname{Cov}(\hat{\vec{\theta}}) = \matr{S}^{-1} \Big(\sum_j \tilde{\vec{u}}_j \tilde{\vec{u}}_j^T\Big) \matr{S}^{-1},
+    \qquad
+    \tilde{\vec{u}}_j = \vec{u}_{j\theta} - \matr{B}_j^T\matr{D}_j^{-1}\vec{u}_{js},
+    \qquad
+    \matr{S} = \sum_j \big(\matr{A}_j - \matr{B}_j^T\matr{D}_j^{-1}\matr{B}_j\big),
+
+with spot :math:`j`'s score :math:`(\vec{u}_{j\theta}, \vec{u}_{js})` and information blocks :math:`\matr{A}_j` (shared),
+:math:`\matr{B}_j` (own with shared) and :math:`\matr{D}_j` (own). :math:`\matr{S}^{-1}` is the shared block of the whole
+information's inverse, and :math:`\matr{S}^{-1}[\matr{I}, -\matr{B}_j^T\matr{D}_j^{-1}]` its shared rows over spot
+:math:`j`'s parameters.
+
+**Proof:** ``tests/theory/test_detector.py::test_sandwich_rows`` (the block inverse of the arrow-shaped information,
+two spots), ``tests/theory/test_detector.py::test_sandwich_code``.
+
+**Code:** :func:`anri.calib.detector.sandwich`.
+
+It holds for the photon counter too, where it tests :eq:`rec-poisson`: a robust standard error well above the
+model-based one is noise the model does not have (charge shared between pixels, a misfit of the mean).
+
+**Anri's rule:** an integrating detector's frames are fitted in ADU by the quasi-likelihood of :eq:`det-quasi`, never
+by Poisson in ADU, nor after dividing by a guessed gain. The fit reports both covariances; the robust one is the
+result's, the model-based one a check. Its linear range is per pixel and frame, ``max_value`` (ADU), not a rate: the
+first fit leaves out cells at or above it (censored: their information dropped, not their value used), the second
+fits the spots whose predicted brightest cell is below it.
+
 .. _theory_detector_silicon:
 
 What a silicon rotation determines

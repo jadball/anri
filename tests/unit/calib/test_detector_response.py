@@ -100,6 +100,24 @@ class TestParameterMap(unittest.TestCase):
             detector._parameter_map(theta0, True, {"ky": 1e-6})
 
 
+class TestPhotonTransfer(unittest.TestCase):
+    def test_recovers_slope_and_intercept(self):
+        """photon_transfer: residuals of variance a mu + b over a range of means give (a, b) back within their stated
+        errors, from a start off by a factor of 3; a dark level D moves the intercept to b - a D (det-adu-flat)."""
+        rng = np.random.default_rng(1)
+        mu = rng.uniform(0.0, 5e4, 200_000)
+        a, b = 40.0, 900.0
+        y = mu + rng.normal(size=mu.size) * np.sqrt(a * mu + b)
+        (ga, gb), (sa, sb) = detector.photon_transfer(y, mu, (3 * a, b / 3))
+        self.assertLess(abs(ga - a), 4 * sa)
+        self.assertLess(abs(gb - b), 4 * sb)
+        self.assertLess(sa, 0.01 * a)  # 2e5 cells measure the slope to well under a percent
+        D = 1000.0  # the same frames with a dark level left in: the mean moves, the variance does not
+        (da, db), (_, sdb) = detector.photon_transfer(y + D, mu + D, (a, b))
+        self.assertAlmostEqual(da, ga, delta=4 * sa)
+        self.assertLess(abs(db - (b - a * D)), 4 * sdb)
+
+
 class TestRate(unittest.TestCase):
     def test_peak_rate(self):
         """det-rate: the brightest pixel's counts over the frames, over sqrt(2 pi) times the crossing's sd in time."""

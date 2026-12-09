@@ -19,8 +19,10 @@ from anri.maths.utils import bin_fractions, exponential_slices, float64
 from tests.gonio import nscope_frame
 from tests.theory.common import (
     EPS,
+    agree,
     evaluate,
     is_zero,
+    tol,
     vec,
 )
 
@@ -642,3 +644,156 @@ def test_held_shift():
     want = S[:nf, nf:] * S[nf:, nf:].inv() * delta
     assert is_zero(got - want)
     assert is_zero(-L[:nf, :nf].inv() * L[:nf, nf:] * delta - want)
+
+
+# ---------------------------------------------------------------------------------------------- det-adu, det-adu-flat
+
+
+def test_compound_poisson():
+    """det-adu: a Poisson number N (mean nu) of independent marks (X, Z) has E sum X = nu E X and
+    Cov(sum X, sum Z) = nu E[XZ] (Poisson moments summed exactly; the laws of total expectation and covariance).
+    det-adu-flat: with lambda constant over the light's spread, Var = (E[G^2] / g) kappa mu + sigma_r^2, kappa the
+    kernel's squared integral over the pixel's area; and a dark level D only moves the intercept, to sigma_r^2 - a D."""
+    nu = sp.Symbol("nu", positive=True)
+    n = sp.Symbol("n", integer=True, nonnegative=True)
+    pois = sp.exp(-nu) * nu**n / sp.factorial(n)
+    EN = sp.simplify(sp.summation(n * pois, (n, 0, sp.oo)))
+    ENN1 = sp.simplify(sp.summation(n * (n - 1) * pois, (n, 0, sp.oo)))  # E[N(N - 1)]
+    assert is_zero(EN - nu) and is_zero(ENN1 - nu**2)
+    mx, mz, mxz = sp.symbols("m_x m_z m_xz")  # E X, E Z, E[XZ] of one mark
+    # given N: E[sum X sum Z] = N E[XZ] + N (N - 1) E X E Z (each mark with itself, and with the others)
+    E_prod = EN * mxz + ENN1 * mx * mz
+    assert is_zero(E_prod - (EN * mx) * (EN * mz) - nu * mxz)
+    # one pixel's light: the mark G k_c(x) over a small area of density lambda, the areas independent and summed
+    lam, g, EG2, s2, sr2, D = sp.symbols("lambda g E_G2 s_2 sigma_r2 D", positive=True)
+    s1 = sp.Symbol("s", positive=True)  # the pixel's area: the kernel's integral (sum_c k_c = 1)
+    mu = g * lam * s1  # E y_c, lambda constant
+    var = EG2 * lam * s2 + sr2  # s_2 = the kernel's squared integral
+    kappa = s2 / s1
+    a = kappa * EG2 / g
+    assert is_zero(var - (a * mu + sr2))
+    # a dark level D: the mean moves, the variance does not
+    assert is_zero(var - (a * (mu + D) + (sr2 - a * D)))
+
+
+# ---------------------------------------------------------------------------------------------- det-quasi
+
+
+def test_quasi_poisson():
+    """det-quasi: Q(mu; y) = int_y^mu (y - t) / (a t + b) dt has dQ/dmu = (y - mu) / V(mu), and so does the Poisson
+    form y~ log mu~ - mu~ of the photon-equivalent counts (their difference is free of mu); the informations agree:
+    (d mu~ / d mu)^2 / mu~ = 1 / V(mu)."""
+    y, mu, t = sp.symbols("y mu t", real=True)
+    a, b = sp.symbols("a b", positive=True)
+    V = a * mu + b
+    Q = sp.integrate((y - t) / (a * t + b), (t, y, mu))
+    assert is_zero(sp.diff(Q, mu) - (y - mu) / V)
+    yt, mt = y / a + b / a**2, mu / a + b / a**2
+    assert is_zero(mt - V / a**2)
+    poisson = yt * sp.log(mt) - mt
+    assert is_zero(sp.diff(poisson, mu) - (y - mu) / V)
+    assert is_zero(sp.diff(mt, mu) ** 2 / mt - 1 / V)
+
+
+def test_quasi_code():
+    """quasi_counts and adu against det-quasi's y~ = y / a + b / a^2 and its inverse, at a few points in float64:
+    each is three operations on terms of the result's size (y / a and b / a^2; a mu~ and b / a)."""
+    from anri.calib.detector import adu, quasi_counts
+
+    y, a, b = sp.symbols("y a b")
+    pts = [(1234.5, 37.0, 25.0), (-8.0, 120.0, -3000.0), (65000.0, 0.8, 4.0)]
+    for yv, av, bv in pts:
+        vals = {y: sp.Rational(str(yv)), a: sp.Rational(str(av)), b: sp.Rational(str(bv))}
+        want = evaluate(y / a + b / a**2, vals)
+        scale = abs(yv / av) + abs(bv / av**2)
+        agree(want, quasi_counts, yv, av, bv, **tol(scale, 4))
+        back = evaluate(a * (y / a + b / a**2) - b / a, vals)  # = y
+        agree(back, adu, float(want), av, bv, **tol(abs(av) * scale + abs(bv / av), 8))
+
+
+# ---------------------------------------------------------------------------------------------- det-sandwich
+
+
+def _arrow(n_shared: int, n_own: int, n_spots: int, name: str = "F") -> tuple:
+    """Symbolic per-spot information blocks (A_j shared, B_j own x shared, D_j own) and the whole arrow matrix."""
+    blocks = []
+    for j in range(n_spots):
+        A = sp.Matrix(n_shared, n_shared, lambda i, k, j=j: sp.Symbol(f"A{j}_{min(i, k)}{max(i, k)}"))
+        B = sp.Matrix(n_own, n_shared, lambda i, k, j=j: sp.Symbol(f"B{j}_{i}{k}"))
+        D = sp.Matrix(n_own, n_own, lambda i, k, j=j: sp.Symbol(f"D{j}_{min(i, k)}{max(i, k)}"))
+        blocks.append((A, B, D))
+    n = n_shared + n_own * n_spots
+    H = sp.zeros(n, n)
+    for j, (A, B, D) in enumerate(blocks):
+        k = n_shared + n_own * j
+        H[:n_shared, :n_shared] += A
+        H[k : k + n_own, :n_shared] = B
+        H[:n_shared, k : k + n_own] = B.T
+        H[k : k + n_own, k : k + n_own] = D
+    return blocks, H
+
+
+def test_sandwich_rows():
+    """det-sandwich: the arrow-shaped information's inverse has the shared rows S^-1 [I, -B_j^T D_j^-1] (two spots,
+    two shared parameters, one own each), so the shared block of H^-1 M H^-1, M the spots' score outer products
+    placed in their rows, is S^-1 (sum_j u~_j u~_j^T) S^-1."""
+    ns, no, nsp = 2, 1, 2
+    blocks, H = _arrow(ns, no, nsp)
+    S = sp.zeros(ns, ns)
+    rows = [sp.eye(ns)]
+    for A, B, D in blocks:
+        S += A - B.T * D.inv() * B
+        rows.append(-B.T * D.inv())
+    want = S.inv() * sp.Matrix.hstack(*rows)
+    got = H.inv()[:ns, :]
+    assert is_zero(got - want)
+    # the sandwich: each spot's score in its own rows of the whole score vector
+    us = [(vec(f"ut{j}")[:ns, :], sp.Matrix([sp.Symbol(f"us{j}")])) for j in range(nsp)]
+    U = []
+    for j, (ut, uo) in enumerate(us):
+        full = sp.zeros(H.shape[0], 1)
+        full[:ns, 0] = ut
+        full[ns + no * j : ns + no * (j + 1), 0] = uo
+        U.append(full)
+    M = sum((u * u.T for u in U), sp.zeros(*H.shape))
+    whole = (want * M * want.T)
+    tilde = [ut - B.T * D.inv() * uo for (ut, uo), (_, B, D) in zip(us, blocks)]
+    short = S.inv() * sum((t * t.T for t in tilde), sp.zeros(ns, ns)) * S.inv()
+    assert is_zero(whole - short)
+
+
+def test_sandwich_code():
+    """sandwich against det-sandwich's H^-1 M H^-1 (shared block), the whole arrow matrix inverted exactly over the
+    rationals: three spots, three shared parameters and two own each, small integer information and scores. The code
+    inverts S and each D_j in float64: its error is a few ulps times their condition numbers times the result."""
+    from anri.calib.detector import sandwich
+
+    r = np.random.default_rng(3)
+    ns, no, nsp = 3, 2, 3
+    F = np.zeros((nsp, ns + no, ns + no))
+    for j in range(nsp):
+        m = r.integers(-3, 4, size=(ns + no, ns + no))
+        F[j] = m @ m.T + 3 * np.eye(ns + no)
+    g = r.integers(-5, 6, size=(nsp, ns + no)).astype(float)
+    n = ns + no * nsp
+    H = sp.zeros(n, n)
+    U = []
+    for j in range(nsp):
+        k = ns + no * j
+        Fj = sp.Matrix(F[j].astype(int))
+        H[:ns, :ns] += Fj[:ns, :ns]
+        H[k : k + no, :ns] = Fj[ns:, :ns]
+        H[:ns, k : k + no] = Fj[:ns, ns:]
+        H[k : k + no, k : k + no] = Fj[ns:, ns:]
+        u = sp.zeros(n, 1)
+        u[:ns, 0] = sp.Matrix(g[j, :ns].astype(int))
+        u[k : k + no, 0] = sp.Matrix(g[j, ns:].astype(int))
+        U.append(u)
+    Hi = H.inv()
+    M = sum((u * u.T for u in U), sp.zeros(n, n))
+    want = np.array((Hi * M * Hi)[:ns, :ns].tolist(), dtype=np.float64)
+    # rounding: each D_j^-1 errs by ~cond(D_j) eps, carried into S and the scores; S^-1 by ~cond(S) eps, used twice
+    Ds = F[:, ns:, ns:]
+    S = F[:, :ns, :ns].sum(0) - np.einsum("jki,jkl->il", F[:, ns:, :ns], np.linalg.inv(Ds) @ F[:, ns:, :ns])
+    cond = np.linalg.cond(S) * max(np.linalg.cond(d) for d in Ds)
+    agree(want, sandwich, g, F, ns, **tol(float(np.abs(want).max()) * cond, 16))
