@@ -78,13 +78,20 @@ data files record is at the end of this section.
   bandwidth (below). The focusing optics after it are one of these, never both (only the transfocator may be added before either):
 
 - **Si planar nanolenses:** two 1D lenses (one horizontal, one vertical). f ~ 10 cm, physical aperture 50 µm, effective aperture ~38 µm at 40-55 keV (Snigirev et al., Proc. SPIE 6705, 670506, 2007).
-- **Al CRL boxes:** two 2D boxes, 96 m from a source of 60 µm (h) × 20 µm (v); lenses of R = 30 µm, 10 µm between apexes.
+- **Al CRL boxes:** two 2D boxes of fixed lens counts, used one at a time or together: **102 lenses, 173 lenses, or
+  both (275)**. Not a number chosen per energy: these three are the only choices. Lenses of apex radius R = 30 µm,
+  10 µm between apexes; 96 m from a source of 60 µm (h) × 20 µm (v). Each set is designed to focus at ~50 cm at one
+  energy (below; IMT RAS X-ray optics calculator, CRL page, screenshots from the maintainer; its "effective aperture"
+  is that tool's own definition, not the Gaussian width of the transmitted beam). At another energy f moves as E²:
+  e.g. 173 lenses focus at ~47 cm at 54 keV, 275 at ~52 cm at 72 keV. Which set was in is not logged; `alx`
+  (in the masterfiles) is roughly the lens-to-sample distance, so with the energy it says which set focuses there,
+  or how far the sample sits from the focus (a defocused sample, for a larger beam).
 
-  | Energy | Lenses | f | Effective aperture |
-  |---|---|---|---|
-  | 43 keV | 102 | 50.4 cm | 118 µm |
-  | 56 keV | 173 | 50.5 cm | 115 µm |
-  | 70 keV | 275 (both boxes) | 49.6 cm | 105 µm |
+  | Lenses | Design energy | f (thin) | f (thick) | Image distance | Effective aperture | Lens length |
+  |---|---|---|---|---|---|---|
+  | 102 | 43 keV | 50.43 cm | 50.45 cm | 50.72 cm | 118 µm | 1.02 mm |
+  | 173 | 56 keV | 50.46 cm | 50.49 cm | 50.75 cm | 115 µm | 1.73 mm |
+  | 275 (both) | 70 keV | 49.61 cm | 49.66 cm | 49.92 cm | 105 µm | 2.75 mm |
 
 - **Stations:** NSCOPE and TDXRD. TDXRD has a bigger rotation stage with ~1 µm radial runout, comparable to the voxel size: the sample moves across the beam by up to ~1 µm, periodically in omega. That shifts voxels between dty rows (a position error); it does not widen peaks in omega, which only rotations do.
 - **Measured resolution** (`anri/sandbox/indexer/peak_widths.py` on undeformed Si crystals, Al CRLs, 0.05° frames, both stations): peak cores are narrower than one frame at every η, ~0.05° near η = 0 (~0.15 mrad vertical convergence). Bright peaks also have weak tails over 5-9 frames, most likely thermal diffuse scattering (they are not fitted as extra populations). So measured omega widths beyond this are the sample's.
