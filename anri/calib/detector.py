@@ -175,8 +175,26 @@ def _group(counts: np.ndarray, good: np.ndarray, spots: dict, idx: np.ndarray) -
             "good": jnp.asarray(_chunked(good[idx].reshape(len(idx), -1), n_chunks) & real[..., None])}  # fmt: skip
 
 
+# the shared values a fit may hold, by name, as rows of theta (SHARED's order)
+HOLD = {"bandwidth": (0,), "convergence": (1, 2), "psf": (3, 4, 5)}
+
+
+def parametrisation(n_shared: int, one_convergence: bool = False, hold: tuple = ()) -> np.ndarray:
+    """Return P, the shared parameters theta [n_shared] as P times those fitted: theta = theta0 + P dphi.
+
+    One convergence makes the logs of ky and kz one fitted parameter; each held value (:data:`HOLD`) has no fitted
+    parameter, so a step leaves it at its start.
+    """
+    P = np.eye(n_shared)
+    if one_convergence:
+        P[2, 1] = 1.0
+        P = np.delete(P, 2, axis=1)
+    rows = [i for h in hold for i in HOLD[h]]
+    return P[:, ~np.any(P[rows] != 0, axis=0)] if rows else P
+
+
 def fit_spots(groups: list, crystal: dict, geom: dict, row: dict, det_shape: tuple, start: dict,
-              knots: int = 25, max_iter: int = 100, one_convergence: bool = False,
+              knots: int = 25, max_iter: int = 100, one_convergence: bool = False, hold: tuple = (),
               log: Callable | None = None) -> dict:  # fmt: skip
     """Fit the beam's spreads, the point spread and the crystal's chord to spots in windows of raw frames.
 
@@ -207,6 +225,9 @@ def fit_spots(groups: list, crystal: dict, geom: dict, row: dict, det_shape: tup
         Fit one convergence for both directions (ky = kz, started at their starts' geometric mean): the optics'
         whole-beam spread when a round lens is filled alike in both (theory page, detector: "What the fit
         determines, and what it must be given")
+    hold
+        Shared values held at their starts, of :data:`HOLD` ("bandwidth", "convergence", "psf"): fitted on another
+        rotation (theory page, parameters: "Partners and held values"); their standard errors are 0
     max_iter, log
         Fisher-scoring iterations of the joint fit (each one forward Jacobian of every window), after a warm start of
         each spot's own parameters (at most :data:`WARM_ITER`); progress messages
@@ -244,12 +265,14 @@ def fit_spots(groups: list, crystal: dict, geom: dict, row: dict, det_shape: tup
                        np.log(start["wing"]), np.log(start["fraction"] / (1 - start["fraction"])),
                        *np.log(np.broadcast_to(start["length"], (knots,)))])  # fmt: skip
     n_shared = len(theta0)
-    # the fitted parameters: theta = P phi; one convergence makes ky's and kz's logs one parameter
-    P = np.eye(n_shared)
+    unknown = set(hold) - set(HOLD)
+    if unknown or (one_convergence and "convergence" in hold):
+        msg = f"hold: {sorted(unknown)} not of {sorted(HOLD)}" if unknown else "one_convergence with the convergence held"
+        raise ValueError(msg)
+    # the fitted parameters: theta = theta0 + P dphi; one convergence makes ky's and kz's logs one parameter
     if one_convergence:
         theta0[1] = theta0[2] = 0.5 * (theta0[1] + theta0[2])
-        P[2, 1] = 1.0
-        P = np.delete(P, 2, axis=1)
+    P = parametrisation(n_shared, one_convergence, tuple(hold))
     n_fit = P.shape[1]
     T = np.zeros((n_shared + 5, n_fit + 5))
     T[:n_shared, :n_fit] = P
@@ -341,7 +364,8 @@ def fit_spots(groups: list, crystal: dict, geom: dict, row: dict, det_shape: tup
     except np.linalg.LinAlgError:
         cov = np.full((n_shared, n_shared), np.nan)
     se = np.sqrt(np.clip(np.diag(cov), 0, None))
-    corr = cov / np.outer(se, se)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        corr = cov / np.outer(se, se)  # NaN in a held value's row and column
     theta = jnp.asarray(theta)
     p = {k: np.asarray(v, np.float64) for k, v in _shared(theta).items()}
     out: dict = {k: float(v) if v.ndim == 0 else v for k, v in p.items()}

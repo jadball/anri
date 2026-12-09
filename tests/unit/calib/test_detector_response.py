@@ -94,6 +94,25 @@ class TestOmegaSpread(unittest.TestCase):
         np.testing.assert_allclose(b[ok], 2 * a[ok], rtol=1e-9)
 
 
+class TestHold(unittest.TestCase):
+    def test_parametrisation(self):
+        """theta = theta0 + P dphi: a held value has no fitted parameter (its row of P is zero, so a step leaves it at
+        its start), every other one has its own; one convergence ties ky and kz to one."""
+        n = len(detector.SHARED) - 1 + 3  # the six spreads and three knots
+        P = detector.parametrisation(n)
+        np.testing.assert_array_equal(P, np.eye(n))
+        for hold, rows in (({"psf", "bandwidth"}, [0, 3, 4, 5]), ({"convergence"}, [1, 2])):
+            P = detector.parametrisation(n, hold=tuple(sorted(hold)))
+            self.assertEqual(P.shape, (n, n - len(rows)))
+            np.testing.assert_array_equal(P[rows], 0.0)
+            free = [i for i in range(n) if i not in rows]
+            np.testing.assert_array_equal(P[free], np.eye(len(free)))  # the rest fitted as before
+        P = detector.parametrisation(n, one_convergence=True, hold=("psf",))
+        np.testing.assert_array_equal(P[1], P[2])  # ky and kz one parameter
+        np.testing.assert_array_equal(P[3:6], 0.0)
+        self.assertEqual(P.shape, (n, n - 1 - 3))
+
+
 class TestSolve(unittest.TestCase):
     def test_schur_complement(self):
         """_solve undamped is the Newton step of the whole system, and its Schur complement's inverse the whole

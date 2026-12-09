@@ -483,9 +483,11 @@ def _flat(t: dict, prefix: str = "") -> dict:
 
 
 def test_merge_code(tmp_path):
-    """load against par-merge: P(F) = P(B_1) + ... + P(B_n) + T(F), (A + B)(q) = B(q) for q in B, else A(q), each
-    base resolved the same way first. Computed here on flat names from each file's own quantities, in the order the
-    definition gives (a base's bases first), and compared with load's tables and origins, exactly."""
+    """load against par-merge: P(F) = T(G_1) + ... + T(G_m) over L(F) = L(B_1) u ... u L(B_n) u (F), a file reached
+    twice read where first reached, (A + B)(q) = B(q) for q in B, else A(q). Computed here on flat names from each
+    file's own quantities, in the order the definition gives, and compared with load's tables and origins, exactly:
+    for a chain without a file reached twice, and for one with (a variant building on a file its block names too,
+    with a file between them that the second reading would override)."""
     from anri.io import params
 
     files = {
@@ -520,3 +522,134 @@ def test_merge_code(tmp_path):
     assert [p for p, _ in got["files"]] == [str(tmp_path / n) for n in ("beamline.toml", "eiger.toml", "lens.toml",
                                                                           "block.toml")]  # fmt: skip
     assert sorted(n for n, _, _ in got["overrides"]) == ["beam.wavelength", "gonio.offsets.dty"]
+
+    # a file reached twice: lens.toml through block.toml, then again through variant.toml
+    more = {"later.toml": '[beam]\nwavelength = { value = 0.18, unit = "angstrom" }\n',
+            "variant.toml": 'base = ["lens.toml"]\n[beam]\nbandwidth = { value = 1e-3, unit = "1" }\n',
+            "top.toml": 'base = ["block.toml", "later.toml", "variant.toml"]\n'}  # fmt: skip
+    for name, text in more.items():
+        (tmp_path / name).write_text(text)
+    bases |= {"later.toml": [], "variant.toml": ["lens.toml"], "top.toml": ["block.toml", "later.toml", "variant.toml"]}
+    own |= {name: _flat({k: v for k, v in params.tomllib.loads(text).items() if k != "base"})
+            for name, text in more.items()}  # fmt: skip
+
+    def L(name: str) -> list:  # par-merge's list: the bases' lists, then the file, each file where first reached
+        out: list = []
+        for b in bases[name]:
+            out += [g for g in L(b) if g not in out]
+        return out + [name] if name not in out else out
+
+    def fold(names: list) -> tuple[dict, dict]:
+        values, origins = {}, {}
+        for g in names:
+            values = {**values, **own[g]}
+            origins = {**origins, **{q: str(tmp_path / g) for q in own[g]}}
+        return values, origins
+
+    assert fold(L("block.toml")) == (want, want_origins)  # the two forms agree without a file reached twice
+    want, want_origins = fold(L("top.toml"))
+    assert want["beam.wavelength"]["value"] == 0.18  # later.toml's: lens.toml is not read again over it
+    got = params.load(str(tmp_path / "top.toml"))
+    assert _flat(got["tables"]) == want
+    assert got["origins"] == want_origins
+    assert [p for p, _ in got["files"]] == [str(tmp_path / n) for n in L("top.toml")]
+
+
+def test_partners_code(tmp_path):
+    """load against par-partners on every combination of files for two lenses at one energy (the page's worked
+    example, and files that break it). The predicate is computed here from the page's definition, on each chain's
+    groups as written (id, members, partners, held), and compared with whether load accepts the chain."""
+    import itertools
+
+    import pytest
+
+    from anri.io import params
+
+    nominal = {"value": 750.0, "unit": "um", "source": "nominal"}
+    # each file: its table, the group's id, partners and held, and its quantities' values
+    groups = {
+        "beam_det": ("beam", "detAl", ["optics.al_crl.convergence", "detector.e.psf.core"],
+                     {"detector.e.sensor.thickness": nominal, "beam.wavelength": "rotAl"}, {"bandwidth": 1e-3}),
+        "beam_new": ("beam", "detNew", [], {}, {"bandwidth": 2e-3}),
+        "al": ("optics.al_crl", "detAl", ["beam.bandwidth", "detector.e.psf.core"], {"beam.wavelength": "rotAl"},
+               {"convergence": 6e-5}),
+        "si": ("optics.si_lens", "detSi", [], {"beam.bandwidth": "detAl", "detector.e.psf.core": "detAl",
+                                               "detector.e.sensor.thickness": nominal}, {"convergence": 8e-5}),
+        "psf": ("detector.e.psf", "detAl", ["beam.bandwidth", "optics.al_crl.convergence"],
+                {"beam.wavelength": "rotAl"}, {"core": 0.2}),
+        "psf_new": ("detector.e.psf", "detNew2", [], {}, {"core": 0.3}),
+        "al_setup": ("detector.e.pose", "rotAl", ["beam.wavelength"], {}, {"distance": 1.5e5}),
+        "si_setup": ("detector.e.pose", "rotSi", [], {"beam.wavelength": "rotAl"}, {"distance": 1.6e5}),
+    }  # fmt: skip
+    plain = {"det": ("detector.e.sensor", {"thickness": nominal}),
+             "det_thick": ("detector.e.sensor", {"thickness": {**nominal, "value": 500.0}})}
+    wavelength = ("beam", "rotAl", ["detector.e.pose.distance"], {}, {"wavelength": 0.23})  # in every chain
+
+    def text(table, fid, partners, held, values):
+        t: dict = {q: v if isinstance(v, dict) else {"value": v, "unit": "1"} for q, v in values.items()}
+        if fid is not None:
+            t = {"group": {"fitted": f"{fid}.h5", "id": fid, "partners": partners, "held": held}, **t}
+        node: dict = {}
+        out = node
+        for k in table.split("."):
+            node[k] = {}
+            node = node[k]
+        node.update(t)
+        return params.dumps_tables(out)
+
+    (tmp_path / "wl.toml").write_text(text(*wavelength))
+    for name, g in groups.items():
+        (tmp_path / f"{name}.toml").write_text(text(*g))
+    for name, (table, values) in plain.items():
+        (tmp_path / f"{name}.toml").write_text(text(table, None, [], {}, values))
+
+    def predicate(files: list) -> bool:  # par-partners, from the page
+        gs = [wavelength] + [groups[f] for f in files if f in groups]
+        merged: dict = {}  # quantity -> (its group's index, or None, and its value)
+        for i, (table, _, _, _, values) in enumerate(gs):
+            merged |= {f"{table}.{q}": (i, v) for q, v in values.items()}
+        for f in files:
+            if f in plain:
+                merged |= {f"{plain[f][0]}.{q}": (None, v) for q, v in plain[f][1].items()}
+        live = {i for i, _ in merged.values() if i is not None}  # groups replaced whole are gone
+
+        def iota(q):
+            i = merged[q][0]
+            return None if i is None else gs[i][1]
+
+        def sim(i: int, k: int) -> bool:
+            gi, gk = gs[i], gs[k]
+            mk = [f"{gk[0]}.{q}" for q in gk[4]]
+            mi = [f"{gi[0]}.{q}" for q in gi[4]]
+            return gi[1] == gk[1] or any(gi[3].get(q) == gk[1] for q in mk) or any(gk[3].get(q) == gi[1] for q in mi)
+
+        for i in live:
+            _, _, partners, held, _ = gs[i]
+            for q in partners:
+                if q in merged and (merged[q][0] is None or not sim(i, merged[q][0])):
+                    return False
+            for q, r in held.items():
+                if q not in merged:
+                    return False
+                if isinstance(r, str) and iota(q) != r:
+                    return False
+                if isinstance(r, dict) and (iota(q) is not None or merged[q][1]["value"] != r["value"]):
+                    return False
+        return True
+
+    assert predicate(["det", "beam_det", "al", "psf", "al_setup"])  # the worked example's blocks
+    assert predicate(["det", "beam_det", "si", "psf", "si_setup"])
+    n_ok = 0
+    for choice in itertools.product(["det", "det_thick"], ["beam_det", "beam_new"], ["al", "si"], ["psf", "psf_new"],
+                                    ["al_setup", "si_setup"]):  # fmt: skip
+        files = list(choice)
+        chain = tmp_path / ("_".join(files) + ".toml")
+        chain.write_text("base = [" + ", ".join(f'"{f}.toml"' for f in ["wl", *files]) + "]\n")
+        want = predicate(files)
+        n_ok += want
+        if want:
+            assert params.load(str(chain))["accepted"] == []
+        else:
+            with pytest.raises(ValueError, match="was fitted"):
+                params.load(str(chain))
+    assert 0 < n_ok < 32  # both outcomes are reached
