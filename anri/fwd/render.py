@@ -1545,7 +1545,9 @@ def row_peaks(
         e, h, b = _select_grains(entries, hkls, geom, row, margin, det_shape, mesh, select_chunk)[:3]
     else:
         ubi = entries["ubi"]
-        ce = max(nd, (select_chunk // n_hkls) // nd * nd)
+        # no larger than the map, to a power of 2: still one size (one compile) for every row of a map, and a small
+        # map is not padded to select_chunk pairs
+        ce = max(nd, min(select_chunk // n_hkls, 1 << (n_entries - 1).bit_length()) // nd * nd)
         found = []
         for start in range(0, n_entries, ce):
             stop = min(start + ce, n_entries)
