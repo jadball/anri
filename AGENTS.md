@@ -161,7 +161,10 @@ JAX is slow in three ways, and all three leave the GPU idle:
   Lengths that change between calls (e.g. after re-linearising) must be bucketed.
 - **Waiting on the host.** Many small calls from a Python loop, or a transfer back to the host (`float()`,
   `np.asarray`, `.item()`) in the loop, serialise the GPU. Do each pass as a few large jitted calls, and bring back
-  one number, or one compact array per large block.
+  one number, or one compact array per large block. A JAX function called per item from a Python loop, outside
+  `jit`, is the worst case: each call dispatches every operation separately, and copies to the device every array
+  it is given (a 72 MB distortion map per spot once took a stage 20 minutes). Batch it with `jit(vmap(...))` and
+  pass big arrays as arguments, copied once.
 - **Compiling one huge program.** `jit` inlines every call, whatever module it lives in, so XLA sees one flat graph;
   its compile time grows with that graph, and much faster on GPU (autotuning and a kernel compile per matrix product,
   loop unrolling, `ptxas`) than on CPU. Keep each compiled program small: jit a method's per-chunk kernel, and loop
@@ -173,7 +176,13 @@ JAX is slow in three ways, and all three leave the GPU idle:
 
 Before handing code over: count, from the code, the compiles and host syncs per pass and per run, and the size of each compiled program, and check them on
 a small case (`JAX_LOG_COMPILES=1` lists every compile; `XLA_FLAGS=--xla_dump_to=<dir> --xla_dump_hlo_as_text` writes each
-program's HLO before and after optimisation). Check the property the maintainer asked for with the code's
+program's HLO before and after optimisation).
+
+**A slow start is not always a slow compile.** Before investigating the compiler, check with `JAX_LOG_COMPILES=1`
+which program is compiling: the log prints `Compiling jit(f)` when a compile starts and `Finished XLA compilation
+of jit(f)` when it ends. If the big program has not started compiling, the time is on the host (an eager loop, a
+transfer, file reading), whatever the CPU load looks like; a stream of small modules (`jit_add`, `jit_stage`,
+`jit_convert_element_type`) is an eager loop. Check the property the maintainer asked for with the code's
 own output (e.g. the grid size printed by `--check`).
 
 ## Scale
