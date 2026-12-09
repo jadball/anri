@@ -59,8 +59,7 @@ def setup(n_cpu: int = 4, preallocate: bool = False, cache_dir: str | None = Non
     It also sends XLA:GPU's matrix products to cuBLAS instead of Triton (``--xla_gpu_enable_triton_gemm=false``),
     unless ``XLA_FLAGS`` already sets that flag. anri's products are small (3x3 rotations, and per-spot blocks of a
     dozen parameters under ``jax.jacfwd``), and many: the detector stage's likelihood holds ~400 of them. XLA:GPU
-    compiles each as its own Triton kernel, trying several configurations, which kept 78 cores busy for over 20
-    minutes on an L40S for a program XLA:CPU compiles in ~2 minutes on 4 cores. cuBLAS needs no compile per product.
+    compiles each as its own Triton kernel, trying several configurations; cuBLAS needs no compile per product.
     The flag is ignored on CPU.
     """
     from jax._src import xla_bridge
