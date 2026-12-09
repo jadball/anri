@@ -721,7 +721,9 @@ class TestFitStage(unittest.TestCase):
             want = np.asarray(raw["H"]).reshape(raw["n_rings"], len(reach), -1) * reach[None, :, None]
             self.assertTrue((~reach).any())
             np.testing.assert_array_equal(np.asarray(fit_data["H"]), want.reshape(-1))
-            self.assertEqual(ix.data.scan_bins(sc), (1.0, 1.0, 360, sc["n_o"] // 4))  # the defaults, recorded
+            # the defaults, recorded: the lit omega bins made whole frames of 1 deg (idx-frames), the fit's 1 deg kept
+            self.assertEqual((sc["b_o"], sc["r_o"]), (1.0, 1))
+            self.assertEqual(ix.data.scan_bins(sc), (1.0, 1.0, 360, sc["n_o"]))
             # other bins and intensity model: recorded, and the histograms sized by them
             other = ix.stages.stage_histogram(tmp, "fe", "half", os.path.join(tmp, "h2.h5"), **ROLES, rings=3, parfile=toml,
                                               bins=(1.0, 0.5),
