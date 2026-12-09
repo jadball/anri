@@ -51,117 +51,19 @@ Consequences for methods:
 - **Spreads are anisotropic:** use a full 3 × 3 covariance in rotation, not one width.
 - **Phantoms must render real bananas:** where a phantom's orientation varies continuously along the rays, check that its peaks are continuous arcs, not a ladder of sub-peaks spaced by the voxel grid's orientation steps, before using it to judge a method. Separate maxima from real structure (twins, cells misoriented beyond the instrument's resolution) are expected and fine. Path averaging (each voxel taking its rays' average) is the failure to test for: shifts shrunk towards the grain mean.
 
-### The ID11 beamline (ESRF)
+### ESRF ID11
 
-Most data come from scanning 3DXRD at ID11. What is known about its optics, so it need not be asked again; what the
-data files record is at the end of this section.
+Most data come from scanning 3DXRD at ID11. What is known about the ESRF, the beamline, its optics, the beam, the
+stations and the detector is in `agents/id11.md`. **Read it before anything that depends on them** (bandwidth,
+convergence, focus and beam size, point spread, count rate, what the masterfiles record); don't assume from
+memory. Keep beamtime-specific values out of it.
 
-- **Layout** (ID11's Confluence page "Equipment", distances from the source): primary slits 26.8-27.3 m, a fixed
-  0.6 × 0.6 mm aperture at 28.6 m, the Laue-Laue monochromator 29.5-30.4 m, the IVT transfocator 30.7-32.2 m, slit 3
-  at 37.6 m, the EH1 diffractometer at 42 m, slit 6 at 48 m, the IAT CRL at 94 ± 0.5 m, the EH3 (3DXRD, TDXRD)
-  diffractometer at 95.8 m and NSCOPE at 99 m. Slit 2's largest aperture, 600 µm, fills most of the transfocator's
-  centre; the transfocator's acceptance is not much larger.
-- **Source** (EBS, in-vacuum undulator u22; maintainer, from ESRF's official figures): standard deviations 30.4 µm (h)
-  × 5.11 µm (v); divergences 6 µrad (h) × 5 µrad (v) on the 3rd harmonic, 6 × 4.5 µrad on the 5th. After the
-  monochromator the apparent source is roughly twice as large or more (measured on ID11). The older "60 µm × 20 µm"
-  is a FWHM-scale figure, not a standard deviation.
-- **Monochromator:** a horizontally deflecting, fixed-exit, bent Laue-Laue Si(111) double-crystal monochromator
-  (Baruzzo et al., "Laue-Laue monochromator for ID11 beamline at ESRF", MEDSI 2008). At commissioning: crystals 2.5 mm
-  thick, asymmetric cut 12.5°, designed for dE/E ~1e-3; the first crystal bent so every ray of the fan meets its planes
-  at the same angle (calibrated on the shift of the Sn edge across the fan), the second matched to it by its rocking
-  curve. The bend is set up in this (Rowland) geometry routinely, not only at commissioning (maintainer). Current crystals (ESRF's modelling page "Laue bent crystal reflectivities", version 2, December 2026, table 1): Si(111), source distance p ~32 m, asymmetry χ = 12°, thickness 2.5 mm (marked uncertain there, but confirmed by the maintainer), about the upgrade the page models (p = 31.6 m, χ = 12.5°, 2.5 mm). At the Rowland radius (R = p / cos(χ ± θ_B), ~32-33 m) the dispersion after the crystal (energy tied to position) is smallest. The page's wave-optics bandwidth of the pair is computed for the upgrade geometry, not the current one (its Figure 9, read off a log axis): ~0.08% at 40 keV, ~0.10% at 54 and ~0.12-0.13% at 72 keV. With about the same cut and thickness it is a close guide, not a calculation for the current monochromator; the measured values below agree with it within the reading. In 2011 the crystals were of variable thickness, the bandwidth 1e-3 to 10e-3 depending on the energy and
-  the section in the beam (Vaughan et al., 2011, J. Synchrotron Rad. 18, 125–133); the current ones are 2.5 mm. Bandwidth below.
-- **Horizontal dispersion:** the monochromator widens the beam horizontally: focused at 94 m by the transfocator,
-  horizontal spots were ~300 µm where the source alone gives ~120 µm (Vaughan et al., 2011, "broadened by dispersion
-  from the horizontal geometry of the monochromator"). If that widening carries wavelength (a bent Laue crystal
-  reflects different wavelengths at different depths, which exit at different lateral positions), the wavelength
-  varies across the focused beam horizontally. The Rowland bend minimises that (above), but how much is left at the
-  focus is not derived or measured yet: derive it before relying on it, and before assuming it away (it would act as a strain gradient across the beam).
-- **Transfocator (tfoh1, the in-vacuum IVT; Vaughan et al., 2011):** nine water-cooled cartridges with 1, 2, 4, 8, 16
-  and 32 Be lenses and 32 and 64 Al lenses; lens radius 200 µm, aperture 1 mm (0.85 mm physical for Be). One Be lens
-  has f = 0.296 E² m (E in keV); one Al lens focuses as 1.568 Be lenses. It was ~31.5 m from the source in 2011. The
-  Bliss masterfiles log each cartridge in or out (`instrument/tfoh1ctrl`: L1-L8 and P0); which cartridge each name is
-  has not been confirmed (presumably L1-L6 the Be cartridges in order, L7 and L8 the Al ones). It does not change the
-  bandwidth (below). It is also used in front of the Si lenses. The focusing optics after it are one of these, never both (only the transfocator may be added before either):
+### What the data are
 
-- **Si planar nanolenses:** two 1D chips, one focusing horizontally, one vertically, each with ten rows of lenses
-  (Snigirev et al., Proc. SPIE 6705, 670506, 2007: physical aperture 50 µm for every row). ID11's
-  Confluence page "Silicon CRL" lists the rows; each focuses at ~100 mm at its design energy, and f moves as E²:
-
-  | Row | Design energy | f | Lenses | Length | Aperture |
-  |---|---|---|---|---|---|
-  | 1 | 10 keV | 106.6 mm | 12 | 620 µm | 23.38 µm |
-  | 2 | 15 keV | 103.5 mm | 28 | 1436 µm | 27.58 µm |
-  | 3 | 20 keV | 99.3 mm | 52 | 2660 µm | 30.63 µm |
-  | 4 | 25 keV | 101.0 mm | 80 | 4088 µm | 33.71 µm |
-  | 5 | 30 keV | 100.5 mm | 116 | 5924 µm | 35.69 µm |
-  | 6 | 35 keV | 99.2 mm | 160 | 8168 µm | 36.78 µm |
-  | 7 | 40 keV | 99.7 mm | 208 | 10616 µm | 37.3 µm |
-  | 8 | 45 keV | 99.5 mm | 264 | 13472 µm | 38.06 µm |
-  | 9 | 50 keV | 100.1 mm | 324 | 16532 µm | 38.15 µm |
-  | 10 | 55 keV | 100.1 mm | 392 | 20000 µm | 37.84 µm |
-
-  f = R / (2 N δ) gives the same apex radius, R ≈ 12.5 µm, for every row. The "aperture" column is an effective
-  aperture from a lens calculator, not the physical one (50 µm). The two chips sit at different distances, so in
-  general they use different rows: their convergences differ. The beamline script `siguess(energy)` suggests rows
-  and distances: e.g. at 43.44 keV horizontal row 8 at 92.65 mm with vertical row 6 at 152.87 mm. `shnee` moves both
-  chips along the beam and `axmo` (mounted on it) the vertical one only, both positive away from the sample; their
-  absolute values mean nothing. The row in use is not recorded. The beamline's `lenscalc.py` (`siguess`) places them:
-  f = R / (2 N δ) + L/6 for a row of N lenses and length L = 20 mm × N/392 (R = 12.5 µm), image distance from the
-  source at 99 m, `shnee` = that distance less L/2 for the horizontal row, `axmo` = the same for the vertical row less
-  `shnee`. Differences of recorded positions are more reliable than the positions, so match the pair against the
-  rows' predictions. The human gives the rows when known.
-- **Al CRL boxes:** two 2D boxes of fixed lens counts, used one at a time or together: **102 lenses, 173 lenses, or
-  both (275)**. Not a number chosen per energy: these three are the only choices. Lenses of apex radius R = 30 µm,
-  10 µm between apexes; 96 m from a source of 60 µm (h) × 20 µm (v). Each set is designed to focus at ~50 cm at one
-  energy (below; IMT RAS X-ray optics calculator, CRL page, screenshots from the maintainer; its "effective aperture"
-  is that tool's own definition, not the Gaussian width of the transmitted beam). At another energy f moves as E²
-  (ID11's Confluence page "Aluminium CRL", f = R / (2 N δ) with xraylib's δ: 173 lenses 0.466 m at 54 keV, 275
-  lenses 0.522 m at 72 keV, 102 lenses 0.501 m at 43 keV). The lenses are in when `aly` is 0 (out at -7.5), `alz` at 0.
-  `alx` is a motor position, not the distance: its offset depends on which boxes are in and where on the rail.
-  Measured at the focus (commissioning, April 2025; beam 0.5 µm h × 0.3 µm v): 173 lenses at 54.06 keV and 275 at
-  71.48 keV both at `alx` 487.323, 102 at 43.59 keV at 523.02. The 173 box also has a back position on the rail,
-  175 mm further. So the focus is at `alx` ≈ (the commissioning value) + (the change of f with energy), and the
-  sample sits roughly `alx` minus that past the focus (motors cannot be trusted precisely: below). Measured
-  acceptance of the 173 box at 54 keV: about 0.1 × 0.1 mm, as the lenses' absorption alone gives. Their physical
-  aperture is not recorded; it does not matter at these energies (the absorption already confines the beam).
-
-  | Lenses | Design energy | f (thin) | f (thick) | Image distance | Effective aperture | Lens length |
-  |---|---|---|---|---|---|---|
-  | 102 | 43 keV | 50.43 cm | 50.45 cm | 50.72 cm | 118 µm | 1.02 mm |
-  | 173 | 56 keV | 50.46 cm | 50.49 cm | 50.75 cm | 115 µm | 1.73 mm |
-  | 275 (both) | 70 keV | 49.61 cm | 49.66 cm | 49.92 cm | 105 µm | 2.75 mm |
-
-- **Lens and slit motors cannot be trusted precisely:** a lens can be remounted or a motor reset, so a position in
-  the masterfiles (`alx`, `shnee`, `axmo`, the Si lens translations) gives at most a rough distance. Use the optics'
-  design (lens counts, focal lengths) and say what was assumed.
-- **Box beam:** no focusing lenses; on TDXRD slit 7 defines the beam and slit 8 is set a little wider; on NSCOPE
-  slit 9 defines it. A sample can be ~1 mm wide.
-- **Stations:** NSCOPE and TDXRD. TDXRD has a bigger rotation stage with ~1 µm radial runout, comparable to the voxel size: the sample moves across the beam by up to ~1 µm, periodically in omega. That shifts voxels between dty rows (a position error); it does not widen peaks in omega, which only rotations do.
-- **Measured resolution** (`anri/sandbox/indexer/peak_widths.py` on undeformed Si crystals, Al CRLs, 0.05° frames, both stations): peak cores are narrower than one frame at every η, ~0.05° near η = 0 (~0.15 mrad vertical convergence). Bright peaks also have weak tails over 5-9 frames, most likely thermal diffuse scattering (they are not fitted as extra populations). So measured omega widths beyond this are the sample's.
-- **Overfocusing:** the transfocator is sometimes set to overfocus, sending a divergent beam into the lenses. This enlarges the beam at the sample, by an amount chosen per experiment (e.g. Al CRLs focusing to 0.5 µm FWHM, transfocated upstream to ~2 µm FWHM). Moving the lenses off focus (`alx`, `shnee`) is the other way to enlarge the beam.
-- **Bandwidth:** with the bend matched, the bandwidth is the same for every ray, not tied to its direction, and set by the crystals' thickness, cut and bend: a fixed angular passband Δθ, giving Δλ/λ = Δθ / tan θ_mono, which grows in proportion to the energy. Measured on Si cubes (joint fits of slow-crossing spots), FWHM ~0.7e-3 to 0.95e-3 at 54 keV and ~1.25e-3 at 72 keV: Δθ ≈ 26-34 µrad, the same with and without the transfocator, as the matched bend predicts. It can differ between beamtimes at the same energy: the second crystal is rocked to set the energy precisely, so the two crystals can sit slightly off each other, and the pair then passes only the overlap of their passbands (a narrower bandwidth with a proportional loss of flux). The second crystal's angle is not in the masterfiles. Neither the detector nor a crystal can narrow omega widths (a crystal's imperfections only add). The paper's rocking curve at 44.3 keV is ~30 µrad FWHM. The simulator's default, 2e-3, is not reproduced by any of these; nor by the wave-optics calculation for the upgrade geometry, whose cut and thickness are about the current ones (above); it is probably an older or a nominal figure. With the bend matched, the unfocused beam should carry the same bandwidth; if it measures wider, the bend is not matched across the fan, and only the focused beam's narrow part of the fan escapes the mismatch. The earlier "at most ~3e-4" from `python -m anri.calib detector` was wrong: that fit leaves each spot's tangential width free, so its shared core is a radial residual, and the rate-widened strong low-2θ spots (see the Eiger's rate response below) inflated the core until the high-2θ spots had no room left for the bandwidth. Measure it per experiment (it depends on the crystal section and the energy); don't assume one value.
-- **Detector:** Eiger2 CdTe 4M (E-08-0144), 750 µm sensor; absorption length 111 µm at 43.6 keV, 199 µm at 54, 328 µm at 65.3, 431 µm at 72.2 (xraylib: `module load jupyter-slurm`). A thick sensor smears each spot outward along its ray by where its photons stop (the renderer's `geom["sensor"]`).
-- **Eiger settings** (read from the camera in December 2026 and believed unchanged before; only the thresholds and the difference mode are logged in the Bliss files): count-rate correction, flat-field correction, virtual-pixel correction, pixel mask and retrigger all on; auto-summation on by default, but the scans turn it off for frames shorter than 5 ms (so at the usual 2 ms each frame is one readout, and the count-rate correction is per frame); difference mode off, so only the lower threshold counts (the second threshold, ~1.4 × the photon energy, is set but unused); BSLZ4 compression, dynamic pixel depth. The lower threshold is half the photon energy in every scan so far: 21.5-21.8 keV at 43.5 keV, 27.1 at 54, 36 at 72. Fluorescence absorbed in a neighbouring pixel is counted only if its line is above the threshold (Cd Kα 23.2, Kβ 26.1, K edge 26.7; Te Kα 27.5, Kβ 31.0, K edge 31.8 keV): both Cd and Te at 43.5 keV, Te only at 54, none at 72. So the point spread is a charge-sharing core plus a fluorescence wing of ~1.1-1.5 px whose weight depends on energy and threshold: ~28% of a spot's counts at 43.6 keV, small at 72 keV. One Gaussian cannot be it (the renderer's `geom["psf_mix"]`); measure it per energy and threshold with `python -m anri.calib detector`, on spots inside the counter's linear range (below). The core of ~0.2-0.3 px fitted so far was inflated by rate-widened spots: tangential widths of weak spots at 72 keV allow ~0.1 px. A wrong point spread is not harmless: the sandbox refiner absorbed the missing wing as voxel-to-voxel strain.
-- **The Eiger's rate response is nonlinear, and it is the instantaneous rate that matters.** The count-rate correction is applied per frame as if the rate were constant over the frame. A spot that crosses its Bragg condition in a fraction of a frame (a perfect crystal, |sin η| not small, 0.05° frames of 2 ms) delivers its photons in ~0.1-0.3 ms, so its instantaneous rate per pixel is many times the frame average. Above an onset of order 10⁷ counts/s per pixel, instantaneous (uncertain by a factor of a few: it depends on the predicted crossing time) bright spots lose counts and widen isotropically, by up to +0.6 px² in variance on Si 111 at 72 keV. DECTRIS specify a maximum count rate of 1.7e9 photons/s/mm², 9.6e6 per pixel (EIGER2 X CdTe 4M technical specifications v1.9.0; the same for the Si sensor), which matches the onset. In an attenuation series at 43.5 keV the brightest pixel of the strongest spots falls as the flux rises. The counter cannot do that: retrigger (on by default, and in all these scans) makes it non-paralysable (EIGER2 user manual v2.0.0, section 3.2.4), so its count only levels off. The loss must come before the counter, in the front end or the sensor. Measured on Si cubes at 43.5, 54 and 72 keV: the effect follows the instantaneous flux, not detector position, 2θ or the frame-averaged rate (spots spread over several frames stay sharp at ~10 Mcps sustained); it has no memory over 1-10 s; it is the same in 7/8+1 and 28×12+1 fill modes. Its mechanism (front-end saturation at extreme local rates, space charge or polarisation in the CdTe) is not settled; no single dead time fits both the losses and the widening. Consequences: never read the point spread or the bandwidth off spots above the onset; check a calibration spot's predicted instantaneous rate first; expect strong low-order reflections of large undeformed grains to be affected in real data too.
-- **Fill mode** (Bliss masterfiles, `instrument/machine/filling_mode`): uniform (992 bunches), 7/8+1 and 28×12+1 hybrid are quasi-continuous for the counter (bunches 2.84 ns apart within the trains); 16- and 4-bunch modes would cap a pixel at one count per bunch (5.7 and 1.4 MHz) and change the counting law.
-- **Beam profile:** Gaussian across dty, its width measured per experiment (always, for scanning), the same way for the Al CRLs and the Si lenses (ID11's Confluence page "04 - Align Si lenses (NSCOPE)"): a gold grain on the edge of a W/Au cross wire (5 µm W wire coated with Au, aligned on the rotation axis) is the probe, an Eiger ROI around one of its diffraction spots (`eiger:roi_counters:roiN_sum`) the counter, and at fixed ω (rot = 0) `dscan py` gives the horizontal profile (without the piezo, usually a fly scan of dty, more accurate than `nty`), `dscan pz` (`ntz`) the vertical one; its FWHM is the beam size. It is the beam convolved with the grain (size not recorded), so slightly larger than the beam. The focusing macros are Hartmann tests built on the same scans (beamline file `nc_bliss.py`, function `raytrace`): slit 9 is closed to a small gap (`s9hg`/`s9vg`: 0.025 mm for the Si macros, 0.05 mm for the Al ones) and set at its offset −gap/2, 0 and +gap/2 (`s9ho`/`s9vo`, relative to where it was; restored afterwards), with one profile scan at each (`dscan` of py, px or pz over ±rng, 40 points, or a `dfscan`, a fly `fscan`, of dty). Each profile's centre is the weighted mean above half maximum (`jcen4`), and a line through the three centres against the slit offset gives the slope. Si (`nchoriz_py`, `nchoriz_px` at rot = 90, `nchoriz_dty`, `ncvert`; counter `mca:Au_det0`, Au fluorescence, by default): slit 9 is upstream of the Si lenses, and the printed correction is the centre difference / 25 µm × `shnee` (× (`shnee` + `axmo`) vertically). Al (`alhoriz_py`, `alhoriz_px`, `alhoriz_dty`, `alvert`; counter `eiger:roi_counters:roi3_sum`): slit 9 is downstream of the Al CRLs, between them and the focus, and the suggested `alx` shift is 0.4 × the slope (µm per mm; 0.2 for `alvert`), 0.4 being, in the code's comment, "about 400 mm to slits ?": empirical. The camera does not track the spot. The macro's printed correction is applied by hand (`umvr`), so the move that follows a Hartmann run in the scan sequence shows which way was taken. The lenses are not always focused with the macros: they can be walked by hand (e.g. in `alx`) with a profile at each position, which traces the beam size against distance and so places the focus. The measured size also places the sample against the focus: the size squared is the focus size squared plus (convergence × distance from the focus) squared. Which side of the focus it is on, the size cannot say: the Hartmann test (above: beam centre against slit offset; for a slit at distance a after a lens focusing at v, the slope is −Δ/(v − a) with Δ the distance past the focus, so zero at the focus and of opposite signs before and after it; a slit upstream of the lens gives −Δ/v) can, once the signs of the motors are known. The dty step is usually set to the beam FWHM, sometimes a little over- or undersampled (the indexer assumes FWHM = dty step).
 - **Frames integrate through motion, always.** Omega rotates continuously, so every frame integrates over its whole omega step. In some scans dty also moves slowly during the rotation, so a frame integrates through dty too; each frame has its own dty reading (the indexer bins frames by it). A model must integrate each frame over its omega range, and over its dty range where dty moves: never treat a frame as one omega or one dty.
 - **Intensities:** normalised frame by frame to a monitor counter when the indexer's `--monitor` is given (as ImageD11's `DataSet.set_monitor`). Ignore extinction; absorption along the incoming and diffracted paths can matter.
 - **The sparse data are thresholded:** segmentation keeps only pixels above a cut, so the faint parts of a peak (the ends of a banana, its tails) can be missing. Treat pixels below the cut as censored, not as zero, and don't fit only the bright core.
-
-Consequences:
-
-- **Convergence at the sample** is at most about effective aperture / f: ~0.2 mrad (0.012°) for the Al CRLs, ~0.4-0.5 mrad for the Si lenses, whatever comes in upstream. It also widens spots across the ring: σ ~ 8e-5 rad (Al CRLs) at 180 mm is ~0.2 px, so the detector stage needs it (`[beam] convergence`); Si cube fits give 5-8e-5 rad.
-- **What widens a peak in omega and η** (convergence, bandwidth, orientation spread, axis wobble) and which reflections measure which: `docs/source/theory/peak_shape.rst` (`ps-omega`) and `refiner.rst` (the instrument's omega kernel). Near η = 0 and 180° every term but the horizontal convergence is magnified; an undeformed single crystal (e.g. a Si cube) separates instrument from sample.
-- **What the data files record:** the Bliss masterfiles hold the transfocator's cartridges (`instrument/tfoh1ctrl`),
-  which focusing optics were in (`instrument/positioners/aly` close to 0: the Al CRLs; `hlz`/`vly` for the Si lenses), the slits
-  (`s7`-`s9`: s8 a few metres upstream of the Al CRLs, normally wide open; s9 between the Al and Si lens positions,
-  so it does not cut the beam into the Al CRLs), the fill mode
-  (`instrument/machine/filling_mode`) and the Eiger's thresholds and difference mode. Not recorded: which Al CRL boxes or Si lens rows
-  were used, the monochromator's crystal section and bend, and the Eiger's other settings: ask the maintainer, or
-  measure them (bandwidth and convergence from a Si rotation, `det-split`). The beam size is not a recorded number,
-  but its profile scans (below) are in the alignment masterfiles, usually a separate sample (the W/Au cross).
+- **What widens a peak in omega and η** (convergence, bandwidth, orientation spread, axis wobble) and which reflections measure which: `docs/source/theory/peak_shape.rst` (`ps-omega`) and `refiner.rst` (the instrument's omega kernel). Near η = 0 and 180° every term but the horizontal convergence is magnified; an undeformed single crystal (e.g. a Si cube) separates instrument from sample (the instrument's values: `agents/id11.md`).
 
 ## Use JAX
 
