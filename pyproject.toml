@@ -63,7 +63,7 @@ omit = ["anri/sandbox/*"]
 exclude_also = ['if __name__ == "__main__":']
 
 [tool.pytest.ini_options]
-testpaths = "tests/"
+testpaths = ["tests/unit", "tests/theory", "tests/reference"]  # unit tests (and test_index) first
 python_classes = [
   "Test*",
   "*Test"

@@ -36,7 +36,7 @@ jobs:
         task:
           - name: Test
             run: |
-              pytest --cov --cov-branch --cov-report=xml -v --color=yes tests/
+              pytest --cov --cov-branch --cov-report=xml -v --color=yes tests/unit tests/theory tests/reference
         
         # exclude:
         #   - os: windows-latest
