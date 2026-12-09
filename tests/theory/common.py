@@ -20,10 +20,16 @@ from anri.maths.utils import float64
 
 
 def is_zero(expr: sp.Expr | sp.MatrixBase) -> bool:
-    """True if an expression (or every entry of a matrix) simplifies to zero."""
+    """True if an expression (or every entry of a matrix) simplifies to zero.
+
+    First exactly, as a rational function: over one denominator (``together``), an expanded numerator of 0 is an
+    identity wherever the expression is defined. Only if that is not 0 does ``simplify`` look for identities beyond
+    rational ones (trigonometric, radicals), which is slow: the rational test alone took test_axis_tilt from 68 s to
+    1 s."""
     if isinstance(expr, sp.MatrixBase):
         return all(is_zero(e) for e in expr)
-    return sp.simplify(sp.expand(expr)) == 0
+    num, _ = sp.fraction(sp.together(expr))
+    return sp.expand(num) == 0 or sp.simplify(sp.expand(expr)) == 0
 
 
 def rank(M: sp.MatrixBase) -> int:
