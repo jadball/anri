@@ -43,24 +43,22 @@ jobs:
         #     python-version: "3.14"  # Currently no bslz4-to-sparse wheel for Python 3.14 on Windows
         
         include:
-          # TEMPORARY (PR #84): why one render test takes 0.6 s on main and 210 s here on 3.14. Twice, each its own
-          # process, with the restored compile cache: compiling or running, and does the second run hit the cache?
+          # TEMPORARY: why one render test takes 2 s on its own and ~200 s in the full 3.14 run. Warm cache, each its
+          # own process: plain, with coverage, with pytest's log capture (pyproject sets log_level DEBUG), with both.
           - os: ubuntu-latest
             python-version: "3.14"
             task:
               name: Diagnose
               run: |
                 set +e +o pipefail  # report, never fail
-                lscpu | grep -E "Model name|^CPU\(s\)"
-                mkdir -p "$JAX_COMPILATION_CACHE_DIR"; echo "cache files: $(ls "$JAX_COMPILATION_CACHE_DIR" | wc -l)"
-                for i in 1 2; do
-                  date -u +%T
-                  JAX_LOG_COMPILES=1 pytest -s -q -p no:cacheprovider -p no:logging "tests/unit/fwd/test_render.py::TestBeamFold::test_kink_and_float32" > diag.log 2>&1 || true
-                  grep -a -E "passed|failed" diag.log | tail -1
-                  echo "compiles: $(grep -a -c 'Finished XLA compilation' diag.log), cache hits: $(grep -a -c -i 'cache hit' diag.log)"
-                  grep -a -o -E "Finished XLA compilation of [^ ]+ in [0-9.e+-]+ sec" diag.log | sort -t' ' -k7 -g -r | head -8
+                python --version
+                coverage debug sys | grep -E "coverage_version|core|CTracer"
+                T="tests/unit/fwd/test_render.py::TestBeamFold::test_kink_and_float32"
+                mkdir -p "$JAX_COMPILATION_CACHE_DIR"
+                pytest -q -p no:cacheprovider -p no:logging "$T" > /dev/null 2>&1  # warm the cache
+                for opts in "-p no:logging" "-p no:logging --cov --cov-branch" "" "--cov --cov-branch"; do
+                  echo "== pytest $opts: $(pytest -q -p no:cacheprovider $opts "$T" 2>&1 | grep -a -E 'passed|failed' | tail -1)"
                 done
-                date -u +%T
 
           - os: ubuntu-latest
             python-version: "3.14"
