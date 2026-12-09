@@ -75,7 +75,7 @@ data files record is at the end of this section.
   has f = 0.296 E² m (E in keV); one Al lens focuses as 1.568 Be lenses. It was ~31.5 m from the source in 2011. The
   Bliss masterfiles log each cartridge in or out (`instrument/tfoh1ctrl`: L1-L8 and P0); which cartridge each name is
   has not been confirmed (presumably L1-L6 the Be cartridges in order, L7 and L8 the Al ones). It does not change the
-  bandwidth (below). The focusing optics after it are one of these, or both together:
+  bandwidth (below). The focusing optics after it are one of these, never both (only the transfocator may be added before either):
 
 - **Si planar nanolenses:** two 1D lenses (one horizontal, one vertical). f ~ 10 cm, physical aperture 50 µm, effective aperture ~38 µm at 40-55 keV (Snigirev et al., Proc. SPIE 6705, 670506, 2007).
 - **Al CRL boxes:** two 2D boxes, 96 m from a source of 60 µm (h) × 20 µm (v); lenses of R = 30 µm, 10 µm between apexes.
@@ -104,9 +104,12 @@ Consequences:
 - **Convergence at the sample** is at most about effective aperture / f: ~0.2 mrad (0.012°) for the Al CRLs, ~0.4-0.5 mrad for the Si lenses, whatever comes in upstream. It also widens spots across the ring: σ ~ 8e-5 rad (Al CRLs) at 180 mm is ~0.2 px, so the detector stage needs it (`[beam] convergence`); the ma7389 Si cube gave ~5e-5 rad.
 - **What widens a peak in omega and η** (convergence, bandwidth, orientation spread, axis wobble) and which reflections measure which: `docs/source/theory/peak_shape.rst` (`ps-omega`) and `refiner.rst` (the instrument's omega kernel). Near η = 0 and 180° every term but the horizontal convergence is magnified; an undeformed single crystal (e.g. a Si cube) separates instrument from sample.
 - **What the data files record:** the Bliss masterfiles hold the transfocator's cartridges (`instrument/tfoh1ctrl`;
-  e.g. ma7389 L4 and L7 in, id112611 L3 and L4, ma6512 and ihma936 at 54 and 72 keV none), the fill mode
+  e.g. ma7389 L4 and L7 in, id112611 L3 and L4, ma6512 and ihma936 at 54 and 72 keV none), which focusing optics
+  were in (`instrument/positioners/aly` close to 0: the Al CRLs; ma6512, ma7389 and ihma936 at 54 keV), the slits
+  (`s7`-`s9`: s8 a few metres upstream of the Al CRLs, normally wide open; s9 between the Al and Si lens positions,
+  so it does not cut the beam into the Al CRLs), the fill mode
   (`instrument/machine/filling_mode`) and the Eiger's thresholds and difference mode. Not recorded: which lens boxes
-  or nanolenses were used, the monochromator's crystal section and bend, the beam size, and the Eiger's other settings:
+  boxes were used, the monochromator's crystal section and bend, the beam size, and the Eiger's other settings:
   ask the maintainer, or measure them (bandwidth and convergence from a Si rotation, `det-split`).
 
 ## Use JAX
