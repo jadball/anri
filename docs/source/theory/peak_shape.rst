@@ -154,6 +154,26 @@ as their neighbours:
 
 **Code:** :func:`anri.fwd.render.make_row`.
 
+A scan may record where each frame's exposure started and stopped. A detector that reads out between frames with a
+shutter closed (a CCD such as the Frelon) leaves omega unrecorded between them, and an interlaced scan fills those gaps
+on a second pass, turning back, with frames that need not meet the first pass's exactly. Frame :math:`j` then
+records omega over its own range :math:`[a_j, b_j)` (its start and stop, in increasing order), and the frames may leave
+gaps and overlap. The cells of :eq:`ps-edges`, from the sorted centres, still place each peak's window (Windows,
+below), and its frames' order; what a frame records is its own range:
+
+.. math::
+    :label: ps-frame-range
+
+    P_j = \Phi\!\left(\frac{b_j - \mu_\omega}{\sigma_\omega}\right) - \Phi\!\left(\frac{a_j - \mu_\omega}{\sigma_\omega}\right),
+
+with the mean and variance of omega within the frame from :eq:`ps-truncated` over :math:`[a_j, b_j)`. A scan that
+gives only centres has :math:`a_j = e_j`, :math:`b_j = e_{j+1}`.
+
+**Definition:** a frame records omega over its exposure, and only there. With :eq:`ps-factor` it is checked against
+the code by ``tests/theory/test_peak_shape.py::test_faces_code`` (an interlaced scan's frames).
+
+**Code:** :func:`anri.fwd.render.make_row` (``omega_range``).
+
 Integrating a Gaussian over frames and pixels
 ---------------------------------------------
 
@@ -311,8 +331,8 @@ frames inside the scan, and :math:`t(x) = (x - \mu_\omega)/\sigma_\omega`:
     :label: ps-faces
 
     \begin{aligned}
-    L_0 &= \Phi(t(e_{j_o})) - \Phi(t(e_0)), &
-    L_1 &= \Phi(t(e_n)) - \Phi(t(e_{j_o + n_o})), \\
+    L_0 &= m\,[\Phi(t(B_{j_o})) - \Phi(t(A_0))], &
+    L_1 &= m\,[\Phi(t(B_n)) - \Phi(t(A_{j_o + n_o}))], \\
     L_2 &= \sum_j P_j\, \Phi\!\left(\frac{i_j - \tfrac{1}{2} - \mu_{s|j}}{\sigma_{s|j}}\right), &
     L_3 &= \sum_j P_j\, \Phi\!\left(\frac{\mu_{s|j} - i_j - n_s + \tfrac{1}{2}}{\sigma_{s|j}}\right), \\
     L_4 &= \sum_j P_j \sum_i P_{i|j}\, \Phi\!\left(\frac{c_j - \tfrac{1}{2} - \mu_{f|ij}}{\sigma_{f|ij}}\right), &
@@ -320,24 +340,39 @@ frames inside the scan, and :math:`t(x) = (x - \mu_\omega)/\sigma_\omega`:
     \end{aligned}
 
 with the frame indices :math:`j_o` and :math:`j_o + n_o` clipped to the scan's :math:`[0, n]` (a window reaching past
-the scan's end has no frames beyond that face).
+the scan's end has no frames beyond that face), the frame masses :math:`P_j` of :eq:`ps-frame-range`, and, over the
+frames' own ranges (:eq:`ps-frame-range`), :math:`B_k = \max_{j < k} b_j` the furthest the frames before frame
+:math:`k` reach, :math:`A_k = \min_{j \ge k} a_j` the earliest the frames from :math:`k` on start (:math:`B_0 = A_0`,
+the scan's start, and :math:`A_n = B_n`, its end), and :math:`m` the most frames that hold any one omega. Frames that
+tile the scan (:eq:`ps-edges`) have :math:`A_k = B_k = e_k` and :math:`m = 1`.
 
-**Definition:** the light of the factorised Gaussian's cells beyond each face, summed by the telescoping of
-:eq:`det-pixel`; proved, with the sum below, by ``tests/theory/test_peak_shape.py::test_faces_partition``.
+**Definition:** the light beyond each face. Faces 2 to 5 are the light of the factorised Gaussian's cells beyond them,
+summed by the telescoping of :eq:`det-pixel`. Faces 0 and 1 bound the light the scan's frames beyond them record,
+:math:`R_0 = \sum_{j < j_o} P_j` and :math:`R_1 = \sum_{j \ge j_o + n_o} P_j`: each sum is the Gaussian integrated
+against the number of those frames holding each omega, which is at most :math:`m`, and zero outside
+:math:`[A_0, B_{j_o})` (or :math:`[A_{j_o + n_o}, B_n)`), so :math:`R_0 \le L_0` and :math:`R_1 \le L_1`, with equality for
+frames that tile the scan. A bound, not the sum itself, because the sum runs over every frame of the scan for every
+peak. Proved, with the sum below, by ``tests/theory/test_peak_shape.py::test_faces_partition``.
 
 They make up the rest of the scan's light:
 
 .. math::
     :label: ps-face-sum
 
-    \text{captured} + \sum_{k=0}^{5} L_k = \Phi(t(e_n)) - \Phi(t(e_0)) = \text{in\_range}.
+    \text{captured} + \sum_{k=2}^{5} L_k + R_0 + R_1 = \sum_j P_j \le m\,[\Phi(t(B_n)) - \Phi(t(A_0))]
+    = m\;\text{in\_range},
+
+all equalities, with :math:`R_0 = L_0` and :math:`R_1 = L_1`, for frames that tile the scan. A scan with gaps records
+less than in_range (the light in its gaps), one with overlaps may record more (the light in them twice).
 
 **Proof:** ``tests/theory/test_peak_shape.py::test_faces_partition`` (each face's cells telescope to its tail, and with
-the window's cells they add up to the scan's light), ``tests/theory/test_peak_shape.py::test_faces_code`` (each
-:math:`L_k` of a correlated peak, against :eq:`ps-faces` at 30 digits, and :eq:`ps-face-sum`),
+the window's cells and the frames beyond its omega faces they add up to the scan's light; the bounds on an interlaced
+scan's frames at 30 digits), ``tests/theory/test_peak_shape.py::test_faces_code`` (each :math:`L_k` of a correlated
+peak, against :eq:`ps-faces` at 30 digits, and :eq:`ps-face-sum`, for tiling and interlaced frames),
 ``tests/theory/test_peak_shape.py::test_captured_code``.
 
-The faces are exact for the factorised Gaussian: they are the light the renderer would put in the cells beyond them.
+Faces 2 to 5 are exact for the factorised Gaussian: they are the light the renderer would put in the cells beyond them,
+and so are faces 0 and 1 for frames that tile the scan.
 They are in the units of ``captured`` (fractions of the peak's Gaussian, after the beam's fold :eq:`int-fold`, before
 the beam's and the frames' weights). A mixture rendered over one window (a thick sensor's slices,
 :eq:`det-sensor-mix`; a mixed point spread, :eq:`det-psf-mix`, whose components share every window origin, since the
@@ -345,7 +380,7 @@ origins depend only on the centroid and the omega profile) has the faces of its 
 the faces are linear in the light, so no shape is assumed.
 
 How far beyond a face the light reaches follows from the same tails. Let :math:`T_g(m)` be the light of one Gaussian
-:math:`g` of a face beyond the face moved :math:`m` cells out (frames of equal width). Its cell masses are
+:math:`g` of a face beyond the face moved :math:`m` cells out (frames of equal width; faces 0 and 1 move a frame at a time, from :math:`B_{j_o}` to :math:`B_{j_o - 1}` and from :math:`A_{j_o + n_o}` to :math:`A_{j_o + n_o + 1}`). Its cell masses are
 log-concave (:eq:`mom-logconcave`), so the ratios of its tails fall and
 
 .. math::
@@ -403,6 +438,5 @@ What is left out
   whose own spread is large enough to curve (:ref:`theory_rotation_motion`, :eq:`ref-ring`).
 - **Exact rotations** for spreads beyond a few degrees (:eq:`ps-rotation` is first order).
 - **Strain spread** within an entry (it would widen peaks in :math:`2\theta` as :math:`2\varepsilon\tan\theta`).
-- **Dead time** between frames: the frames tile the scan (:eq:`ps-edges`).
 - **The factorisation's higher cumulants** (:eq:`ps-edgeworth`), for peaks streaking across pixels within one frame.
 - **Thermal diffuse tails**, seen on measured Si peaks over 5-9 frames.

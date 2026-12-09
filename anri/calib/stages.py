@@ -759,11 +759,11 @@ def stage_detector(
         geom["spatial"] = files["spatial"]
     scan = ds["scans"][0]
     omega = np.asarray(ds["omega"][0], float)
-    if not np.all(np.diff(omega) > 0):
-        msg = "the rotation's frames must turn omega one way, increasing"
-        raise ValueError(msg)
-    step = float(np.median(np.diff(omega)))
-    row = make_row(omega, np.full_like(omega, dty))
+    ranges = io.read_omega_ranges(ds)  # each frame's own range where recorded (a CCD's readout, interlaced scans)
+    row = make_row(omega, np.full_like(omega, dty), omega_range=None if ranges is None else ranges[0])
+    om_sorted, order = np.asarray(row["omega_sorted"]), np.asarray(row["order"])
+    step = float(np.median(np.diff(np.asarray(row["omega_edges"]))))  # the cells' width, for slow spots
+    swept = float(np.median(np.asarray(row["omega_hi"]) - np.asarray(row["omega_lo"])))  # omega a frame exposed
     with h5py.File(ds["masterfile"], "r") as h:
         det_name = ds["detector"] or "eiger"
         exposure = None if quasi else float(  # the rate's time: a photon counter's only
@@ -791,7 +791,7 @@ def stage_detector(
         raw = np.asarray(undistort(jnp.asarray(np.stack([m["sc"], m["fc"]], 1)), *map(jnp.asarray, geom["spatial"])))
     else:
         raw = np.stack([m["sc"], m["fc"]], 1)
-    fr = np.clip(np.searchsorted(omega, m["omega"]), 0, len(omega) - 1)
+    fr = np.clip(np.searchsorted(om_sorted, m["omega"]), 0, len(omega) - 1)  # in omega order
     sig_om = detector.omega_spread(ubi, centre, m["hkl"], m["branch"], geom, dty, start["bandwidth"], start["ky"],
                                    start["kz"])  # fmt: skip
     slow = sig_om > step / 2
@@ -813,13 +813,13 @@ def stage_detector(
         first = fr[ix] - F // 2
         r0 = np.round(raw[ix, 0]).astype(int) - S // 2
         c0 = np.round(raw[ix, 1]).astype(int) - S // 2
-        cnt = io.read_raw_windows(ds["masterfile"], scan, first, r0, c0, (F, S, S), det_name)
+        cnt = io.read_raw_windows(ds["masterfile"], scan, first, r0, c0, (F, S, S), det_name, order=order)
         good = np.isfinite(cnt) & (np.nan_to_num(cnt) < limit) if quasi else np.isfinite(cnt)  # a ceiling: censored
         for k in range(len(ix)):
             rs = np.clip(np.arange(r0[k], r0[k] + S), 0, det_shape[0] - 1)
             cs = np.clip(np.arange(c0[k], c0[k] + S), 0, det_shape[1] - 1)
             good[k] &= good_px[np.ix_(rs, cs)][None]
-        # the origins in the row's sorted order (omega increasing: the file's)
+        # the origins in the row's sorted order (omega increasing), the frames read through "order"
         groups.append({"counts": np.nan_to_num(cnt), "good": good, "hkl": m["hkl"][ix],
                        "branch": m["branch"][ix], "omega": m["omega"][ix],
                        "origin": (first, np.repeat(r0[:, None], F, 1), np.repeat(c0[:, None], F, 1)),
@@ -857,7 +857,7 @@ def stage_detector(
             continue
         s_om = detector.omega_spread(ubi, centre, gr["hkl"], gr["branch"], geom, dty, all_fit["bandwidth"],
                                      all_fit["ky"], all_fit["kz"])  # fmt: skip
-        rates.append(detector.peak_rate(res["lam"], res["spots"][:, 1], s_om, float(exposure or 0.0), step))
+        rates.append(detector.peak_rate(res["lam"], res["spots"][:, 1], s_om, float(exposure or 0.0), swept))
     use = [r < limit for r in rates]
     log(f"predicted {'brightest cells' if quasi else 'peak rates'}: {sum(int(u.sum()) for u in use)} of "
         f"{sum(len(u) for u in use)} spots below {limit:.3g} {'ADU' if quasi else 'counts/s'}")  # fmt: skip
@@ -866,7 +866,8 @@ def stage_detector(
                 "parfile": parfile, "detector": g["detector"], "detector_mask": files["mask"],
                 "spatial_correction": files["spatial_source"], "sensor": list(resp["sensor"]),
                 ("max_value" if quasi else "max_rate"): limit,
-                "exposure": exposure, "step": step, "dty": dty, "start": start}  # fmt: skip
+                "exposure": exposure, "step": step, "swept": swept, "frame_ranges": ranges is not None, "dty": dty,
+                "start": start}  # fmt: skip
     with h5py.File(out, "w") as hf:
         write_provenance(hf, "detector", source, options, resolved, command)
         for name, r in (("fit", res), ("fit_all", all_fit)):

@@ -500,3 +500,47 @@ class TestRawWindows(unittest.TestCase):
             fl = read_raw_windows(path, "1.1", np.array([1]), np.array([0]), np.array([0]), (2, 2, 2), "frelon")
             np.testing.assert_array_equal(fl[0, 0], floats[1, :2, :2])  # negative and fractional values kept
             self.assertTrue(np.isnan(fl[0, 1, 1, 1]))
+
+    def test_order(self):
+        """Windows numbered in omega order read the scan's frames through ``order`` (an interlaced scan)."""
+        from anri.io.imaged11 import read_raw_windows
+
+        stack = np.arange(6)[:, None, None] * np.ones((1, 4, 4))  # each frame holds its index
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "master.h5")
+            with h5py.File(path, "w") as h:
+                h["1.1/measurement/frelon"] = stack
+            order = np.array([0, 5, 1, 4, 2, 3])  # forward frames 0, 1, 2 and the pass back, 3, 4, 5
+            got = read_raw_windows(path, "1.1", np.array([1, 4]), np.array([0, 0]), np.array([0, 0]), (3, 2, 2),
+                                   "frelon", order=order)  # fmt: skip
+            np.testing.assert_array_equal(got[0, :, 0, 0], [5, 1, 4])
+            np.testing.assert_array_equal(got[1, :2, 0, 0], [2, 3])
+            self.assertTrue(np.all(np.isnan(got[1, 2])))  # past the scan
+
+
+class TestOmegaRanges(unittest.TestCase):
+    def _ds(self, tmp, channels=True, shift=0.0):
+        path = os.path.join(tmp, "master.h5")
+        start = np.array([0.0, 0.4, 0.8, 1.0125, 0.6125, 0.2125])  # forward, then back over the gaps
+        delta = np.array([0.2, 0.2, 0.2, -0.2, -0.2, -0.2])
+        with h5py.File(path, "w") as h:
+            if channels:
+                h["1.1/measurement/diffrz_trig"] = start
+                h["1.1/measurement/diffrz_delta"] = delta
+            h["1.1/measurement/diffrz"] = start + delta / 2
+        omega = (start + delta / 2 + shift)[None]
+        return {"masterfile": path, "scans": ["1.1::[1:]"], "omegamotor": "diffrz", "omega": omega[:, 1:]}, start, delta
+
+    def test_ranges(self):
+        """Each frame's start and stop from the master file's trig and delta, a scan's slice counted from; None
+        without the channels; refused where the ranges' middles are not the DataSet's frames."""
+        from anri.io.imaged11 import read_omega_ranges
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ds, start, delta = self._ds(tmp)
+            got = read_omega_ranges(ds)
+            np.testing.assert_array_equal(got[0, :, 0], start[1:])
+            np.testing.assert_array_equal(got[0, :, 1], start[1:] + delta[1:])
+            self.assertIsNone(read_omega_ranges(self._ds(tmp, channels=False)[0]))
+            with self.assertRaises(ValueError):
+                read_omega_ranges(self._ds(tmp, shift=0.01)[0])  # 5% of a frame off

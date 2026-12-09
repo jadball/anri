@@ -906,6 +906,59 @@ class TestMakeRow(unittest.TestCase):
         self.assertEqual((row["omega_min"], row["omega_max"], row["dty_min"], row["dty_max"]), (0.0, 2.0, 2.0, 2.0))
 
 
+class TestFrameRanges(unittest.TestCase):
+    """Frames over their own omega ranges (theory page, peak shape: ps-frame-range)."""
+
+    def _peak(self):
+        _, det_shape, geom, entries, hkl, omega_c = _single_peak_setup()
+        geom = {**geom, "sig_ky": 1e-4, "sig_kz": 1e-4, "sig_wavelength": geom["wavelength"] * 1e-4}
+        ent = {"ubi": entries["ubi"][:1], "pos": np.zeros((1, 3)), "density": np.ones(1),
+               "sig_rot": np.array([np.radians(0.05)])}  # fmt: skip
+        return det_shape, geom, ent, hkl, omega_c
+
+    def _render(self, ent, hkl, geom, det_shape, omega, ranges, window):
+        row = make_row(omega, np.zeros_like(omega), omega_range=ranges)
+        fr, px, v, _ = render_row(ent, hkl[None], np.ones(1), geom, row, det_shape, window=window, min_value=0.0,
+                                  batch=BATCH)  # fmt: skip
+        return fr, px, v
+
+    def test_cells_as_ranges(self):
+        """Ranges equal to the cells render exactly what centres alone render."""
+        det_shape, geom, ent, hkl, omega_c = self._peak()
+        om = (np.floor(omega_c / 0.1) + np.arange(-6, 7)) * 0.1 + 0.05
+        e = np.asarray(make_row(om, np.zeros_like(om))["omega_edges"])
+        cells = np.stack([e[1:], e[:-1]], 1)  # stop before start: either way round
+        a = self._render(ent, hkl, geom, det_shape, om, None, (13, 9, 9))
+        b = self._render(ent, hkl, geom, det_shape, om, cells, (13, 9, 9))
+        for x, y in zip(a, b):
+            np.testing.assert_array_equal(x, y)
+
+    def test_interlaced_equals_fine_frames(self):
+        """An interlaced scan (frames of 0.1 deg every 0.2 deg, then a pass back over the gaps shifted by 0.025 deg:
+        gaps and overlaps) records in each frame what fine frames tiling its range record, summed."""
+        det_shape, geom, ent, hkl, omega_c = self._peak()
+        base = np.floor(omega_c / 0.2) * 0.2 + np.arange(-3, 4) * 0.2
+        fwd = np.stack([base, base + 0.1], 1)
+        back = np.stack([base + 0.225, base + 0.125], 1)[::-1]
+        ranges = np.concatenate([fwd, back])
+        ranges = ranges[np.argsort(ranges.mean(1))]  # frames numbered in omega order, as the fine ones
+        fr, px, v = self._render(ent, hkl, geom, det_shape, ranges.mean(1), ranges, (9, 9, 9))
+        fine_edges = base[0] + np.arange(0, 1.5 / 0.0125 + 0.5) * 0.0125
+        of = 0.5 * (fine_edges[1:] + fine_edges[:-1])
+        ff, fp, fv = self._render(ent, hkl, geom, det_shape, of, None, (121, 9, 9))
+        row = make_row(ranges.mean(1), np.zeros(len(ranges)), omega_range=ranges)
+        lo, hi = np.asarray(row["omega_lo"]), np.asarray(row["omega_hi"])
+        for j in range(len(ranges)):
+            inside = (of[ff] > lo[j]) & (of[ff] < hi[j])
+            fine = np.zeros(det_shape[0] * det_shape[1])
+            np.add.at(fine, fp[inside], fv[inside])
+            coarse = np.zeros_like(fine)
+            np.add.at(coarse, px[fr == j], v[fr == j])
+            # the factorisation's error on frames 8x the fine ones (as TestBeamWithinFrame: 1e-3)
+            self.assertLess(np.abs(coarse - fine).sum(), 1e-3 * max(fine.sum(), 1e-3 * v.sum()), msg=f"frame {j}")
+        self.assertGreater(v.sum(), 0.0)
+
+
 class TestEmptyRow(unittest.TestCase):
     def test_no_peaks(self):
         _, det_shape, geom, entries, hkl, _ = _single_peak_setup()
