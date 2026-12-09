@@ -634,12 +634,29 @@ two spots), ``tests/theory/test_detector.py::test_sandwich_code``.
 
 **Code:** :func:`anri.calib.detector.sandwich`.
 
+**Measured:** a simulated rotation of a Si crystal on a Frelon-like detector (46.2 µm pixels, 65 keV, 100 mm; a 100 µm
+chord), its photons drawn from 16 sources along the chord on a grid 8 times finer than the pixels, each with a Gamma
+gain (mean 20 ADU, shape 4) and its light spread by a core of 1.0 pixel or, for 20 % of them, a wing of 3.0, read
+noise 5 ADU; 48 spots of 4 × 10³ to 2 × 10⁵ photons crossing within a frame, the convergences held. Pearson
+residuals have unit variance per cell and a correlation of 0.32 between neighbours. Over 12 draws of the noise, the
+fitted core, wing, fraction and chord scatter by 1.0 × 10⁻⁴, 1.4 × 10⁻³, 4.8 × 10⁻⁴ and 2.0 µm about the truth
+(the core 0.14 % high, part of it the simulation's own placement within its fine cells); the robust standard errors
+are 0.85 × 10⁻⁴, 1.6 × 10⁻³, 3.9 × 10⁻⁴ and 1.4 µm, the model-based ones 0.80 × 10⁻⁴, 0.69 × 10⁻³, 0.62 × 10⁻⁴ and
+0.82 µm. The bandwidth (3 × 10⁻⁴ FWHM) scatters by 2.2 %, unbiased: on these pixels its radial variance is
+~0.004 pixel² beside the core's 1, so only slow spots' omega widths (:eq:`det-split`, left out here) measure it well.
+Its robust standard error is erratic (a factor of 10 between draws): the sandwich estimates each direction from the
+spots that carry it, and few carry this one. The photon transfer fitted to these spots' cells has a slope of
+0.09-0.19 ADU against the flat field's :math:`\kappa\operatorname{E}[G^2]/g = 1.3`: most cells are in spots' tails,
+where :math:`k_c(\vec{x}_0)` is small. A working variance, as above; the estimates do not depend on it.
+
 It holds for the photon counter too, where it tests :eq:`rec-poisson`: a robust standard error well above the
 model-based one is noise the model does not have (charge shared between pixels, a misfit of the mean).
 
 **Anri's rule:** an integrating detector's frames are fitted in ADU by the quasi-likelihood of :eq:`det-quasi`, never
-by Poisson in ADU, nor after dividing by a guessed gain. The fit reports both covariances; the robust one is the
-result's, the model-based one a check. Its linear range is per pixel and frame, ``max_value`` (ADU), not a rate: the
+by Poisson in ADU, nor after dividing by a guessed gain. The fit reports both covariances. The robust one is the
+result's for a parameter many spots carry; where they differ by much more than the model-based one's factor for the
+others, few spots carry it, and neither is to be trusted: hold it (``fix``, :eq:`det-held`) or add the spots that
+measure it. Its linear range is per pixel and frame, ``max_value`` (ADU), not a rate: the
 first fit leaves out cells at or above it (censored: their information dropped, not their value used), the second
 fits the spots whose predicted brightest cell is below it.
 
