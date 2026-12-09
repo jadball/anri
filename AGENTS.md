@@ -77,7 +77,30 @@ data files record is at the end of this section.
   has not been confirmed (presumably L1-L6 the Be cartridges in order, L7 and L8 the Al ones). It does not change the
   bandwidth (below). The focusing optics after it are one of these, never both (only the transfocator may be added before either):
 
-- **Si planar nanolenses:** two 1D lenses (one horizontal, one vertical). f ~ 10 cm, physical aperture 50 µm, effective aperture ~38 µm at 40-55 keV (Snigirev et al., Proc. SPIE 6705, 670506, 2007).
+- **Si planar nanolenses:** two 1D chips, one focusing horizontally, one vertically, each with ten rows of lenses
+  (Snigirev et al., Proc. SPIE 6705, 670506, 2007: physical aperture 50 µm, effective ~38 µm at 40-55 keV). ID11's
+  Confluence page "Silicon CRL" lists the rows; each focuses at ~100 mm at its design energy, and f moves as E²:
+
+  | Row | Design energy | f | Lenses | Length | Aperture |
+  |---|---|---|---|---|---|
+  | 1 | 10 keV | 106.6 mm | 12 | 620 µm | 23.38 µm |
+  | 2 | 15 keV | 103.5 mm | 28 | 1436 µm | 27.58 µm |
+  | 3 | 20 keV | 99.3 mm | 52 | 2660 µm | 30.63 µm |
+  | 4 | 25 keV | 101.0 mm | 80 | 4088 µm | 33.71 µm |
+  | 5 | 30 keV | 100.5 mm | 116 | 5924 µm | 35.69 µm |
+  | 6 | 35 keV | 99.2 mm | 160 | 8168 µm | 36.78 µm |
+  | 7 | 40 keV | 99.7 mm | 208 | 10616 µm | 37.3 µm |
+  | 8 | 45 keV | 99.5 mm | 264 | 13472 µm | 38.06 µm |
+  | 9 | 50 keV | 100.1 mm | 324 | 16532 µm | 38.15 µm |
+  | 10 | 55 keV | 100.1 mm | 392 | 20000 µm | 37.84 µm |
+
+  f = R / (2 N δ) gives the same apex radius, R ≈ 12.5 µm, for every row. Whether "aperture" is each row's physical
+  aperture is not confirmed (it grows with the number of lenses, so it is not the effective aperture). The two
+  chips sit at different distances, so in general they use different rows: their convergences differ. The beamline
+  script `siguess(energy)` suggests rows and distances: e.g. at 43.44 keV horizontal row 8 at 92.65 mm (`shnee`
+  92.74) with vertical row 6 at 152.87 mm (`axmo` 60.37); at the Nd edge (4/4/2023) `shnee` 86.82 with row 8 and
+  `axmo` 62.91 with row 6. The masterfiles record `shnee` and `axmo` (the chips' positions along the beam), `hly`,
+  `hlz`, `vly`, `vlz` and their tilts; how they map to the distance and the row is not yet confirmed.
 - **Al CRL boxes:** two 2D boxes of fixed lens counts, used one at a time or together: **102 lenses, 173 lenses, or
   both (275)**. Not a number chosen per energy: these three are the only choices. Lenses of apex radius R = 30 µm,
   10 µm between apexes; 96 m from a source of 60 µm (h) × 20 µm (v). Each set is designed to focus at ~50 cm at one
