@@ -25,18 +25,24 @@ class TestSetup(unittest.TestCase):
 
     def test_flags(self):
         ynn = "--xla_cpu_experimental_ynn_fusion_type="
+        triton = "--xla_gpu_enable_triton_gemm=false"
         flags, prealloc = self.flags(None, "0.11.2")
-        self.assertEqual(flags, f"--xla_force_host_platform_device_count=4 {ynn}")
+        self.assertEqual(flags, f"--xla_force_host_platform_device_count=4 {ynn} {triton}")
         self.assertEqual(prealloc, "false")
         # the device count is replaced, other flags and a user's own YNN setting are kept
         flags, prealloc = self.flags(
             f"--xla_force_host_platform_device_count=2 {ynn}foo", "0.11.2", n_cpu=8, preallocate=True
         )
-        self.assertEqual(flags.split(), [f"{ynn}foo", "--xla_force_host_platform_device_count=8"])
+        self.assertEqual(flags.split(), [f"{ynn}foo", "--xla_force_host_platform_device_count=8", triton])
         self.assertEqual(prealloc, "true")
         # older jaxlib doesn't know the YNN flag
         flags, _ = self.flags("", "0.4.30")
-        self.assertEqual(flags, "--xla_force_host_platform_device_count=4")
+        self.assertEqual(flags, f"--xla_force_host_platform_device_count=4 {triton}")
+        # a user's own Triton setting is kept
+        flags, _ = self.flags("--xla_gpu_enable_triton_gemm=true", "0.11.2")
+        self.assertEqual(
+            flags.split(), ["--xla_gpu_enable_triton_gemm=true", "--xla_force_host_platform_device_count=4", ynn]
+        )
 
     def test_matmul_precision(self):
         """Full float32 matrix products (no TF32 on GPUs), unless the user chose a precision."""
