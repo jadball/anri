@@ -9,7 +9,7 @@ guide "How to calibrate the geometry" runs the whole chain with a plot for each 
 python -m anri.io import <pars.json> --length-unit um --detector eiger --instrument ESRF_ID11_NSCOPE --omega rot \
     --dty dty --dataset <..._dataset.h5> --out start.toml                   # once: ImageD11's start, if that is all there is
 python -m anri.calib rings <..._dataset.h5 | image> --parfile start.toml    # -> <sample>_<dataset>_rings.h5
-python -m anri.calib params <..._rings.h5> rings.toml                       # the fitted pose, on start.toml as its base
+python -m anri.calib params <..._rings.h5> rings.toml                       # the fitted pose and its tiers' files
 python -m anri.index histogram <analysisroot> <sample> <dataset> --parfile rings.toml \
     --instrument ESRF_ID11_NSCOPE --omega rot --dty dty
 python -m anri.index search <..._histogram.h5>
@@ -19,6 +19,7 @@ python -m anri.calib fit <..._fit.h5>                                      # -> 
 python -m anri.calib params <..._calib.h5> calib.toml                     # the calibrated parameter file
 python -m anri.calib pars <..._calib.h5> <folder>                          # ImageD11's files, for ImageD11 only
 python -m anri.calib show <any stage file> --log
+python -m anri.calib show calib.toml                                       # the fits behind a parameter file
 ```
 
 A single rotation (a calibrant crystal in a focused beam, or a box beam's grains; the scope of ImageD11's TDXRD
@@ -43,8 +44,37 @@ crystal's path length along the beam at each omega (any shape) to every isolated
 detector's `sensor`: absorption length and thickness, needed: the fit cannot tell it from the crystal's length) and
 the counter's linear range (the detector's `max_rate`, or `--max-rate`), and takes the crystal's orientation spread as
 zero. It fits all spots, then again those whose predicted instantaneous peak rate is below `max_rate`: the second is
-the result. `python -m anri.calib params <..._detector.h5> <out.toml>` writes the bandwidth and convergence into
-`[beam]` and the point spread as the detector's `psf`.
+the result. `python -m anri.calib params <..._detector.h5> <out.toml>` writes the bandwidth to the beam, the
+convergence to the lens's `[optics.<name>]` and the point spread to the detector's `psf`, each into its tier's file.
+`--hold psf,bandwidth` (any of `psf`, `bandwidth`, `convergence`) holds those at the parameter file's values and fits
+the rest: the way to share them between two lenses at one energy (below).
+
+## Parameter files by tier
+
+Every quantity has one tier (theory page "Parameters", "Files and tiers"; `anri.io.params.tier`): the station, the
+detector, the detector at an energy (thresholds, the sensor's absorption length, `psf`), the beam at an energy
+(wavelength, bandwidth), the optics at an energy, one per lens (`[optics.<name>]`: its convergence), the setup (the
+detector's pose, per beam path) and the block (`[gonio.offsets]`, the beam's `fwhm`). A block's file names one file of
+each as its `base`, and exactly one optics table: the lens that was in (ask the human; never infer it from motors).
+`python -m anri.calib params` writes each fitted group into a new variant of its tier's file, next to the one it
+replaces and based on it, and `<out.toml>` on the calibration's parameter file and the variants, to use at once.
+Point the blocks at the variants by hand. Each group records its partners (the same fit's groups in other tiers) and
+what it held, with the fit each came from: a chain whose groups were not fitted together, or with a value held from
+a fit it no longer has, is refused, naming both. Accept a mismatch only after asking the human, with `accept =
+["<quantity>"]` in the block (logged and recorded). `python -m anri.calib show <file.toml>` prints the fits behind a
+chain and what each held. Files from before the tiers are refused with a message: a `convergence` in `[beam]` (it is
+the optics'), a `sensor` as one quantity (write `[detector.<name>.sensor]` with `thickness` and `absorption`), and
+groups whose `held` is a list (run `params` again).
+
+Two lenses at one energy (one Si cube rotated behind each), in order:
+
+1. Before the data: the station, the detector, the detector at the energy (threshold, sensor), the beam (nominal
+   wavelength) and both optics files.
+2. The better lens's rotation (`rotation`, then `params`): the wavelength to the beam, the pose to its setup.
+3. The other's, with the wavelength held (`--free distance,y_center,z_center,tilt_y,tilt_z`): its pose to its setup.
+4. The better counted rotation's `detector` fit, then `params`: bandwidth, its convergence and the point spread.
+5. The other's `detector` fit with `--hold psf,bandwidth`, then `params`: its convergence only.
+6. Each block: its bases (station, detector, detector at the energy, beam, one optics, one setup) and its y0.
 
 ## Before you run it
 
@@ -74,6 +104,7 @@ the result. `python -m anri.calib params <..._detector.h5> <out.toml>` writes th
 | rings | `--merge` | reflections closer in d* than this are one ring; rings the data cannot separate are merged, not split | |
 | detector | `--size`, `--knots` | the crystal: ask the human its rough size along the beam (e.g. 100 for a 100 um Si cube), only the start of its path length; any shape. The path length is fitted at `--knots` omegas over the scan (25: 15 degrees on a full turn; 1: one length at every omega, a crystal of circular section about the axis or any crystal's mean chord, the robust choice when the knots scatter beyond what the crystal allows); check its standard errors (the fit group's length_se attribute): a knot with few spots near it is poorly determined | the log |
 | detector | `--max-rate` | the counter's linear range, counts / s per pixel: the detector's `max_rate` (9.6e6 for an EIGER2 CdTe 75 um pixel, its maker's maximum count rate). Spots above it lose counts and widen; the plot's histogram of predicted rates shows how many are left | `detector_profile`; `plot_detector_profile` |
+| detector | `--hold` | what was fitted on another rotation at the same energy and is shared: `psf,bandwidth` for a second lens (step 5 above); the held values are the parameter file's, so check `show` on it first. Never hold the convergence of another lens | `python -m anri.calib show <file.toml>` |
 | detector | `--one-convergence` | one convergence for both directions (ky = kz). Use it when the fit's ky slides towards zero while the core grows, or ky and the core move by many standard errors between rate cuts (few slow spots left), and only if the human confirms a round lens (2D CRL) filled alike in both directions by an unfocused beam: ask, a slit before the lens, a transfocator focusing upstream or 1D lenses break it | the log: ky, core across cuts |
 | detector | `--frames`, `--pixels`, `--slow-frames`, `--slow-pixels`, `--max-spots` | the windows: wide enough for the wing (about 4 wing sd either side) and, for slow spots near the rotation axis, their whole crossing; a few hundred spots. Check the radial profile: data above the model a pixel or two out is a wing the model lacks | `detector_profile`; `plot_detector_profile` |
 | detector | the result | before believing it: the fit converged (`fit` attrs), the correlations (`fit/correlation`) are not near one, and `fit_all` and `fit` agree where the rate does not matter (the bandwidth); a bandwidth far from the experiment's expected (at ID11 ~1.25e-3 FWHM at 72 keV, ~0.9e-3 at 54 keV) is worth asking the human about (the monochromator's second crystal may be detuned) | `detector_profile` |
@@ -114,8 +145,9 @@ the result. `python -m anri.calib params <..._detector.h5> <out.toml>` writes th
 
 The calib file, the commands that remake it from the dataset (`anri.calib.stages.commands`), the parameter file
 written from it (`python -m anri.calib params`, `anri.calib.stages.write_params`: the detector's pose, and the
-wavelength if free, as fitted groups with their su and correlation, on the start's parameter file as its base; a free
-lattice scale as the phase's CIF at the calibrated lattice beside it, in `[phases]`), the free parameters with their
+wavelength if free, as fitted groups with their su, correlation, partners and held values, each in a new variant of
+its tier's file; a free lattice scale as the phase's CIF at the calibrated lattice beside it, in `[phases]`), the
+variant files written and which blocks should name them, the free parameters with their
 errors, the residual and strain-left checks above, and any `WARNING` in the log. Index with it as `--parfile`: the
 histogram links the calibration as its source. Then index again with it: the map was made with the old geometry.
 `python -m anri.calib pars` writes ImageD11's `pars.json` and `.par` files for ImageD11's own tools; anri's stages do
