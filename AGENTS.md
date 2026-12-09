@@ -82,10 +82,17 @@ data files record is at the end of this section.
   both (275)**. Not a number chosen per energy: these three are the only choices. Lenses of apex radius R = 30 µm,
   10 µm between apexes; 96 m from a source of 60 µm (h) × 20 µm (v). Each set is designed to focus at ~50 cm at one
   energy (below; IMT RAS X-ray optics calculator, CRL page, screenshots from the maintainer; its "effective aperture"
-  is that tool's own definition, not the Gaussian width of the transmitted beam). At another energy f moves as E²:
-  e.g. 173 lenses focus at ~47 cm at 54 keV, 275 at ~52 cm at 72 keV. Which set was in is not logged; `alx`
-  (in the masterfiles) is roughly the lens-to-sample distance, so with the energy it says which set focuses there,
-  or how far the sample sits from the focus (a defocused sample, for a larger beam).
+  is that tool's own definition, not the Gaussian width of the transmitted beam). At another energy f moves as E²
+  (ID11's Confluence page "Aluminium CRL", f = R / (2 N δ) with xraylib's δ: 173 lenses 0.466 m at 54 keV, 275
+  lenses 0.522 m at 72 keV, 102 lenses 0.501 m at 43 keV). The lenses are in when `aly` is 0 (out at -7.5), `alz` at 0.
+  `alx` is a motor position, not the distance: its offset depends on which boxes are in and where on the rail.
+  Measured at the focus (commissioning, April 2025; beam 0.5 µm h × 0.3 µm v): 173 lenses at 54.06 keV and 275 at
+  71.48 keV both at `alx` 487.323, 102 at 43.59 keV at 523.02. The 173 box also has a back position on the rail,
+  175 mm further. So the focus is at `alx` ≈ (the commissioning value) + (the change of f with energy), and the
+  sample sits `alx` minus that past the focus: e.g. ma6512 (54 keV, 494.9) ~9 mm past it, ihma936 (54 keV, 487.0)
+  at it, ma7389 (72 keV, 495; the transfocator then enlarging the beam to 2 µm) at the CRL's own focus. Measured
+  acceptance of the 173 box at 54 keV: about 0.1 × 0.1 mm, as the lenses' absorption alone gives. Their physical
+  aperture is not recorded.
 
   | Lenses | Design energy | f (thin) | f (thick) | Image distance | Effective aperture | Lens length |
   |---|---|---|---|---|---|---|
