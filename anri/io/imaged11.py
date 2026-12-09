@@ -908,6 +908,51 @@ def read_raw_frames(masterfile: str, scan: str, frames: range, detector: str = "
     return x.astype(np.float64).sum(0)
 
 
+def read_raw_windows(masterfile: str, scan: str, first: np.ndarray, rows: np.ndarray, cols: np.ndarray,
+                     window: tuple, detector: str = "eiger") -> np.ndarray:  # fmt: skip
+    """Read windows of raw frames around spots: each frame read once, with every window it holds.
+
+    Parameters
+    ----------
+    masterfile, scan, detector
+        As :func:`read_raw_frames`
+    first, rows, cols
+        [n] each window's first frame (of the scan, numbered from its first), first slow and first fast pixel
+    window
+        (n_frames, n_slow, n_fast)
+
+    Returns
+    -------
+    np.ndarray
+        [n, n_frames, n_slow, n_fast] int32 counts; -1 outside the detector or the scan, and where a pixel holds its
+        integer type's largest value (dead pixels, module gaps)
+    """
+    F, S, W = window
+    name, _, rest = scan.partition("::[")
+    offset = int(rest.rstrip("]").split(":")[0]) if rest else 0
+    out = np.full((len(first), F, S, W), -1, np.int32)
+    need: dict = {}
+    for k, f0 in enumerate(np.asarray(first, int)):
+        for j in range(F):
+            need.setdefault(int(f0) + j, []).append((k, j))
+    with h5py.File(masterfile, "r") as h:
+        d = h[f"{name}/measurement/{detector}"]
+        n_frames, ny, nx = d.shape
+        bad = np.iinfo(d.dtype).max if np.issubdtype(d.dtype, np.integer) else None
+        for fr in sorted(need):
+            if not 0 <= offset + fr < n_frames:
+                continue
+            img = d[offset + fr]
+            for k, j in need[fr]:
+                r0, c0 = int(rows[k]), int(cols[k])
+                rs, cs = slice(max(r0, 0), min(r0 + S, ny)), slice(max(c0, 0), min(c0 + W, nx))
+                part = img[rs, cs].astype(np.int64)
+                if bad is not None:
+                    part = np.where(part == bad, -1, part)
+                out[k, j, rs.start - r0 : rs.stop - r0, cs.start - c0 : cs.stop - c0] = part
+    return out
+
+
 def reduce_raw_frames(
     masterfile: str, group: str, first: int, stop: int, tables: list, detector: str = "eiger", block: int = 32,
     saturation: float | None = None, count_max: bool = False,

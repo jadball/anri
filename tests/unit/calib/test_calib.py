@@ -433,20 +433,29 @@ class TestWriteCif(unittest.TestCase):
 
             self.assertEqual(_pars_source(on_top, print), os.path.abspath(second))  # the histogram's source
 
-            # a fit of the detector's response, on that file: its point spread as the detector's psf group
+            # a fit of the detector's response, on that file: its point spread as the detector's psf group, the
+            # bandwidth (a FWHM) and convergence as the beam's
             resp = os.path.join(tmp, "c_detector.h5")
+            fit = {"core": 0.29, "wing": 1.28, "fraction": 0.32, "bandwidth": 3e-4, "ky": 6e-5, "kz": 7e-5}
             with h5py.File(resp, "w") as h:
-                write_provenance(h, "detector", None, {}, {"parfile": whole, "detector": "eiger", "bandwidth": 3e-4,
-                                                           "convergence": [8e-5, 8e-5], "sensor": [111.0, 750.0]})  # fmt: skip
-                g = h.create_group("response")
-                for k, v in {"core": 0.29, "wing": 1.28, "fraction": 0.32}.items():
-                    g.attrs[k] = v
+                write_provenance(h, "detector", None, {}, {"parfile": whole, "detector": "eiger",
+                                                           "sensor": [111.0, 750.0]})  # fmt: skip
+                g = h.create_group("fit")
+                for k, v in fit.items():
+                    g.attrs[k], g.attrs[k + "_se"] = v, v / 100
             psf_file = write_params(resp, os.path.join(tmp, "c.toml"))
             loaded = params.load(psf_file)["tables"]
             psf = loaded["detector"]["eiger"]["psf"]
-            self.assertEqual(psf["group"]["held"], ["beam.bandwidth", "beam.convergence", "detector.eiger.sensor"])
+            self.assertEqual(psf["group"]["held"], ["detector.eiger.sensor"])
             self.assertEqual({k: params.response(loaded)[k] for k in ("psf", "psf_wing")},
                              {"psf": 0.29, "psf_wing": (0.32, 1.28)})  # fmt: skip
+            beam = params.response(loaded)
+            self.assertAlmostEqual(beam["bandwidth"], 2.3548 * 3e-4)
+            self.assertEqual(tuple(beam["convergence"]), (6e-5, 7e-5))
+            # the beam's spreads a group beside the calibration's wavelength, which keeps its own
+            fits = {g["fitted"]: sorted(g["quantities"]) for g in params.groups(loaded["beam"])}
+            self.assertEqual(fits[os.path.abspath(resp)], ["bandwidth", "convergence"])
+            self.assertTrue(any("wavelength" in q for q in fits.values()))
             self.assertIn("pose", loaded["detector"]["eiger"])  # the base's
 
 if __name__ == "__main__":

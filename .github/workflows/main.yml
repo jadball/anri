@@ -36,13 +36,31 @@ jobs:
         task:
           - name: Test
             run: |
-              pytest --cov --cov-branch --cov-report=xml -v --color=yes tests/
+              pytest --cov --cov-branch --cov-report=xml -v --color=yes tests/unit tests/theory tests/reference
         
         # exclude:
         #   - os: windows-latest
         #     python-version: "3.14"  # Currently no bslz4-to-sparse wheel for Python 3.14 on Windows
         
         include:
+          # TEMPORARY (PR #84): why one render test takes 0.6 s on main and 210 s here on 3.14. Twice, each its own
+          # process, with the restored compile cache: compiling or running, and does the second run hit the cache?
+          - os: ubuntu-latest
+            python-version: "3.14"
+            task:
+              name: Diagnose
+              run: |
+                lscpu | grep -E "Model name|^CPU\(s\)"
+                ls $JAX_COMPILATION_CACHE_DIR | wc -l
+                for i in 1 2; do
+                  date -u +%T
+                  JAX_LOG_COMPILES=1 pytest -s -q -p no:cacheprovider -p no:logging "tests/unit/fwd/test_render.py::TestBeamFold::test_kink_and_float32" > diag.log 2>&1 || true
+                  grep -a -E "passed|failed" diag.log | tail -1
+                  echo "compiles: $(grep -a -c 'Finished XLA compilation' diag.log), cache hits: $(grep -a -c -i 'cache hit' diag.log)"
+                  grep -a -o -E "Finished XLA compilation of [^ ]+ in [0-9.e+-]+ sec" diag.log | sort -t' ' -k7 -g -r | head -8
+                done
+                date -u +%T
+
           - os: ubuntu-latest
             python-version: "3.14"
             task:
@@ -127,7 +145,7 @@ jobs:
       # saves the cache it ends with, also when the tests fail or run out of time, so that a re-run of a change to
       # compiled code starts warm; bump CACHE_PREFIX to start from an empty one.
       - name: Restore compiled JAX programs
-        if: matrix.task.name == 'Test'
+        if: matrix.task.name == 'Test' || matrix.task.name == 'Diagnose'
         uses: actions/cache/restore@v6
         with:
           path: ${{ runner.temp }}/jax-cache
@@ -140,6 +158,15 @@ jobs:
           JAX_COMPILATION_CACHE_DIR: ${{ runner.temp }}/jax-cache
         run: |
           ${{ matrix.task.run }}
+
+      # A step that times out is not stopped: its pytest runs on and keeps writing the cache, and the save then fails
+      # ("file changed as we read it"), so a re-run would start from the old cache. Stop it first.
+      - name: Stop the tests
+        if: always() && matrix.task.name == 'Test'
+        run: |
+          pkill -INT -f pytest || true
+          sleep 10
+          pkill -KILL -f pytest || true
 
       - name: Save compiled JAX programs
         if: always() && matrix.task.name == 'Test'

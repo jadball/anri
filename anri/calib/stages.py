@@ -629,163 +629,212 @@ def stage_rings(
 
 
 def stage_detector(
-    source: str, out: str | None = None, *, parfile: str | None = None, scans: int = 2, min_counts: float = 300.0,
-    max_spots: int = 400, window: int = 11, sensor: tuple | None = None, bandwidth: float | None = None,
-    voxel: float | None = None, thickness: float = 0.0, convergence: tuple | None = None, free_radial: bool = True,
-    split_tth: float | None = None,
-    seed: int = 0, command: str | None = None, log: Callable = print,
+    source: str, out: str | None = None, *, parfile: str | None = None, size: float | None = None,
+    knots: int = 25, max_rate: float | None = None, frames: int = 9, slow_frames: int = 25, pixels: int = 15,
+    slow_pixels: int = 21, max_spots: int = 600, max_iter: int = 100, one_convergence: bool = False, seed: int = 0,
+    command: str | None = None, log: Callable = print,
 ) -> str:  # fmt: skip
-    """Fit the detector's point spread, a core and a wing, to isolated spots in a scan's raw frames.
+    """Fit the beam's spreads and the detector's point spread to a calibrated crystal's spots in raw frames.
 
-    The spots are found in the sparse pixels and fitted in the raw frames (every pixel, no segmentation cut), each in
-    a window of its frame, around the blurs known from the instrument (:mod:`anri.calib.detector`). An undeformed
-    crystal (e.g. a Si wafer piece) is best; on a deformed sample, ``free_radial`` gives each spot its own radial
-    spread, so only a tail heavier than a Gaussian is taken as the detector's. A response measured once per detector
-    and energy goes into the detector's table (``psf``: :func:`write_params`), which the renderer reads.
+    (Theory page, detector: "The detector stage".) The single rotation of an undeformed crystal (e.g. a silicon cube),
+    calibrated by :func:`stage_rotation`, gives every spot's reflection and centre; each isolated one is read in a
+    window of raw frames and pixels and rendered there (:func:`anri.fwd.render.render_peaks`), and all are fitted
+    together (:func:`anri.calib.detector.fit_spots`): the bandwidth, both convergences, the point spread (a core, a
+    wing and its fraction) and the crystal's path length along the beam at each omega (any shape: the sd of the
+    sources along the beam, at ``knots`` omegas). The sensor's kernel is given (the detector's
+    ``sensor``), the crystal's orientation spread taken as zero. The spots are fitted twice: all of them, then those
+    whose predicted instantaneous peak rate (:func:`anri.calib.detector.peak_rate`) is inside the counter's linear
+    range (``max_rate``); the second is the result. :func:`write_params` writes it into the parameter file.
 
     Parameters
     ----------
     source
-        An ImageD11 DataSet (``..._dataset.h5``) with its raw frames (masterfile)
+        A single rotation's calibration (``..._rotation.h5``, :func:`stage_rotation`) of one crystal
     out
-        Output file (default: ``<sample>_<dataset>_detector.h5`` in the working directory)
+        Output file (default: the source's name, ``_rotation.h5`` replaced by ``_detector.h5``, in the working
+        directory)
     parfile
-        Geometry: an anri parameter file (``.toml``, with its detector's distortion and mask). Required: a DataSet's
-        geometry is not read (``python -m anri.io import`` converts ImageD11's files)
-    scans
-        Number of the DataSet's scans to take spots from, spread over its interior
-    min_counts, max_spots, window
-        A spot's least total counts (sparse pixels), how many to fit at most (chosen at random, ``seed``) and its
-        window's side (pixels, odd): wide enough for the wing, about 4 wing sd either side
-    sensor
-        (absorption length, thickness) of the detector's sensor, um, e.g. (111, 750) for CdTe at 43.6 keV. Default:
-        the parameter file's detector ``sensor``, else no depth kernel (logged)
-    bandwidth
-        FWHM of d(lambda) / lambda (default: the parameter file's ``[beam] bandwidth``; one is needed)
-    voxel
-        Width across the beam of the volume a spot comes from, um (default: the DataSet's dty step; give it for a
-        single rotation, e.g. the focused beam's width)
-    convergence
-        (horizontal, vertical) standard deviation of the beam's direction, rad, set by the focusing optics (default:
-        the parameter file's ``[beam] convergence``; one is needed): about 0.2 px across the ring at 180 mm for Al CRLs
-    thickness
-        Its length along the beam, um: a radial box of about thickness x tan(2theta) (e.g. a 100 um cube rotating in a
-        beam through its centre: 100 to 141 um, 112 on average). 0: none (a voxel of a scanning map)
-    free_radial
-        Each spot its own extra radial spread (a deformed sample); False for an undeformed crystal
-    split_tth
-        The response is also fitted to the spots below and above this 2theta (deg; default: their median): a
-        detector's response is the same on both
+        An anri parameter file (``.toml``): the detector's distortion, mask, sensor and ``max_rate``, and the start
+        of the beam's spreads and point spread. Required
+    size
+        The crystal's rough size along the beam, um: the start of its path length (fitted). Required
+    knots
+        Omegas, evenly over the scan, at which the path length is fitted (linear in its log between them)
+    max_rate
+        The counter's linear range, counts / s per pixel (default: the detector's ``max_rate``; one is needed)
+    frames, pixels
+        The window of a spot crossing in a frame or so: frames, and pixels a side (odd)
+    slow_frames, slow_pixels
+        The window of a slow spot (its predicted omega sd over half a frame: near the rotation axis)
+    max_spots
+        Spots fitted at most: every slow one, then fast ones chosen at random (``seed``)
+    max_iter
+        Fisher-scoring iterations of each joint fit (it stops sooner when a step gains less than
+        :data:`anri.calib.detector.TOL` in log-likelihood), after a warm start of each spot's own parameters (at most
+        :data:`anri.calib.detector.WARM_ITER` iterations)
+    one_convergence
+        Fit one convergence for both directions (ky = kz): where the core and the convergences cannot be told apart
+        (few slow spots below ``max_rate``) and the lens is filled alike in both directions
     command, log
         The command line, if run from one (recorded), and progress messages
 
     Returns
     -------
     str
-        The file written: the response ("response" attrs: core, wing, fraction, one and the log-likelihoods; "low"
-        and "high" the same from each half of the spots), each spot ("spots"), and the windows with both fits'
-        models ("windows": :func:`anri.calib.diagnostics.detector_profile` reads them)
+        The file written: the fits ("fit" the result, "fit_all" every spot: attributes of :data:`anri.calib.detector.SHARED`,
+        their standard errors and the likelihood; "correlation" datasets), each spot ("spots": hkl, branch, omega,
+        group, rate, use, the fit's parameters) and the windows ("windows/<group>": counts, good, lam)
     """
     import anri.io.imaged11 as io
     import anri.io.params as io_params
+    from anri.fwd.render import _undistort, make_row
 
     from . import detector
 
     log, lines = recorder(log)
-    options = {"source": source, "parfile": parfile, "scans": scans, "min_counts": min_counts,
-               "max_spots": max_spots, "window": window, "sensor": list(sensor) if sensor else None,
-               "bandwidth": bandwidth, "voxel": voxel, "thickness": thickness,
-               "convergence": None if convergence is None else list(convergence),
-               "free_radial": free_radial,
-               "split_tth": split_tth,
+    options = {"source": source, "parfile": parfile, "size": size, "knots": knots, "max_rate": max_rate,
+               "frames": frames, "slow_frames": slow_frames, "pixels": pixels, "slow_pixels": slow_pixels,
+               "max_spots": max_spots, "max_iter": max_iter, "one_convergence": one_convergence,
                "seed": seed}  # fmt: skip
-    ds = io.read_dataset(source)
-    if not parfile:
-        msg = "give parfile: an anri parameter file with the geometry (python -m anri.io import converts ImageD11's)"
+    prov = read_provenance(source)
+    if prov["stage"] != "rotation":
+        msg = f"{source} is a {prov['stage']} file: give a single rotation's calibration (python -m anri.calib rotation)"
+        raise ValueError(msg)
+    if not parfile or size is None:
+        msg = "give parfile (the detector's distortion, mask, sensor and max_rate) and size (the crystal's along the beam, um)"
         raise ValueError(msg)
     parfile = os.path.abspath(parfile)
-    out = out or os.path.basename(source)[: -len("_dataset.h5")] + "_detector.h5"
-    check_out(out, [source, ds["sparsefile"], ds["masterfile"], parfile])
+    ds = io.read_dataset(prov["resolved"]["dataset_file"])
+    out = out or os.path.basename(source).replace("_rotation.h5", "") + "_detector.h5"
+    check_out(out, [source, ds["masterfile"], parfile])
     g = io_params.load_geometry(parfile, log=log)
-    pars = g["pars"]
-    resp = g["response"]  # the beam's spreads and the sensor: given, else the parameter file's, never assumed
-    bandwidth = io_params.given("bandwidth", bandwidth, resp, log)
-    convergence = io_params.given("convergence", None if convergence is None else tuple(convergence), resp, log)
-    sensor = sensor if sensor is not None else resp.get("sensor")
-    if sensor is None:
-        log("detector: a thin sensor, no depth kernel (give sensor, or the detector's sensor)")
-    if voxel is None:
-        if len(ds["ybincens"]) < 2:
-            msg = "one rotation (a single dty row): give voxel, the beam's width across"
+    resp = g["response"]
+    if resp.get("sensor") is None:
+        msg = "the detector's sensor (absorption length, thickness) is needed: the fit cannot tell it from the crystal's length"
+        raise ValueError(msg)
+    max_rate = io_params.given("max_rate", max_rate, resp, log)
+    files = io_params.detector_files(g)
+    with h5py.File(source, "r") as h:
+        pars = {k: float(v) for k, v in h["geometry"].attrs.items() if k != "lattice_scale"}
+        if len(h["ubi"]) != 1:
+            msg = f"{source} holds {len(h['ubi'])} grains: the detector stage takes one crystal"
             raise ValueError(msg)
-        voxel = float(np.median(np.diff(ds["ybincens"])))
-    files = io_params.detector_files(g)  # the parameter file's distortion and mask
-    spatial = files["spatial"]
-    good_mask = io.read_mask(files["mask"]) if files["mask"] else None
-    names = ds["scans"]
-    picks = [names[i] for i in np.unique(np.linspace(0, len(names) - 1, scans + 2)[1:-1].round().astype(int))]
-    found = []
-    for scan in picks:
-        sp = io.read_sparse_frames(ds["sparsefile"], scan)
-        sp_spots = detector.find_spots(sp["frame"], sp["row"], sp["col"], sp["intensity"], sp["shape"], min_counts,
-                                       window)  # fmt: skip
-        found += [(scan, *x) for x in zip(*(sp_spots[k] for k in ("frame", "row", "col", "counts")))]
-        log(f"scan {scan}: {len(sp_spots['frame'])} isolated spots of {min_counts:g} counts or more")
+        ubi, centre = h["ubi"][0], h["t"][0]
+        m = {k: h[f"matched/{k}"][()] for k in ("hkl", "branch", "sc", "fc", "omega", "dty")}
+    gonio = read_gonio(source)
+    dty = float(np.median(m["dty"]))
+    ell, thick = resp["sensor"]
+    geom = io.geom_from_pars(pars, gonio, 0.0, 0.0, 0.0, 0.0, 1e4, 1.0, sensor=(1 / ell, thick))
+    if files["spatial"] is not None:
+        geom["spatial"] = files["spatial"]
+    scan = ds["scans"][0]
+    omega = np.asarray(ds["omega"][0], float)
+    if not np.all(np.diff(omega) > 0):
+        msg = "the rotation's frames must turn omega one way, increasing"
+        raise ValueError(msg)
+    step = float(np.median(np.diff(omega)))
+    row = make_row(omega, np.full_like(omega, dty))
+    with h5py.File(ds["masterfile"], "r") as h:
+        det_name = ds["detector"] or "eiger"
+        exposure = float(h[f"{scan.partition('::[')[0]}/instrument/{det_name}/acq_parameters/acq_expo_time"][()])
+        det_shape = tuple(h[f"{scan.partition('::[')[0]}/measurement/{det_name}"].shape[1:])
+    good_px = io.read_mask(files["mask"]) if files["mask"] else np.ones(det_shape, bool)
+    # starts: the parameter file's values where it has them
+    conv = resp.get("convergence") or (6e-5, 6e-5)
+    psf_w = resp.get("psf_wing") or (0.1, 1.3)
+    start = {"bandwidth": (resp.get("bandwidth") or 1e-3) / 2.3548, "ky": conv[0], "kz": conv[1],
+             "core": resp.get("psf") or 0.15, "wing": psf_w[1], "fraction": psf_w[0],
+             "length": float(size)}  # fmt: skip
+    # the spots: raw pixel and frame of each matched peak, slow or fast by its predicted omega spread
+    import jax
+    import jax.numpy as jnp
+
+    # one jitted call over every spot, the maps passed as arguments (copied to the device once): spot by spot, each
+    # call ran ~100 small operations outside jit and copied the 72 MB maps again, which took over 20 minutes
+    if "spatial" in geom:
+        undistort = jax.jit(jax.vmap(lambda mu, dx, dy: _undistort(mu, {"spatial": (dx, dy)})[0], (0, None, None)))
+        raw = np.asarray(undistort(jnp.asarray(np.stack([m["sc"], m["fc"]], 1)), *map(jnp.asarray, geom["spatial"])))
+    else:
+        raw = np.stack([m["sc"], m["fc"]], 1)
+    fr = np.clip(np.searchsorted(omega, m["omega"]), 0, len(omega) - 1)
+    sig_om = detector.omega_spread(ubi, centre, m["hkl"], m["branch"], geom, dty, start["bandwidth"], start["ky"],
+                                   start["kz"])  # fmt: skip
+    slow = sig_om > step / 2
+    near = np.zeros(len(fr), bool)  # another matched peak in the window: not isolated
+    half = np.where(slow, max(slow_frames, slow_pixels), max(frames, pixels)) // 2 + 1
+    for k in range(len(fr)):
+        dfr = np.abs(fr - fr[k]) <= np.where(slow, slow_frames, frames) // 2 + np.where(slow[k], slow_frames, frames) // 2
+        dpx = np.max(np.abs(raw - raw[k]), 1) <= half + half[k]
+        near[k] = np.sum(dfr & dpx) > 1
     rng = np.random.default_rng(seed)
-    found = [found[i] for i in sorted(rng.permutation(len(found))[:max_spots])]
-    h = window // 2
-    counts = np.zeros((len(found), window, window))
-    good = np.ones((len(found), window, window), bool)
-    for scan in picks:  # each raw frame read once, with all its spots
-        for fr in sorted({f for s, f, *_ in found if s == scan}):
-            img = io.read_raw_frames(ds["masterfile"], scan, range(fr, fr + 1), ds["detector"] or "eiger")
-            ok = (img.sum(1) > 0)[:, None] & (img.sum(0) > 0)[None, :]  # module gaps: whole rows and columns of 0
-            if good_mask is not None:
-                ok &= good_mask
-            for k, (s, f, r, c, _) in enumerate(found):
-                if s == scan and f == fr:
-                    counts[k] = img[r - h : r + h + 1, c - h : c + h + 1]
-                    good[k] = ok[r - h : r + h + 1, c - h : c + h + 1]
-    rows, cols = np.array([x[2] for x in found]), np.array([x[3] for x in found])
-    terms = detector.spot_terms(rows, cols, pars, spatial, sensor, bandwidth, voxel, thickness, tuple(convergence))
-    split = float(np.median(terms["tth"])) if split_tth is None else split_tth
-    log(f"{len(found)} spots, 2theta {terms['tth'].min():.2f}-{terms['tth'].max():.2f} deg (split at {split:.2f}); "
-        f"known radial blurs, median (px): sensor {np.median(np.sqrt(np.mean(terms['v'] + terms['r'] ** 2, 1))):.2f}"
-        f", bandwidth, voxel and convergence {np.median(np.sqrt(terms['var_known'])):.2f}, thickness (box) "
-        f"{np.median(terms['box']):.2f}")  # fmt: skip
-    fits = detector.fit_response(counts, good, terms, free_radial,
-                                 {"low": terms["tth"] < split, "high": terms["tth"] >= split}, log=log)  # fmt: skip
-    a = fits["all"]
-    log(f"point spread: core {a['core']:.3f} px, wing {a['wing']:.3f} px holding {a['fraction']:.3f} of the counts "
-        "(python -m anri.calib params writes it as the detector's psf)")  # fmt: skip
-    resolved = {"dataset_file": os.path.abspath(source), "sparsefile": ds["sparsefile"],
-                "masterfile": ds["masterfile"], "parfile": parfile, "scans": picks, "voxel": voxel,
-                "split_tth": split, "detector_mask": files["mask"], "bandwidth": bandwidth,
-                "convergence": list(convergence), "sensor": None if sensor is None else list(sensor),
-                "detector": g["detector"],
-                "spatial_correction": files["spatial_source"]}  # fmt: skip
+    pick_slow = np.flatnonzero(slow & ~near)
+    fast = np.flatnonzero(~slow & ~near)
+    pick_fast = np.sort(rng.permutation(fast)[: max(max_spots - len(pick_slow), 0)])
+    log(f"{len(m['hkl'])} matched peaks: {np.sum(near)} not isolated; fitting {len(pick_slow)} slow and {len(pick_fast)} fast")
+    groups, names = [], []
+    for name, ix, F, S in (("fast", pick_fast, frames, pixels), ("slow", pick_slow, slow_frames, slow_pixels)):
+        if len(ix) == 0:
+            continue
+        first = fr[ix] - F // 2
+        r0 = np.round(raw[ix, 0]).astype(int) - S // 2
+        c0 = np.round(raw[ix, 1]).astype(int) - S // 2
+        cnt = io.read_raw_windows(ds["masterfile"], scan, first, r0, c0, (F, S, S), det_name)
+        good = cnt >= 0
+        for k in range(len(ix)):
+            rs = np.clip(np.arange(r0[k], r0[k] + S), 0, det_shape[0] - 1)
+            cs = np.clip(np.arange(c0[k], c0[k] + S), 0, det_shape[1] - 1)
+            good[k] &= good_px[np.ix_(rs, cs)][None]
+        # the origins in the row's sorted order (omega increasing: the file's)
+        groups.append({"counts": np.clip(cnt, 0, None).astype(float), "good": good, "hkl": m["hkl"][ix],
+                       "branch": m["branch"][ix], "omega": m["omega"][ix],
+                       "origin": (first, np.repeat(r0[:, None], F, 1), np.repeat(c0[:, None], F, 1)),
+                       "index": ix})  # fmt: skip
+        names.append(name)
+        log(f"{name}: {len(ix)} windows of {F} frames x {S} x {S} pixels read")
+    crystal = {"ubi": ubi, "centre": centre, "dty": dty}
+
+    def fit(use: list | None, label: str) -> dict:
+        gr = [{**x, "use": None if use is None else u} for x, u in zip(groups, use or [None] * len(groups))]
+        log(label)
+        return detector.fit_spots(gr, crystal, geom, row, det_shape, start, knots, max_iter, one_convergence, log)
+
+    all_fit = fit(None, "every spot")
+    rates = []
+    for gr, res in zip(groups, all_fit["groups"]):
+        s_om = detector.omega_spread(ubi, centre, gr["hkl"], gr["branch"], geom, dty, all_fit["bandwidth"],
+                                     all_fit["ky"], all_fit["kz"])  # fmt: skip
+        rates.append(detector.peak_rate(res["lam"], res["spots"][:, 1], s_om, exposure, step))
+    use = [r < max_rate for r in rates]
+    log(f"predicted peak rates: {sum(int(u.sum()) for u in use)} of {sum(len(u) for u in use)} spots below "
+        f"{max_rate:.3g} counts/s")  # fmt: skip
+    res = fit(use, "below max_rate")
+    resolved = {"dataset_file": prov["resolved"]["dataset_file"], "masterfile": ds["masterfile"], "scan": scan,
+                "parfile": parfile, "detector": g["detector"], "detector_mask": files["mask"],
+                "spatial_correction": files["spatial_source"], "sensor": list(resp["sensor"]), "max_rate": max_rate,
+                "exposure": exposure, "step": step, "dty": dty, "start": start}  # fmt: skip
     with h5py.File(out, "w") as hf:
-        write_provenance(hf, "detector", None, options, resolved, command)
-        for name in ("all", "low", "high"):
-            g = hf.create_group("response" if name == "all" else f"response/{name}")
-            for k, v in fits[name].items():
-                g.attrs[k] = v
-        g = hf.create_group("spots")
-        g["scan"] = np.array([x[0] for x in found], dtype="S")
-        for k, v in (("frame", [x[1] for x in found]), ("row", rows), ("col", cols),
-                     ("counts", [x[4] for x in found])):  # fmt: skip
-            g[k] = np.asarray(v)
-        for k in ("tth", "eta"):
-            g[k] = terms[k]
-        g["radial_sd"] = fits["radial_sd"]
-        g = hf.create_group("windows")
-        g["counts"], g["good"] = counts.astype(np.float32), good
-        g["one"], g["two"] = fits["lam_one"].astype(np.float32), fits["lam_two"].astype(np.float32)
-        g["radial_offset"] = fits["radial_offset"].astype(np.float32)
-    write_results(out, {"core": a["core"], "wing": a["wing"], "fraction": a["fraction"], "one_gaussian": a["one"],
-                        "gain": a["nll_one"] - a["nll_two"], "n_spots": a["n"],
-                        **{f"{n}_{k}": fits[n][k] for n in ("low", "high") for k in ("core", "wing", "fraction")}})  # fmt: skip
-    log(f"-> {out}")
+        write_provenance(hf, "detector", source, options, resolved, command)
+        for name, r in (("fit", res), ("fit_all", all_fit)):
+            gg = hf.create_group(name)
+            for k in detector.SHARED:
+                gg.attrs[k], gg.attrs[k + "_se"] = r[k], r[k + "_se"]
+            gg.attrs["knots"] = r["knots"]
+            gg.attrs["nll"], gg.attrs["n_spots"], gg.attrs["converged"] = r["nll"], r["n_spots"], r["converged"]
+            gg["correlation"] = r["correlation"]
+        for name, gr, a, b, rate, u in zip(names, groups, all_fit["groups"], res["groups"], rates, use):
+            sg = hf.create_group(f"spots/{name}")
+            for k in ("hkl", "branch", "omega", "index"):
+                sg[k] = gr[k]
+            sg["rate"], sg["use"], sg["params"], sg["params_all"] = rate, u, b["spots"], a["spots"]
+            wg = hf.create_group(f"windows/{name}")
+            wg["counts"] = gr["counts"].astype(np.float32)
+            wg["good"] = gr["good"]
+            wg["lam"] = np.where(np.isfinite(b["lam"]), b["lam"], a["lam"]).astype(np.float32)
+    write_results(out, {**{k: res[k] for k in detector.SHARED}, **{f"{k}_se": res[f"{k}_se"] for k in detector.SHARED},
+                        "bandwidth_fwhm": 2.3548 * res["bandwidth"], "n_spots": res["n_spots"],
+                        "n_spots_all": all_fit["n_spots"]})  # fmt: skip
+    log(f"bandwidth {2.3548 * res['bandwidth']:.3g} FWHM; convergence ({res['ky']:.3g}, {res['kz']:.3g}) rad; point "
+        f"spread core {res['core']:.3f} px, wing {res['wing']:.3f} px holding {res['fraction']:.3f} -> {out}")  # fmt: skip
     write_log(out, lines)
     return out
 
@@ -955,35 +1004,54 @@ def write_params(calib_file: str, path: str, detector: str | None = None) -> str
 
 
 def _write_response(detector_file: str, path: str, detector: str | None) -> str:
-    """Write a fit of the detector's response (:func:`stage_detector`) as the detector's ``psf`` group (:func:`write_params`)."""
+    """Write a detector fit (:func:`stage_detector`): the beam's spreads and the detector's ``psf``, as two groups.
+
+    The bandwidth (a FWHM) and convergence are a group of ``[beam]``, beside the calibration's wavelength (a group of
+    its own: :func:`anri.io.params.groups`). The point spread is the detector's ``psf`` group, holding the sensor. Each group's correlation is the fit's over
+    its numbers (the fit's own parametrisation, logs and a logit, has the same correlations to first order: each
+    number is a function of one of its own).
+    """
     import json
 
     from anri.io import params
 
+    from .detector import SHARED
+
     prov = read_provenance(detector_file)
     r = prov["resolved"]
     start = str(r["parfile"])
-    anri_start = start.endswith(".toml")
     detector = detector or r.get("detector")
     if detector is None:
-        msg = f"the fit started from ImageD11's {start}: give the detector's name"
+        msg = f"the fit started from {start}, which names no detector: give the detector's name"
         raise ValueError(msg)
     with h5py.File(detector_file, "r") as h:
-        a = dict(h["response"].attrs)
-    held = ["beam.bandwidth", "beam.convergence"] + ([f"detector.{detector}.sensor"] if r.get("sensor") else [])
-    psf = {"group": {"fitted": os.path.abspath(detector_file), "id": prov["id"], "held": held},
-           "core": params.quantity(float(a["core"]), "px", "fitted"),
-           "wing": params.quantity(float(a["wing"]), "px", "fitted"),
-           "fraction": params.quantity(float(a["fraction"]), "1", "fitted")}  # fmt: skip
-    tables = {"detector": {detector: {"psf": psf}}}
-    if not anri_start:  # what it held, from the options: written beside the fit
-        tables["beam"] = {"bandwidth": params.quantity(float(r["bandwidth"]), "1"),
-                          "convergence": params.quantity(list(r["convergence"]), "rad")}  # fmt: skip
-        if r.get("sensor"):
-            tables["detector"][detector]["sensor"] = params.quantity(list(r["sensor"]), "um")
+        a = dict(h["fit"].attrs)
+        corr = np.asarray(h["fit/correlation"]) if "correlation" in h["fit"] else np.eye(len(SHARED))
+    order = list(SHARED)
+
+    def sub(names: list) -> np.ndarray | None:
+        i = [order.index(n) for n in names]
+        c = corr[np.ix_(i, i)]
+        return (c + c.T) / 2 if np.all(np.isfinite(c)) else None
+
+    record = {"fitted": os.path.abspath(detector_file), "id": prov["id"]}
+    fw = 2.3548  # FWHM / sd of a Gaussian: the parameter files' bandwidth is a FWHM
+    beam = {"group": {**record, "held": []},
+            "bandwidth": params.quantity(fw * float(a["bandwidth"]), "1", "fitted", fw * float(a["bandwidth_se"])),
+            "convergence": params.quantity([float(a["ky"]), float(a["kz"])], "rad", "fitted",
+                                           [float(a["ky_se"]), float(a["kz_se"])])}  # fmt: skip
+    psf = {"group": {**record, "held": [f"detector.{detector}.sensor"]},
+           "core": params.quantity(float(a["core"]), "px", "fitted", float(a["core_se"])),
+           "wing": params.quantity(float(a["wing"]), "px", "fitted", float(a["wing_se"])),
+           "fraction": params.quantity(float(a["fraction"]), "1", "fitted", float(a["fraction_se"]))}  # fmt: skip
+    for t, names in ((beam, ["bandwidth", "ky", "kz"]), (psf, ["core", "wing", "fraction"])):
+        c = sub(names)
+        if c is not None:
+            t["correlation"] = c.tolist()
+    tables = {"beam": beam, "detector": {detector: {"psf": psf}}}
     folder = os.path.dirname(os.path.abspath(path))
-    head = f"# written by anri from the fit of the detector's response {os.path.abspath(detector_file)}"
-    if anri_start:
+    head = f"# written by anri from the detector fit {os.path.abspath(detector_file)}"
+    if start.endswith(".toml"):
         head += "\nbase = [" + json.dumps(os.path.relpath(start, folder)) + "]"
     with open(path, "w", encoding="utf-8") as f:
         f.write(params.dumps_tables(tables, head))

@@ -175,8 +175,10 @@ The renderer takes a mixture, rendering is linear in intensity, so each componen
 **Definition:** the point spread as a mixture of Gaussians, by linearity of the convolution.
 
 **Measured:** a core of ~0.2-0.3 pixel and a wing of ~1.1-1.5 pixel holding ~28% of the counts at 43.6 keV, ~8% at
-72 keV (thresholds above the K lines), with ``python -m anri.calib detector`` (AGENTS.md). Measure it per energy and
-threshold: a wrong one is absorbed by whatever else is fitted.
+72 keV, with ``python -m anri.calib detector`` (AGENTS.md). Both were fitted with every spot's tangential width free
+and the rate-widened spots included, so the core is too wide (:ref:`theory_detector_silicon`): tangential widths of
+weak spots at 72 keV allow ~0.1 pixel. The 72 keV wing cannot be fluorescence (:eq:`det-threshold`). Measure it per
+energy and threshold: a wrong one is absorbed by whatever else is fitted.
 
 **Code:** :func:`anri.fwd.render.render_row` (geom "psf_mix").
 
@@ -184,38 +186,59 @@ threshold: a wrong one is absorbed by whatever else is fitted.
 holding most of its charge, nearly the pixel holding its centre: a box integration of where it stopped, not a blur. The
 core :math:`\sigma` stands for what is measured (convergence, residual charge sharing), not for the cloud's size.
 
-The detector stage (``python -m anri.calib detector``) fits the point spread to isolated spots, each convolved with
-the radial blurs it knows from the geometry, at the spot's pixel :math:`\vec{P} = \vec{d}_0 + s\vec{s} + f\vec{f}` seen from
-the lab origin along :math:`\hat{k} = \vec{P}/|\vec{P}|`, with :math:`\matr{A} = [\vec{s}, \vec{f}]`, :math:`\vec{n} =
-\vec{s} \times \vec{f}` and the radial direction :math:`\hat{u} = \nabla 2\theta / |\nabla 2\theta|` in pixels:
+Which fluorescence makes the wing follows from the lower threshold :math:`E_t`. A photon of energy :math:`E` absorbed
+by a K shell may emit a K photon of energy :math:`E_K` that leaves its pixel and is absorbed in another: its own pixel
+then collects :math:`E - E_K` and the other :math:`E_K`, and each counts it if its share reaches the threshold
+(:math:`[\cdot]` is 1 if true, 0 if not):
 
 .. math::
-    :label: det-spot-terms
+    :label: det-threshold
 
-    \begin{aligned}
-    \sigma_{\text{bw}} &= \frac{2\tan\theta\; \sigma_\lambda/\lambda}{|\nabla 2\theta|}, &
-    \vec{m}(\vec{d}) &= \matr{A}^+\Big(\vec{d} - \hat{k}\,\frac{\vec{n} \cdot \vec{d}}{\vec{n} \cdot \hat{k}}\Big), \\
-    \sigma^2_{\text{known}} &= \sigma_{\text{bw}}^2 + \frac{(v\, \hat{u} \cdot \vec{m}(\hat{y}))^2}{12}
-      + \sum_{\vec{a} \in \{\hat{z}, \hat{y}\}} \big(\sigma_{\vec{a}}\; |\vec{P}|\, \hat{u} \cdot \vec{m}(\delta\vec{k}_{\vec{a}})\big)^2, &
-    b &= t\, |\hat{u} \cdot \vec{m}(\hat{x})|, \\
-    \delta\vec{k}_{\vec{a}} &= \vec{a} \times \hat{x} + \delta\omega\; \hat{z} \times \vec{g}, \quad
-    \delta\omega = -\frac{\vec{g} \cdot (\vec{a} \times \hat{x})}{(\hat{z} \times \vec{g}) \cdot \hat{x}}, \quad
-    \vec{g} = \hat{k} - \hat{x} &&
-    \end{aligned}
+    c_{\text{own}} = [E - E_K \ge E_t], \quad c_{\text{other}} = [E_K \ge E_t];
+    \qquad
+    E_t = \tfrac{E}{2}:\ c_{\text{own}} + c_{\text{other}} = 1 \ \ (E_K \ne \tfrac{E}{2}),
+    \quad c_{\text{other}} = [E \le 2E_K].
 
-(:math:`\matr{A}^+ = (\matr{A}^T\matr{A})^{-1}\matr{A}^T`): the bandwidth's spread across the ring (:eq:`dif-bragg`,
-:math:`\sigma_\lambda/\lambda` from its FWHM by :eq:`int-fwhm`); the illuminated width :math:`v` across the beam, a box;
-the convergence :math:`\sigma_{\vec{a}}` of the beam about :math:`\hat{z}` (horizontal) and :math:`\hat{y}` (vertical), the crystal
-turning by :math:`\delta\omega` to diffract the tilted beam within its frame; and the sample's length :math:`t` along the beam, a
-box of width :math:`b`. :math:`\vec{m}(\vec{d})` is how far the spot moves per unit the source moves along :math:`\vec{d}`, the
-ray's direction fixed; :math:`|\vec{P}|\vec{m}(\delta\vec{k})` how far it moves per unit turn of the ray, the source fixed.
+**Proof:** ``tests/theory/test_detector.py::test_threshold_counts_once`` (with :math:`E_t = E/2` the two shares sit on
+opposite sides of the threshold: :math:`(E - E_K) - E/2 = -(E_K - E/2)`).
 
-**Proof:** ``tests/theory/test_detector.py::test_spot_terms`` (:math:`d 2\theta / d\lambda = 2\tan\theta/\lambda`; the ray's
-intersection with the plane moves by :math:`\vec{m}` for a moved source and by :math:`|\vec{P}|\vec{m}(\delta\vec{k})` for a turned
-unit ray; :math:`\delta\omega` keeps the Ewald condition and :math:`|\hat{k}_{\text{out}}| = 1` to first order),
-``tests/theory/test_detector.py::test_spot_terms_code``.
+So a threshold at half the photon energy counts every photon once, never twice and never lost: in its own pixel if
+the escaped line is below :math:`E/2`, in the other pixel if above. A lower threshold counts both shares when
+:math:`E_t \le \min(E_K, E - E_K)`, a higher one neither when :math:`E_t > \max(E_K, E - E_K)`. The wing therefore holds
+only the lines above :math:`E/2`:
 
-**Code:** :func:`anri.calib.detector.spot_terms`.
+.. list-table::
+    :header-rows: 1
+
+    * - line (keV)
+      - 43.5 keV, :math:`E_t` 21.75
+      - 54.25 keV, :math:`E_t` 27.1
+      - 72 keV, :math:`E_t` 36
+    * - Cd Kα 23.17
+      - other pixel
+      - own pixel
+      - own pixel
+    * - Cd Kβ 26.09
+      - other pixel
+      - own pixel
+      - own pixel
+    * - Te Kα 27.47
+      - other pixel
+      - other pixel
+      - own pixel
+    * - Te Kβ 31.00
+      - other pixel
+      - other pixel
+      - own pixel
+
+**Cited:** the line energies from xraylib (``xraylib.LineEnergy``, KL3 and KM3 lines). The table is
+``tests/theory/test_detector.py::test_fluorescence_table``.
+
+Above 62 keV (:math:`2 \times 31.00`) no fluorescence leaves its pixel counted, so the point spread has no fluorescence
+wing; at 54 keV only Te's; at 43.5 keV all four lines'. The wing's weight (how many photons fluoresce and escape)
+depends on the energy through where they are absorbed, and is measured, not derived.
+
+The detector stage measures it on a silicon rotation (:ref:`theory_detector_stage`).
 
 .. _theory_detector_sensor:
 
@@ -406,11 +429,343 @@ segmentation's cut, is the measurement's: pixels below it are censored, not zero
 
 **Code:** :func:`anri.fwd.render.render_row`.
 
+.. _theory_detector_counting:
+
+Counting at high rates
+----------------------
+
+A photon-counting pixel registers photons at a mean rate :math:`f(n)` when they arrive at a rate :math:`n`, less than
+:math:`n` once their pulses overlap. A conventional counter is paralysable: pulses that pile up hold the discriminator
+above threshold and are lost, and at high enough rates it stops counting. The Eiger2's retrigger (on in every scan so
+far, AGENTS.md) checks the signal again after a set dead time :math:`\tau`, about one pulse's width, after each count,
+and counts again if it is still above threshold, so its counting is non-paralysable [DECTRIS2026]_ (section 3.2.4).
+Over a frame of length :math:`T` it registers :math:`R`, and the detector's count-rate correction reports :math:`C`,
+inverting :math:`f` as if the rate had been constant over the frame (it is set from the configured count time):
+
+.. math::
+    :label: det-count
+
+    R = \int_0^T f\big(n(t)\big)\, dt, \qquad C = T\, f^{-1}(R / T), \qquad N = \int_0^T n(t)\, dt;
+    \qquad
+    f(n) = \frac{n}{1 + n\tau}.
+
+**Definition:** the textbook non-paralysable counter with dead time :math:`\tau`, and the correction as the Eiger
+applies it, frame by frame. **Cited:** non-paralysable counting with retrigger, [DECTRIS2026]_ (section 3.2.4); the
+correction inverts the measured count-rate curve, the rate taken as the counts over the exposure time, sub-frame by
+sub-frame when the detector sums several readouts into one image, and only up to a cutoff above which the pixel is
+set to the cutoff's corrected count (about :math:`2 \times 10^7` counts/s per pixel for CdTe at 35 keV with retrigger
+on, :math:`1.25 \times 10^7` for Si at 13 keV); the curve depends on the photon energy, the amplifier's gain and the
+threshold [Donath2023]_ (sections 2.1, 2.6 and 3.2.1, figure 4). Neither source gives :math:`\tau`; :math:`f` above is
+the textbook form, and the measured curve (below) is close to it, not equal. At ID11 the scans turn auto-summation off for
+frames shorter than 5 ms (maintainer), so at the usual 2 ms each frame is one readout and :math:`T` in :eq:`det-count` is the frame's exposure.
+
+:math:`f` is increasing and concave, so by Jensen's inequality the correction is exact only for a constant rate, and
+short of it otherwise; to second order in :math:`\tau` the shortfall is the rate's variance over the frame:
+
+.. math::
+    :label: det-count-loss
+
+    C \le N, \ \text{equal iff } n(t) \text{ is constant;}
+    \qquad
+    N - C = \tau \int_0^T \big(n(t) - \bar{n}\big)^2 dt + O(\tau^2), \quad \bar{n} = N / T.
+
+**Proof:** ``tests/theory/test_detector.py::test_counter_concave`` (:math:`f' > 0`, :math:`f'' < 0`),
+``tests/theory/test_detector.py::test_count_loss_second_order`` (:math:`f(n) = n - \tau n^2 + O(\tau^2)`,
+:math:`f^{-1}(r) = r + \tau r^2 + O(\tau^2)`, so :math:`C/T = \overline{n} - \tau(\overline{n^2} - \overline{n}^2)`).
+
+A spot that crosses its Bragg condition in a time much shorter than the frame delivers its photons in a burst. For
+:math:`N` photons in a Gaussian burst of standard deviation :math:`\sigma_t` (the spot's omega width over the rotation
+speed) inside the frame:
+
+.. math::
+    :label: det-burst
+
+    \int n(t)^2\, dt = \frac{N^2}{2\sqrt{\pi}\,\sigma_t},
+    \qquad
+    \frac{N - C}{N} = \tau N \left(\frac{1}{2\sqrt{\pi}\,\sigma_t} - \frac{1}{T}\right) + O(\tau^2)
+    \approx \frac{\tau\, n_{\text{peak}}}{\sqrt{2}}, \quad n_{\text{peak}} = \frac{N}{\sqrt{2\pi}\,\sigma_t}.
+
+**Proof:** ``tests/theory/test_detector.py::test_burst_loss`` (the Gaussian's square integrates to
+:math:`1/(2\sqrt{\pi}\sigma_t)`).
+
+So it is the instantaneous rate during the crossing that counts, not the frame's mean: a perfect crystal's spot with
+:math:`|\sin\eta|` not small crosses a 0.05° frame of 2 ms in ~0.1-0.3 ms, and its peak rate is many times what the frame
+shows. The loss falls most on the brightest pixels, so it flattens a spot's core.
+
+The dead time can be read off the measured curve. For the CdTe sensor at 35 keV, retrigger on and the threshold at
+half the photon energy, the raw counts are ~5.0 at 6.3 and ~9.9 at 21 (10⁶ counts/s per pixel, measured against
+incoming), which :eq:`det-count`'s :math:`f` matches with :math:`\tau \approx 41` and 53 ns (it rises with the rate:
+the curve is not exactly :math:`f`); corrected, the counts follow the incoming rate to the cutoff. **Cited:** read
+off [Donath2023]_ figure 4 (to ~5 %), at an energy below ours (43-72 keV, where the gain and threshold differ). With
+:math:`\tau \approx 45` ns, :eq:`det-burst` loses ~3 % of a burst peaking at :math:`10^6` counts/s and ~10 % at
+:math:`3 \times 10^6`: the counter alone already flattens spots well below the onset measured below. Whether the
+counter accounts for the measured losses, with :math:`\tau` held at this value, and what is left for the front end or
+the sensor, is not yet checked.
+
+**Measured:** on Si crystals with the Eiger2 CdTe (E-08-0144) at 43.5, 54 and 72 keV (ma6512, ma7389, ihma936,
+id112611), bright spots lose counts and widen, isotropically, by up to +0.6 pixel² in variance (Si 111 at 72 keV),
+above an instantaneous rate of order :math:`10^7` counts/s per pixel (uncertain by a factor of a few, through the
+predicted :math:`\sigma_t`). The effect follows the instantaneous rate: it does not follow detector position, 2θ or the
+frame's mean rate (spots spread over several frames stay sharp at ~10 Mcps sustained), it has no memory over 1-10 s,
+and it is the same in the 7/8+1 and 28×12+1 fill modes. In the 43.5 keV attenuation series the brightest pixel of the
+strongest spots falls as the flux rises. A non-paralysable counter's count only levels off, towards
+:math:`T/\tau`, so with retrigger on the loss must arise before the counter: in the front end (the amplifier or its
+baseline at extreme local rates) or in the sensor (space charge or polarisation in the CdTe, which would also spread
+charge to neighbouring pixels). The widening is larger than a loss confined to the central pixel gives a spot narrower
+than a pixel, and no single :math:`\tau` in :eq:`det-count` fits both the losses and the widening; the mechanism is
+not settled.
+
+The onset agrees with the maximum count rate DECTRIS specifies, :math:`1.7 \times 10^9` photons/s/mm², which is
+:math:`9.6 \times 10^6` per 75 µm pixel. **Cited:** [DECTRIS2025]_ (table 3.1), the same as for the silicon
+sensor. Spots spread over several frames at about that rate sustained stay sharp, as :eq:`det-count-loss` expects of a
+constant rate the correction inverts.
+
+**Anri's rule:** a spot whose predicted instantaneous peak rate is above the counter's linear range is not used to
+measure the point spread, the sensor or the beam, and a model that does not model the counter does not fit it as if
+it were linear. Which spots those are is a prediction from the geometry and the spot's intensity, not a cut on what
+was measured.
+
+.. _theory_detector_silicon:
+
+What a silicon rotation determines
+----------------------------------
+
+An undeformed single crystal turned once in the beam (a silicon cube, :ref:`theory_calibration`) is the routine
+calibrant, and it separates the beam's terms, which change with each experiment, from the detector's, which belong to
+the detector, its energy and its threshold. A spot's spread in :math:`(s, f, \omega)` is the beam's, propagated through
+the geometry (:doc:`peak_shape`): the bandwidth :math:`\sigma_\delta = \sigma_\lambda/\lambda` and the convergences
+:math:`\sigma_y, \sigma_z`, with Jacobian columns :math:`\vec{J}_j`; every detector term (point spread, sensor, pixels)
+and the sample's size then blur it in :math:`(s, f)` only:
+
+.. math::
+    :label: det-split
+
+    \matr{\Sigma} = \sum_{j \in \{\delta, y, z\}} \sigma_j^2\, \vec{J}_j \vec{J}_j^T
+    + \begin{pmatrix} \matr{\Sigma}_{\text{det}} & 0 \\ 0 & 0 \end{pmatrix}
+    \ \Rightarrow\
+    \Sigma_{\omega\omega} = \sum_j \sigma_j^2 J_{j\omega}^2, \quad
+    \Sigma_{x\omega} = \sum_j \sigma_j^2 J_{jx} J_{j\omega} \ \ (x = s, f).
+
+**Proof:** ``tests/theory/test_detector.py::test_split_omega`` (independent terms add their covariances; one with no
+omega component leaves the omega row and column unchanged).
+
+So a spot's omega variance and its drift across the detector with omega are the beam's alone, linear in
+:math:`\sigma_\delta^2, \sigma_y^2, \sigma_z^2`, whatever the detector does. They are measurable where the crossing spans
+more than about half a frame: small :math:`|\sin\eta|`, where the spot is spread over frames and its instantaneous rate is
+low, so these spots are also the ones the counter records linearly. The bandwidth and the convergences have different
+Jacobians (the bandwidth's omega spread grows with :math:`\tan\theta`, the convergences' does not), so spots over a range of
+:math:`2\theta` separate them.
+
+For a reciprocal vector normal to the rotation axis (its spot at :math:`\eta = \pm 90°`), the Ewald condition
+:math:`2\vec{k}_{\text{in}} \cdot \vec{g} + |\vec{g}|^2 = 0` with the beam along :math:`x` gives
+:math:`\omega = \arccos(-\sin\theta) - b` (:math:`b` the vector's azimuth at :math:`\omega = 0`), so exactly:
+
+.. math::
+    :label: det-omega-normal
+
+    \lambda\,\frac{d\omega}{d\lambda} = \tan\theta
+    \ \Leftrightarrow\ \frac{\Delta\lambda}{\lambda} = \cot\theta\,\Delta\omega,
+    \qquad
+    \sigma_\omega^2 = \tan^2\theta\,\sigma_\delta^2 + \sigma_y^2.
+
+A horizontal tilt of the beam turns omega by itself, at every :math:`\theta`; a vertical one by
+:math:`\tan\theta\,k_z^2/2` only (second order); a finite change :math:`\epsilon = \Delta\lambda/\lambda` gives
+:math:`\tan\theta\,\epsilon\,(1 + \tan^2\theta\,\epsilon/2)`. The variance is :eq:`ps-omega` at :math:`\sin\eta = 1`.
+
+**Proof:** ``tests/theory/test_detector.py::test_omega_normal_to_axis`` (from the Ewald condition, exactly),
+``tests/theory/test_detector.py::test_omega_normal_to_axis_code`` (:func:`anri.diffract.scatter.omega_solns` at
+:math:`\lambda` and :math:`\lambda(1 \pm 10^{-3})`, Si 111 and 880 at 72 keV, against the exact change).
+
+These spots measure the bandwidth directly, less the horizontal convergence, but their widths are small: at 72 keV a
+bandwidth of :math:`1.2 \times 10^{-3}` FWHM (:math:`\sigma_\delta = 5 \times 10^{-4}`) gives
+:math:`\tan\theta\,\sigma_\delta = 1.4 \times 10^{-5}` rad for Si 111 (:math:`\theta = 1.6°`) and
+:math:`10^{-4}` rad for Si 880, below a frame of 0.05° (:math:`8.7 \times 10^{-4}` rad), so the frame integration
+hides them. At small :math:`|\sin\eta|` the bandwidth's and the vertical convergence's terms grow as
+:math:`1/|\sin\eta|` and the crossing spans frames, so it is the spots near :math:`\eta = 0` and 180° that measure the
+beam, with the vertical convergence fitted beside the bandwidth.
+
+Across the ring, the bandwidth moves a spot along the ring's radius and the convergences in both directions; the detector's
+terms are the rest. So:
+
+- **the beam** (:math:`\sigma_\delta`, :math:`\sigma_y`, :math:`\sigma_z`, per experiment and optics): from the omega
+  moments of the spots spread over frames, :eq:`det-split`;
+- **the point spread's core** (per detector, energy and threshold): from the tangential widths, with the beam's
+  tangential terms predicted from those values;
+- **the sensor** (:eq:`det-sensor`, its :math:`1/\mu` from the energy and its thickness) and the **wing**
+  (:eq:`det-threshold`): from the radial profiles, the sensor's being one-sided;
+- **the counter's linear range** (per detector): from the same reflections at several attenuations, :eq:`det-count-loss`.
+
+**Anri's rule:** each term is fitted from the moments that carry it, with the others predicted, and only on spots in
+the counter's linear range. A fit that frees each spot's tangential width identifies the core from radial residuals
+alone, which then absorb the bandwidth, the sensor and any rate-widened spot: that is how a core too wide and a
+bandwidth too narrow were measured before (AGENTS.md).
+
+.. _theory_detector_stage:
+
+The detector stage
+------------------
+
+The detector stage (``python -m anri.calib detector``) fits the forward model itself to the raw frames of a single
+rotation of an undeformed crystal, calibrated first (:ref:`theory_calibration`, "A single rotation"): every spot is
+:func:`anri.fwd.render.render_peaks` of the crystal's reflection at its fitted orientation and centre, through the
+beam's spreads, the sensor's depth kernel and the distortion, in a window of frames and pixels around it, every pixel
+kept (no segmentation cut). For spot :math:`j` and the cell :math:`c` (frame and pixel) of its window:
+
+.. math::
+    :label: det-fit
+
+    \lambda_{jc} = I_j \sum_{q=1}^{Q} \frac{w_q}{2} \Big[(1 - \phi)\, R_{jc}(\sigma_1, x_q) + \phi\, R_{jc}(\sigma_2, x_q)\Big] + b_j,
+    \qquad
+    -\log L = \sum_{j, c} \big(\lambda_{jc} - n_{jc} \log \lambda_{jc}\big),
+
+**Definition:** :math:`R_{jc}(\sigma, x)` is the rendered fraction of the spot in cell :math:`c` with a point spread of
+standard deviation :math:`\sigma` (:eq:`det-psf-mix`'s core :math:`\sigma_1` and wing :math:`\sigma_2`, the wing holding
+:math:`\phi`), from a source at :math:`x` along the beam's line (from where it passes closest to the rotation's
+centre); :math:`x_q = L(\omega_j)\,\xi_q / 2` and :math:`w_q` the :math:`Q`-point Gauss-Legendre nodes
+:math:`\xi_q` and weights over the crystal's chord :math:`L(\omega_j)` along the beam; :math:`n_{jc}` the counts; the counts Poisson (:eq:`rec-poisson`).
+
+**Definition:** :math:`L(\omega)` is the crystal's chord along the beam's line at omega, its path length: the
+sources are uniform over it, for any convex crystal (absorption aside; a crystal the line crosses in several
+segments is outside the model). Where along the line the chord sits is each spot's offset's (below), so only its
+length enters. In a single rotation at one dty the line moves with omega only, so the chord is a function of omega
+alone; :math:`\log L` is fitted at :math:`K` knots evenly over the scan's omega range, linear between them. A chord through a convex crystal is continuous in omega with kinks at its
+edges (a cube's changes over ~45°): knots ~15° apart follow it. One knot is one length at every omega: exact for a crystal of circular section
+centred on the axis, and for any other the mean chord, its variation with omega left to the spots' misfit (a 100 µm
+cube's chord runs 100-173 µm). With one length, the length and the bandwidth separate by their dependence on θ and by
+the bandwidth's omega width, which the length does not widen (:eq:`det-split`); with many, also by omega.
+
+Why it can be fitted beside the beam's terms: a source at :math:`x` moves the spot along the radius by
+:math:`x\,|\hat{u} \cdot \vec{m}(\hat{x})|` (:eq:`det-spot-move`), a variance :math:`(L^2/12) (\tan 2\theta / p)^2` in
+pixels² on a detector normal to the beam with pixels of side :math:`p` (the parallax :math:`x \tan 2\theta`,
+whatever the distance: ~0.002 px² for a 100 µm chord at 2θ = 6° and 75 µm pixels, ~0.03 px² at 25°). It varies with omega and grows with 2θ; the bandwidth's radial term
+depends on θ only, the core shows in the tangential widths too, so spots at the same omega and other θ separate
+them. A free length per spot would not: it would absorb the bandwidth's radial signature. The box is the model, not
+only its variance: a Gaussian of the same variance differs in its fourth cumulant (:math:`-1.2\,v^2` for a box of
+variance :math:`v`), ~:math:`10^{-3}` px⁴ in a spot's radial profile at 25°, which a spot of :math:`10^7` counts
+measures to ~:math:`10^{-4}`.
+
+**Measured:** on a simulated 100 µm Si cube at 72 keV, tilted on the axis (90 spots over 90° of omega, ~10⁷ counts
+each, rendered from a 2 µm grid of sources in a beam of sd 1 µm, so not from this model), the fit from a start far off
+(bandwidth, convergences and point spread off by 30-100 %, a flat 100 µm chord) reaches the same optimum as from the
+truth: every shared parameter within 0.2 % of it, the chord within ~4 % at each knot, a half deviance of 42,606 on
+88,711 cells (the counts' own), correlations at most 0.77 among the shared parameters and 0.3 with any knot. The
+information is ample: standard errors ~0.03 % on the beam's and the point spread's parameters, ~0.5-1 % on each of 7
+knots. The remaining offsets from the truth are several standard errors (the knots' linear interpolation of the cube's
+kinked chord, and the simulation's discrete sources); 13 knots lower the half deviance by 41, so on real data compare
+two knot counts. No tie between omega and omega + 180° (Friedel pairs) is needed.
+
+Its unknowns are shared, the beam's :math:`\sigma_\delta, \sigma_y, \sigma_z` (in :math:`R`, through
+:func:`anri.fwd.render._peak_cov`) and the detector's :math:`\sigma_1, \sigma_2, \phi`, and each spot's own: an
+intensity :math:`I_j`, a background :math:`b_j` and an offset of its centre in :math:`(s, f, \omega)` (the rotation's
+residuals are ~0.1 pixel, as large as the core). Nothing else of a spot's shape is free: its widths in every direction
+are the prediction's, as :eq:`det-split` requires. A box over the length along the beam is a radial box on the
+detector, of width :math:`t\,|\hat{u} \cdot \vec{m}(\hat{x})|`, ~0.1 pixel for 100 µm at 2θ = 6° and 180 mm, with
+:math:`\vec{m}` how far the spot moves per unit the source moves, its ray's direction fixed (:math:`\hat{k} =
+\vec{P}/|\vec{P}|`, :math:`\matr{A} = [\vec{s}, \vec{f}]`, :math:`\vec{n} = \vec{s} \times \vec{f}`):
+
+.. math::
+    :label: det-spot-move
+
+    \vec{m}(\vec{d}) = \matr{A}^+\Big(\vec{d} - \hat{k}\,\frac{\vec{n} \cdot \vec{d}}{\vec{n} \cdot \hat{k}}\Big),
+    \qquad \matr{A}^+ = (\matr{A}^T\matr{A})^{-1}\matr{A}^T.
+
+**Proof:** ``tests/theory/test_detector.py::test_spot_move`` (the ray :math:`\vec{o} + \tau\hat{k}` meets the plane
+:math:`\vec{n} \cdot (\vec{P} - \vec{d}_0) = 0`; moving :math:`\vec{o}` by :math:`\epsilon\vec{d}` moves the meeting
+point by :math:`\epsilon(\vec{d} - \hat{k}\,\vec{n} \cdot \vec{d} / \vec{n} \cdot \hat{k})`).
+
+The crystal's width across the beam is left out: the beam's (a focused beam's ~0.5-2 µm, its profile) moves a spot by
+:math:`v\,|\hat{u} \cdot \vec{m}(\hat{y})| \lesssim v / p`, so a 2 µm beam adds :math:`(2/75)^2/12 \approx 6 \times 10^{-5}`
+pixel² at 75 µm pixels, 0.6% of a core of 0.1 pixel's variance. The nodes carry the box's moments exactly up to
+order :math:`2Q - 1` (Gauss-Legendre's exactness for polynomials of that degree): with Q = 4 the box's mean,
+variance :math:`L^2/12` and fourth moment (``tests/theory/test_detector.py::test_spot_move``).
+
+The fit is Fisher scoring: the Poisson information :math:`\sum_c \partial_p\lambda_c\,\partial_q\lambda_c /
+\lambda_c` from one forward Jacobian of every window, a Levenberg-Marquardt damping of each block's diagonal, and each
+spot's own parameters eliminated by the Schur complement (a spot's cells depend on the shared parameters and its own
+only). The step is invariant to each parameter's scale, which matters here: a spot's intensity and offsets have
+curvatures from :math:`10^3` to :math:`10^9`, and a quasi-Newton fit (L-BFGS) of a simulation stopped with the wing at an
+infinite width, where its gradient vanishes. It stops when a step gains less than :math:`10^{-3}` in log-likelihood. It
+starts with each spot's own parameters alone, the shared ones held (their starts are rough, and a joint step from
+there moves the shared ones to make up for the spots'); that warm start stops at a gain below 1 or after 30 steps, as
+the joint fit moves every spot's parameters too.
+
+**Code:** :func:`anri.calib.detector.fit_spots`; no level-2 check (a fit: tested at levels 3 and 4).
+
+What the fit determines, and what it must be given. Three groups of terms blur a spot the same way:
+
+- **The sensor's depth and the crystal's length along the beam** both spread a spot along its radius. On a detector
+  normal to the beam, with an untruncated exponential depth of mean :math:`\ell` and a crystal of length :math:`t`:
+
+  .. math::
+      :label: det-sensor-length
+
+      \sigma^2_{\text{sensor}} = \ell^2 \sin^2 2\theta, \qquad
+      \sigma^2_{\text{length}} = \frac{t^2 \tan^2 2\theta}{12}, \qquad
+      \frac{\sigma^2_{\text{sensor}}}{\sigma^2_{\text{length}}} = \frac{12\,\ell^2 \cos^2 2\theta}{t^2},
+
+  **Proof:** ``tests/theory/test_detector.py::test_sensor_length`` (the ray meets the plane, :eq:`det-spot-move`;
+  the exponential's variance; both along the radius).
+
+  so the ratio is constant to order :math:`(2\theta)^2`, and the two cannot both be fitted. The sensor's kernel is
+  given (its thickness from the detector's specification, its absorption length from tables at the energy) and the
+  crystal's path length is fitted, as a function of omega.
+- **An isotropic orientation spread of the crystal** (mosaic, or a wobble of the rotation axis) adds
+  :math:`\sigma^2/\sin^2\eta = \sigma^2\cot^2\eta + \sigma^2` to the omega variance (:eq:`ps-omega`): the same as
+  raising :math:`\sigma_z^2` and :math:`\sigma_y^2` by :math:`\sigma^2` each. Only the detector plane tells them apart,
+  where it trades with the point spread's core. The calibrant is an undeformed crystal, so its spread is zero
+  (an assumption the omega widths cannot test).
+- **The point spread's core and the convergences** both blur a spot on the detector; most spots below the counter's
+  linear range cross in a fraction of a frame, so their omega widths are hidden by the frame and their convergences
+  show only in the plane. The slow spots' omega moments separate them (:eq:`det-split`), but the correlations stay
+  high: on the four silicon rotations of :ref:`theory_detector_silicon` (Fisher information of the spots' second
+  moments, the spots below 9.6e6 counts/s), core with :math:`\sigma_y` or :math:`\sigma_z` -0.74 to -0.92, bandwidth with
+  :math:`\sigma_z` -0.81 to -0.89, condition number :math:`2 \times 10^2` to :math:`10^3`, every variance determined
+  to a few percent by the counts. **Measured:** the matched spots of ma6512, ma7389 and ihma936 (54 and 72 keV).
+
+  Where few slow spots remain below the counter's linear range, the trade is nearly flat: on ma6512 (one chord, see
+  above) :math:`\sigma_y` went from 45 µrad (235 spots below 9.6e6 counts/s) to zero (174 below 3e6) and back to
+  58 µrad (114 below 1e6), the core from 0.175 to 0.217 and 0.124 px, while :math:`\sigma_z`, the bandwidth and the
+  wing moved by a few percent. **Measured.** The stage's ``one_convergence`` then fits one convergence for both
+  directions. A ray from the point :math:`x` of a thin lens to the point :math:`y` of the sample, a distance
+  :math:`z` downstream, meets it at the angle :math:`(y - x)/z`, so over a crystal larger than the beam the
+  directions spread as the lens's illuminated aperture over :math:`z`, whether the sample is at the focus or not
+  (only the spread at one point of the beam shrinks out of focus, and its mean direction then varies across the
+  beam). A round lens (a 2D CRL) filled alike in both directions, by a beam wider than its aperture, gives
+  :math:`\sigma_y = \sigma_z`. That holds for an unfocused beam onto the lens; a slit in front of it, a
+  transfocator focusing upstream, or 1D lenses can break it, and it is the human's to say.
+
+**Anri's rule:** the detector stage fits the bandwidth, both convergences, the point spread (core, wing and its
+fraction) and the crystal's path length along the beam at each omega (one convergence for both directions with
+``one_convergence``, an assumption about the optics the human makes); it is given the sensor's kernel and takes the calibrant's orientation spread as
+zero. It reports the correlations of its fitted parameters (from the Fisher information of :eq:`det-fit` at the optimum) beside
+their values: a correlation near one means a systematic error in one term has moved the other.
+
+Each spot's instantaneous peak rate is then predicted (:eq:`det-burst`) from the fit, with the frame's exposure
+:math:`T` and its omega step :math:`\Delta\omega`, the rotation being at constant speed through the frame:
+
+.. math::
+    :label: det-rate
+
+    n_j = \frac{C_j}{\sqrt{2\pi}\,\sigma_{t,j}}, \qquad \sigma_{t,j} = \sigma_{\omega,j}\,\frac{T}{\Delta\omega},
+
+**Definition:** :math:`C_j` the counts of the spot's brightest pixel summed over its frames, in the fitted model;
+:math:`\sigma_{\omega,j}` its omega spread from the fitted beam spreads (:func:`anri.fwd.render._peak_cov`). It
+overstates the rate of a spot that moves across pixels while it crosses (its drift, :eq:`det-split`), never
+understates it.
+
+**Anri's rule:** the stage fits every spot, predicts :math:`n_j`, then fits again the spots with :math:`n_j` below
+the detector's ``max_rate`` (its counter's linear range, :ref:`theory_detector_counting`; no default) and reports
+both. The second is the result. A spot is never dropped for its fit's misfit or for what it measured.
+
+**Code:** :func:`anri.calib.detector.peak_rate`.
+
 What is left out
 ----------------
 
-- **Counting as a discrete process**: charge sharing between pixels, the thresholds' effect on a split cloud, pile-up and
-  dead time; the measured point spread stands for them.
+- **Charge sharing between pixels** beyond the threshold at half the energy (:eq:`det-threshold` for fluorescence;
+  :ref:`theory_detector_psf` for the cloud); the measured point spread stands for it.
+- **The counter's response itself** (:eq:`det-count` is a model with an unknown :math:`\tau`, and the measured widening
+  is not explained by it): spots above its linear range are not modelled.
 - **The sensor kernel's mean shift** (:eq:`det-sensor-shift`), and the slices' shape beyond their first two moments.
 - **The distortion's curvature** across a spot (first order in the map).
 - **Splatting's extra variance** (:eq:`det-splat`).

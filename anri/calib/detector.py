@@ -1,21 +1,17 @@
-"""The detector's response, measured on isolated spots: a point spread that is a core and a wing.
+"""The detector stage's fit: the beam's spreads and the detector's point spread, from a calibrated crystal's spots.
 
-A spot on the detector, in one frame, is its source's intensity spread by what is known (the thick sensor's depth
-kernel, the beam's energy bandwidth, the illuminated voxel's width across the beam) and by the detector's own point
-spread, which is what is fitted here: a mixture (1 - f) N(0, s1^2) + f N(0, s2^2), the same in every direction. A
-photon-counting CdTe detector is a sharp core and a wing of about a pixel (fluorescence, counted when the lower
-threshold is below the Cd / Te K lines), which one Gaussian cannot be. :func:`anri.fwd.render.render_row` takes the
-result as ``geom["psf_mix"]``.
+(Theory page, detector: "The detector stage", :eq:`det-fit`, :eq:`det-rate`.)
 
-Each spot is fitted in a small window of its raw frame (every pixel observed: no segmentation cut), in its own radial
-(u, the direction in which 2theta grows) and tangential (t) frame, where every term is a Gaussian (the sensor kernel
-as :data:`anri.fwd.render.SENSOR_SLICES` slices, as the renderer has it), so the model of a pixel is a sum of
-separable Gaussians integrated over the pixel (sub-samples). Per spot: intensity, radial and tangential centre,
-tangential sd (its orientation spread and the beam's), background, and optionally an extra radial sd (a deformed
-sample's strain spread: then only a tail heavier than a Gaussian is the detector's). Shared: s1, s2, f.
+Every spot of an undeformed crystal, calibrated first by a single rotation (UBI and centre), is rendered by
+:func:`anri.fwd.render.render_peaks` in a window of raw frames and pixels around it, and the windows are fitted
+together (Poisson). Shared: the bandwidth, the two convergences, the point spread (a core, a wing and the wing's
+fraction) and the crystal's chord along the beam as a function of omega (its path length, any convex shape:
+:func:`length_at`). Each spot: its intensity, its background and a small shift of its centre
+in (sc, fc, omega). Each spot's light comes from :data:`NODES` points along the beam
+(Gauss-Legendre over the chord: :eq:`det-spot-move`); the sensor's depth kernel and the distortion are the renderer's.
 
-:func:`find_spots` picks bright, isolated spots from the sparse pixels; :func:`spot_terms` works out each spot's
-known blurs; :func:`fit_response` fits one Gaussian, then the core and wing.
+:func:`fit_spots` fits; :func:`peak_rate` predicts each spot's instantaneous peak rate (:eq:`det-rate`), from which
+the stage keeps the spots inside the counter's linear range.
 """
 
 from __future__ import annotations
@@ -25,285 +21,375 @@ from collections.abc import Callable
 import jax
 import jax.numpy as jnp
 import numpy as np
-from jax.scipy.special import ndtr
-from scipy.optimize import minimize
 
-from anri.io.imaged11 import pixel_groups
+from anri.fwd.render import _peak_cov, render_peaks
+from anri.geom.gonio import scan_to_sample
 
-SUB = 4  # sub-samples per pixel side
+NODES = 4  # Gauss-Legendre points along the chord (the box's moments exact to order 7)
+SHARED = ("bandwidth", "ky", "kz", "core", "wing", "fraction", "length")  # "length": the chord at each knot (um)
+PER_SPOT = ("intensity", "background", "d_sc", "d_fc", "d_omega")
+TOL = 1e-3  # the fit stops when a step gains less log-likelihood than this
+WARM_TOL, WARM_ITER = 1.0, 30  # the spots-only warm start: it stops at a gain below 1 in log-likelihood, or 30 steps
+CHUNK = 8  # spots per step of the likelihood's map (memory: the renderer's cells of CHUNK x NODES x 2 peaks)
 
 
-def find_spots(frame: np.ndarray, row: np.ndarray, col: np.ndarray, value: np.ndarray, shape: tuple, min_counts: float,
-               window: int) -> dict:  # fmt: skip
-    """Bright spots alone in their window: 8-connected blobs of sparse pixels, in one frame each.
+def length_at(omega: jax.Array, knots: jax.Array, log_length: jax.Array) -> jax.Array:
+    """Return the crystal's chord along the beam (um) at each omega (degrees).
+
+    Linear in log between the knots (increasing omegas, degrees: the scan's range, evenly), constant beyond the ends.
+    One knot is one length at every omega (a crystal of circular section about the axis, or any crystal's mean).
+    """
+    if knots.shape[0] == 1:
+        return jnp.broadcast_to(jnp.exp(log_length[0]), jnp.shape(omega))
+    u = jnp.interp(omega, knots, jnp.arange(knots.shape[0], dtype=omega.dtype))
+    i = jnp.clip(jnp.floor(u).astype(int), 0, knots.shape[0] - 2)
+    f = u - i
+    return jnp.exp((1 - f) * log_length[i] + f * log_length[i + 1])
+
+
+def beam_nodes(omega: jax.Array, centre: jax.Array, length: jax.Array, geom: dict, dty: float) -> tuple:
+    """Return the sources along the beam at each spot's omega, as :data:`NODES` Gauss-Legendre points.
+
+    Uniform over a chord of ``length`` [n] (um) along the beam's line in the sample frame, centred where the line
+    passes closest to ``centre`` (where along the beam is each spot's offset's: only the chord's length matters).
+
+    Returns
+    -------
+    tuple
+        Points [n, NODES, 3] (sample frame) and their weights [n, NODES] (summing to 1)
+    """
+    x, w = np.polynomial.legendre.leggauss(NODES)
+
+    def one(om: jax.Array, L: jax.Array) -> tuple:
+        o = scan_to_sample(jnp.zeros(3), geom["frame"], om, dty)
+        b = scan_to_sample(geom["k_in_lab"], geom["frame"], om, dty) - o
+        b = b / jnp.linalg.norm(b)
+        s0 = jnp.dot(centre - o, b)
+        return o + (s0 + 0.5 * L * jnp.asarray(x))[:, None] * b, jnp.asarray(w) / 2
+
+    return jax.vmap(one)(omega, length)
+
+
+def _shared(theta: jax.Array) -> dict:
+    """Return the shared parameters from the fit's vector.
+
+    The sds of the bandwidth (d lambda / lambda), the convergences (rad) and the point spread's core and wing (px),
+    the wing's fraction, and the crystal's chord along the beam at each knot (um).
+    """
+    e = jnp.exp(theta[:5])
+    return {"bandwidth": e[0], "ky": e[1], "kz": e[2], "core": e[3], "wing": e[4],
+            "fraction": jax.nn.sigmoid(theta[5]), "length": jnp.exp(theta[6:])}  # fmt: skip
+
+
+def _model_chunk(theta: jax.Array, spots: jax.Array, d: dict, c: dict, window: tuple, det_shape: tuple) -> jax.Array:
+    """Return the expected counts [C, n_cells] of one chunk of spots (:eq:`det-fit`)."""
+    p = _shared(theta)
+    n = spots.shape[0]
+    pos, w = beam_nodes(c["omega"], d["centre"], length_at(c["omega"], d["knots"], theta[6:]), d["geom"], d["dty"])
+    ent = {"ubi": jnp.broadcast_to(d["ubi"], (n * NODES, 3, 3)), "pos": pos.reshape(-1, 3),
+           "density": w.reshape(-1), "offset": jnp.repeat(spots[:, 2:5], NODES, 0)}  # fmt: skip
+    e = jnp.arange(n * NODES)
+    h = jnp.repeat(jnp.arange(n), NODES)
+    br = jnp.repeat(c["branch"], NODES)
+    org = tuple(jnp.repeat(x, NODES, 0) for x in c["origin"])
+    g = {**d["geom"], "sig_wavelength": d["geom"]["wavelength"] * p["bandwidth"], "sig_ky": p["ky"],
+         "sig_kz": p["kz"]}  # fmt: skip
+
+    def rendered(s: jax.Array) -> jax.Array:
+        v = render_peaks(e, h, br, ent, c["hkl"], jnp.ones(n), {**g, "sig_psf": s}, d["row"], window, det_shape,
+                         org)[2]  # fmt: skip
+        return v.reshape(n, NODES, -1).sum(1)
+
+    R = jax.vmap(rendered)(jnp.stack([p["core"], p["wing"]]))  # batched, not looped: one copy of the renderer compiled
+    shape = (1 - p["fraction"]) * R[0] + p["fraction"] * R[1]
+    return jnp.exp(spots[:, :1]) * shape + jnp.exp(spots[:, 1:2])
+
+
+def _chunk_scores(theta: jax.Array, s: jax.Array, c: dict, n: jax.Array, good: jax.Array, d: dict, window: tuple,
+                  det_shape: tuple) -> tuple:  # fmt: skip
+    """Return one chunk's half deviance, per spot its score [C, 13] and Fisher information [C, 13, 13], and the model.
+
+    Over the shared parameters, then the spot's own (:data:`PER_SPOT`). Each cell's term is lam - n + n log(n / lam)
+    (zero when lam = n: the same minimum as :eq:`det-fit`, on the scale of the number of cells); its derivative in a
+    parameter p is (1 - n / lam) dlam/dp, and the Poisson Fisher information sum dlam/dp dlam/dq / lam. A spot's cells
+    depend on its own parameters only, so one forward Jacobian over the shared ones and a shift of every spot's own
+    gives every block.
+    """
+    ns = theta.shape[0]
+
+    def model(z: jax.Array) -> jax.Array:
+        return _model_chunk(z[:ns], s + z[ns:], d, c, window, det_shape)
+
+    z = jnp.concatenate([theta, jnp.zeros(s.shape[1])])
+    lam = jnp.maximum(model(z), 1e-12)
+    J = jax.jacfwd(model)(z)  # [C, cells, ns + 5]
+    nll = jnp.sum(jnp.where(good, lam - n + jax.scipy.special.xlogy(n, n) - n * jnp.log(lam), 0.0))
+    r = jnp.where(good, 1.0 - n / lam, 0.0)
+    w = jnp.where(good, 1.0 / lam, 0.0)
+    return nll, jnp.einsum("jc,jck->jk", r, J), jnp.einsum("jc,jck,jcl->jkl", w, J, J), lam
+
+
+def _solve(g: np.ndarray, F: np.ndarray, n_shared: int, mu: float) -> tuple:
+    """Return the damped Fisher-scoring step (shared [n_shared], each spot's [N, 5]) and the shared Schur complement.
+
+    g [N, n_shared + 5] and F [N, n_shared + 5, n_shared + 5] are each spot's score and information; the shared
+    parameters' are the sums of their first n_shared. Each block's diagonal is raised by mu times itself
+    (Levenberg-Marquardt). A spot's parameter that changes no cell (an omega offset of a spot crossing well inside one
+    frame) has a zero row: the block's pseudo-inverse leaves it unmoved and uncoupled.
+    """
+    ns = n_shared
+    A = F[:, :ns, :ns].sum(0)
+    A = A + mu * np.diag(np.diag(A))
+    B = F[:, ns:, :ns]  # [N, 5, ns]
+    D = F[:, ns:, ns:]
+    D = D + mu * np.eye(D.shape[1]) * np.diagonal(D, axis1=1, axis2=2)[:, None, :]
+    Dinv = np.linalg.pinv(D, hermitian=True)
+    gs = g[:, ns:]
+    DB = Dinv @ B  # [N, 5, ns]
+    S = A - np.einsum("jki,jkl->il", B, DB)
+    rhs = g[:, :ns].sum(0) - np.einsum("jki,jk->i", DB, gs)
+    dt = -np.linalg.pinv(S, hermitian=True) @ rhs  # a shared parameter that changes no cell is left unmoved
+    ds = -np.einsum("jkl,jl->jk", Dinv, gs + B @ dt)
+    return dt, ds, S
+
+
+def _chunked(x: np.ndarray, n_chunks: int) -> np.ndarray:
+    """[n, ...] padded (with copies of the first) to n_chunks x CHUNK and reshaped [n_chunks, CHUNK, ...]."""
+    x = np.asarray(x)
+    pad = n_chunks * CHUNK - len(x)
+    return np.concatenate([x, np.repeat(x[:1], pad, 0)]).reshape(n_chunks, CHUNK, *x.shape[1:])
+
+
+def _group(counts: np.ndarray, good: np.ndarray, spots: dict, idx: np.ndarray) -> dict:
+    """One group's spots, chunked for :func:`_nll`; padded spots have no measured cells."""
+    n_chunks = -(-len(idx) // CHUNK)
+    real = np.zeros(n_chunks * CHUNK, bool)
+    real[: len(idx)] = True
+    real = real.reshape(n_chunks, CHUNK)
+    chunk = {"hkl": _chunked(spots["hkl"][idx].astype(float), n_chunks),
+             "branch": _chunked(spots["branch"][idx], n_chunks), "omega": _chunked(spots["omega"][idx], n_chunks),
+             "origin": tuple(_chunked(np.asarray(x)[idx], n_chunks) for x in spots["origin"])}  # fmt: skip
+    return {"window": tuple(counts.shape[1:]), "n": len(idx), "n_chunks": n_chunks, "real": real,
+            "chunks": jax.tree_util.tree_map(jnp.asarray, chunk),
+            "counts": jnp.asarray(_chunked(counts[idx].reshape(len(idx), -1).astype(float), n_chunks)),
+            "good": jnp.asarray(_chunked(good[idx].reshape(len(idx), -1), n_chunks) & real[..., None])}  # fmt: skip
+
+
+def fit_spots(groups: list, crystal: dict, geom: dict, row: dict, det_shape: tuple, start: dict,
+              knots: int = 25, max_iter: int = 100, one_convergence: bool = False,
+              log: Callable | None = None) -> dict:  # fmt: skip
+    """Fit the beam's spreads, the point spread and the crystal's chord to spots in windows of raw frames.
+
+    (Theory page, detector: :eq:`det-fit`; "What the fit determines, and what it must be given".)
 
     Parameters
     ----------
-    frame, row, col, value
-        Sparse pixels (e.g. :func:`anri.io.imaged11.read_sparse_frames`)
-    shape
+    groups
+        Groups of spots, each with its own window shape (e.g. spots crossing in a frame, and the slow ones near the
+        rotation axis), each a dict: "counts" and "good" [n, F, S, W] (raw counts of each spot's window and which cells
+        are measured: the detector's mask, frames in the scan), "hkl" [n, 3], "branch" [n] (0, 1: etasign +1, -1),
+        "omega" [n] (degrees, where it diffracts: its chord's omega), its window's origin "origin" = (first frame [n]
+        in the row's sorted order, first slow pixel [n, F], first fast pixel [n, F])
+        (:func:`anri.fwd.render.render_peaks`), and optionally "use" [n], which spots to fit (default all)
+    crystal
+        "ubi" [3, 3], "centre" [3] (sample frame: the rotation's fitted position) and "dty" (the rotation's)
+    geom, row
+        As :func:`anri.fwd.render.render_row`: the geometry with the sensor's kernel and the distortion (raw pixels),
+        and a beam wide against the crystal (its chord stands for the pencil beam); the scan's frames
+    det_shape
         (n_slow, n_fast)
-    min_counts
-        A blob's total counts
-    window
-        Window side (odd): the spot's brightest pixel at its centre, inside the detector, with no other blob's pixel
+    start
+        Starting values of :data:`SHARED`: sds of the bandwidth (d lambda / lambda) and convergences (rad), core and
+        wing (px), fraction, and the chord along the beam (um: one number, or one per knot)
+    knots
+        Knots of the chord along the beam in omega, evenly over the scan's range (:func:`length_at`)
+    one_convergence
+        Fit one convergence for both directions (ky = kz, started at their starts' geometric mean): the optics'
+        whole-beam spread when a round lens is filled alike in both (theory page, detector: "What the fit
+        determines, and what it must be given")
+    max_iter, log
+        Fisher-scoring iterations of the joint fit (each one forward Jacobian of every window), after a warm start of
+        each spot's own parameters (at most :data:`WARM_ITER`); progress messages
 
     Returns
     -------
     dict
-        "frame", "row", "col" (the window's centre) and "counts" of each spot
+        Each of :data:`SHARED` and its standard error (``<name>_se``; "length" [knots] the chord along the beam at
+        each knot, at omega "knots" degrees); "correlation" [6 + knots, 6 + knots], of the shared parameters in the fit's
+        own parametrisation (logs of the spreads and lengths, the fraction's logit), from the Fisher information at
+        the optimum with each spot's parameters profiled out; per group "spots" [n, 5] (:data:`PER_SPOT`, NaN where
+        not used) and "lam" [n, F, S, W] (the model); "nll" (the half deviance: the negative log-likelihood less its
+        saturated value), "n_spots", "converged", "iterations"
     """
-    ns, nf = shape
-    h = window // 2
-    f, r, c = (np.asarray(x, np.int64) for x in (frame, row, col))
-    v = np.asarray(value, np.float64)
-    lab = pixel_groups(f, r, c, shape)
-    tot = np.bincount(lab, v)
-    peak = np.full(len(tot), -1)
-    order = np.lexsort((v, lab))  # per blob, its brightest pixel last
-    peak[lab[order]] = order
-    fo = np.argsort(f, kind="stable")  # each frame's pixels, by binary search: a spot looks only at its own frame
-    fs = f[fo]
-    out = {"frame": [], "row": [], "col": [], "counts": []}
-    for b in np.flatnonzero(tot >= min_counts):
-        k = peak[b]
-        fr, ci, cj = f[k], r[k], c[k]
-        if ci < h or cj < h or ci >= ns - h or cj >= nf - h:
-            continue
-        idx = fo[np.searchsorted(fs, fr) : np.searchsorted(fs, fr, side="right")]
-        near = (np.abs(r[idx] - ci) <= h) & (np.abs(c[idx] - cj) <= h)
-        if np.any(near & (lab[idx] != b)):
-            continue
-        for name, x in (("frame", fr), ("row", ci), ("col", cj), ("counts", tot[b])):
-            out[name].append(x)
-    return {k: np.asarray(x) for k, x in out.items()}
+    log = log or (lambda m: None)
+    om = np.asarray(row["omega_sorted"])
+    knot_omega = np.linspace(om.min(), om.max(), knots)
+    # the arrays enter the jitted functions as arguments, never as constants of their closures: XLA folds constants
+    # at compile time, and the distortion maps (72 MB) and the windows took the compile from minutes to far longer;
+    # the scan's row too (its omega edges were fused as constants into many of XLA:GPU's kernels)
+    spatial = geom.get("spatial")
+    geom_s = {k: v for k, v in geom.items() if k != "spatial"}
+
+    def with_arrays(big: tuple) -> dict:
+        g = geom_s if big[0] is None else {**geom_s, "spatial": big[0]}
+        return {"ubi": big[1], "centre": big[2], "dty": float(crystal["dty"]), "geom": g, "row": big[5],
+                "knots": big[3]}  # fmt: skip
+    # every spot is kept and those not used are masked (no measured cells: no information, left unmoved), so the
+    # shapes, and with them the compiled program, are the same whichever spots are used: a refit of fewer spots comes
+    # from the compilation cache
+    uses = [np.ones(len(gr["hkl"]), bool) if gr.get("use") is None else np.asarray(gr["use"], bool) for gr in groups]
+    data = tuple(_group(gr["counts"], np.asarray(gr["good"], bool) & u[:, None, None, None], gr,
+                        np.arange(len(gr["hkl"]))) for gr, u in zip(groups, uses))  # fmt: skip
+    theta0 = np.array([np.log(start["bandwidth"]), np.log(start["ky"]), np.log(start["kz"]), np.log(start["core"]),
+                       np.log(start["wing"]), np.log(start["fraction"] / (1 - start["fraction"])),
+                       *np.log(np.broadcast_to(start["length"], (knots,)))])  # fmt: skip
+    n_shared = len(theta0)
+    # the fitted parameters: theta = P phi; one convergence makes ky's and kz's logs one parameter
+    P = np.eye(n_shared)
+    if one_convergence:
+        theta0[1] = theta0[2] = 0.5 * (theta0[1] + theta0[2])
+        P[2, 1] = 1.0
+        P = np.delete(P, 2, axis=1)
+    n_fit = P.shape[1]
+    T = np.zeros((n_shared + 5, n_fit + 5))
+    T[:n_shared, :n_fit] = P
+    T[n_shared:, n_fit:] = np.eye(5)
+    big = (None if spatial is None else tuple(jnp.asarray(x) for x in spatial), jnp.asarray(crystal["ubi"]),
+           jnp.asarray(crystal["centre"]), jnp.asarray(knot_omega),
+           tuple((g["chunks"], g["counts"], g["good"]) for g in data),
+           {k: jnp.asarray(v) for k, v in row.items()})  # fmt: skip
+
+    @jax.jit
+    def _scores(theta: jax.Array, sps: tuple, big: tuple) -> tuple:
+        d = with_arrays(big)
+        out = [jax.lax.map(lambda a, w=g["window"]: _chunk_scores(theta, a[0], a[1], a[2], a[3], d, w, det_shape),
+                           (sp, *arr)) for sp, g, arr in zip(sps, data, big[4])]  # fmt: skip
+        nll = sum(jnp.sum(o[0]) for o in out)
+        g = jnp.concatenate([o[1].reshape(-1, n_shared + 5) for o in out])
+        F = jnp.concatenate([o[2].reshape(-1, n_shared + 5, n_shared + 5) for o in out])
+        return nll, g, F, tuple(o[3] for o in out)
+
+    def evaluate(theta: np.ndarray, sps: tuple) -> tuple:
+        v, g, F, lams = _scores(jnp.asarray(theta), sps, big)
+        g, F = np.asarray(g) @ T, T.T @ np.asarray(F) @ T  # the score and information of the fitted parameters
+        return float(v), g, F, lams
+
+    # each spot's start: the background its counts' median, the intensity the rest over the unit-intensity model (one
+    # evaluation of the same program the fit uses: no second one to compile)
+    sp0 = []
+    unit = evaluate(theta0, tuple(jnp.zeros((g["n_chunks"], CHUNK, 5)) for g in data))[3]
+    for g, u in zip(data, unit):
+        u = np.asarray(u).reshape(g["n_chunks"] * CHUNK, -1) - 1.0  # the background exp(0) = 1 removed
+        cnt = np.asarray(g["counts"]).reshape(len(u), -1)
+        gd = np.asarray(g["good"]).reshape(len(u), -1)
+        bg = np.array([np.median(c[k]) if k.any() else 0.0 for c, k in zip(cnt, gd)])
+        tot = np.array([max((c[k] - b).sum(), 1.0) for c, k, b in zip(cnt, gd, bg)])
+        s = np.zeros((len(u), 5))
+        s[:, 0] = np.log(tot / np.maximum(u.sum(1), 1e-30))
+        s[:, 1] = np.log(np.maximum(bg, 1e-3))
+        sp0.append(s.ravel())
+    sps = tuple(jnp.asarray(x.reshape(g["n_chunks"], CHUNK, 5)) for x, g in zip(sp0, data))
 
 
-def spot_terms(rows: np.ndarray, cols: np.ndarray, pars: dict, spatial: tuple | None, sensor: tuple | None,
-               bandwidth: float, voxel: float, thickness: float = 0.0, convergence: tuple = (0.0, 0.0)) -> dict:  # fmt: skip
-    """Each spot's known radial blurs and directions, at its window centre.
+    # Fisher scoring, Levenberg-Marquardt damped, each spot's parameters eliminated by the Schur complement: invariant
+    # to each parameter's scale (a spot's intensity and offsets have curvatures from 1e3 to 1e9). Stops when a step
+    # gains less than TOL in log-likelihood; the warm start, only a start (the joint fit moves every spot's parameters
+    # too), at WARM_TOL or WARM_ITER: a few spots with weakly determined offsets can creep for many steps.
+    theta = theta0.copy()
+    nll, g, F, lams = evaluate(theta, sps)
+    it, converged = 0, False  # it counts both phases; max_iter bounds the joint one
+    # first each spot's own parameters with the shared ones held (their starts are rough: a joint step from there
+    # moves the shared ones to make up for them), then all together
+    for joint in (False, True):
+        mu, done, k_phase = 1e-3, False, 0
+        while (k_phase < max_iter) if joint else (k_phase < WARM_ITER):
+            k_phase += 1
+            it += 1
+            dt, ds, _ = _solve(g, F, n_fit, mu)
+            dt = P @ dt
+            if not joint:
+                ds = -np.einsum("jkl,jl->jk", np.linalg.pinv(F[:, n_fit:, n_fit:] + mu * np.eye(5) * np.diagonal(
+                    F[:, n_fit:, n_fit:], axis1=1, axis2=2)[:, None, :], hermitian=True), g[:, n_fit:])
+                dt = np.zeros_like(dt)
+            sps_new, k = [], 0
+            for sp in sps:
+                m = sp.shape[0] * CHUNK
+                sps_new.append(sp + jnp.asarray(ds[k : k + m].reshape(sp.shape)))
+                k += m
+            trial = evaluate(theta + dt, tuple(sps_new))
+            # a step to where the score or the information is not finite (a spread driven towards zero, its log to
+            # minus infinity) is refused like one that loses likelihood
+            finite = np.isfinite(trial[0]) and np.all(np.isfinite(trial[1])) and np.all(np.isfinite(trial[2]))
+            if not finite or trial[0] >= nll:
+                mu *= 10.0
+                if mu > 1e8:
+                    break
+                continue
+            gain = nll - trial[0]
+            theta, sps, (nll, g, F, lams) = theta + dt, tuple(sps_new), trial
+            mu = max(mu / 10.0, 1e-9)
+            log(f"iteration {it}{'' if joint else ' (spots only)'}: half deviance {nll:.8g} (-{gain:.3g}), " + ", ".join(
+                f"{k} {float(v):.4g}" if v.ndim == 0 else f"{k} {np.round(np.asarray(v), 1)}"
+                for k, v in _shared(jnp.asarray(theta)).items()))  # fmt: skip
+            if gain < (TOL if joint else WARM_TOL):
+                done = True
+                break
+        converged = done and joint
+    _, _, S = _solve(g, F, n_fit, 0.0)
+    try:
+        cov = P @ np.linalg.inv(S) @ P.T
+    except np.linalg.LinAlgError:
+        cov = np.full((n_shared, n_shared), np.nan)
+    se = np.sqrt(np.clip(np.diag(cov), 0, None))
+    corr = cov / np.outer(se, se)
+    theta = jnp.asarray(theta)
+    p = {k: np.asarray(v, np.float64) for k, v in _shared(theta).items()}
+    out: dict = {k: float(v) if v.ndim == 0 else v for k, v in p.items()}
+    for i, k in enumerate(SHARED[:6]):  # each value's standard error, from that of its parametrisation
+        out[f"{k}_se"] = float(se[i] * (p[k] if i < 5 else p[k] * (1 - p[k])))
+    out["length_se"] = se[6:] * p["length"]
+    out["knots"] = knot_omega
+    out["groups"] = []
+    for gr, g, u, sp, lam in zip(groups, data, uses, sps, lams):
+        per = np.asarray(sp).reshape(-1, 5)[: g["n"]].copy()
+        per[:, :2] = np.exp(per[:, :2])
+        per[~u] = np.nan
+        full = np.asarray(lam).reshape(-1, *g["window"])[: g["n"]].copy()
+        full[~u] = np.nan
+        out["groups"].append({"spots": per, "lam": full})
+    out.update({"correlation": corr, "nll": nll, "n_spots": int(sum(u.sum() for u in uses)), "converged": converged,
+                "iterations": it})  # fmt: skip
+    log(f"{out['n_spots']} spots: " + ", ".join(f"{k} {out[k]:.4g} ({out[k + '_se']:.2g})" for k in SHARED[:6])
+        + f", length {np.round(out['length'], 1)} um; {'converged' if converged else 'not converged'} after {it} "
+        "iterations")  # fmt: skip
+    return out
+
+
+def peak_rate(lam: np.ndarray, background: np.ndarray, sig_omega: np.ndarray, exposure: float,
+              step: float) -> np.ndarray:  # fmt: skip
+    """Each spot's instantaneous peak rate, counts per second in its brightest pixel (:eq:`det-rate`).
 
     Parameters
     ----------
-    rows, cols
-        The windows' centres (raw pixels)
-    pars
-        ImageD11 geometry parameters
-    spatial
-        (dx, dy) distortion maps (:func:`anri.io.imaged11.read_spatial`), or None
-    sensor
-        (absorption length, thickness) of the sensor, um (the par file's units), or None
-    bandwidth
-        FWHM of d(lambda) / lambda
-    voxel
-        Width of the illuminated volume across the beam (horizontal), um
-    convergence
-        (horizontal, vertical) standard deviation of the incoming beam's direction, rad (the renderer's sig_ky,
-        sig_kz). A tilted beam diffracts at a slightly different omega, within the frame, and moves the spot: radially
-        at eta = +-90 deg for the horizontal one, at eta = 0, 180 for the vertical one
-    thickness
-        Its length along the beam, um: a source further along the beam lands at another radius (about
-        thickness x tan(2theta) for a detector normal to the beam), a box the model convolves exactly
-
-    Returns
-    -------
-    dict
-        "u" [n, 2] radial unit (slow, fast); "tth", "eta" (deg); "r" [n, K] and "v" [n, K] the sensor slices'
-        radial offsets and variances (px^2), K = 1 without a sensor; "var_known" [n] the bandwidth's, the voxel's and
-        the convergence's radial variance (px^2); "box" [n] the thickness's radial width (px)
+    lam
+        [n, F, S, W] the fitted model of each spot's window
+    background
+        [n] its fitted background per cell
+    sig_omega
+        [n] its omega spread from the beam, degrees (:func:`omega_spread`)
+    exposure, step
+        The frames' exposure (s) and omega step (degrees)
     """
-    import anri.io.imaged11 as io
-    from anri.calib.fit import base_pars
-    from anri.calib.rings import pixel_tth_eta
-    from anri.fwd.render import SENSOR_SLICES, _sensor_kernel
-    from anri.maths.utils import float64, fwhm_to_sigma
-
-    sc, fc = np.asarray(rows, np.float64), np.asarray(cols, np.float64)
-    if spatial is not None:
-        dx, dy = spatial
-        sc, fc = sc + dy[rows, cols], fc + dx[rows, cols]
-    p = base_pars(pars)
-    with float64():
-        det = io.detector_from_pars(pars)  # in float64: outside, its vectors would be float32
-        pj = {k: jnp.float64(x) for k, x in p.items()}
-
-        def tth_eta(s: np.ndarray, f: np.ndarray) -> tuple:
-            return tuple(np.asarray(a) for a in pixel_tth_eta(jnp.asarray(s), jnp.asarray(f), pj))
-
-        tth, eta = tth_eta(sc, fc)
-        # d 2theta / d pixel (deg), exact: JAX's derivative of the pixel's 2theta, not a difference over a pixel
-        d_tth = jax.vmap(jax.grad(lambda a, b: pixel_tth_eta(a[None], b[None], pj)[0][0], argnums=(0, 1)))
-        g = np.stack([np.asarray(x) for x in d_tth(jnp.asarray(sc), jnp.asarray(fc))], 1)
-        dtth = np.linalg.norm(g, axis=1)  # deg per pixel along u
-        u = g / dtth[:, None]
-        th = np.radians(tth / 2)
-        bw = np.degrees(2 * fwhm_to_sigma(bandwidth) * np.tan(th)) / dtth  # px: d 2theta = 2 tan(theta) dl / l
-        A = np.stack([np.asarray(det["s_step_lab"]), np.asarray(det["f_step_lab"])], 1)  # pixels to lab
-        o_lab, n = np.asarray(det["det_origin_lab"]), np.cross(A[:, 0], A[:, 1])
-        p_lab = o_lab[None] + sc[:, None] * A[:, 0] + fc[:, None] * A[:, 1]
-        k = p_lab / np.linalg.norm(p_lab, axis=1, keepdims=True)
-
-        def moved(d: np.ndarray) -> np.ndarray:
-            """Pixels [n, 2] the spot moves per um the source moves along d, its ray's direction fixed.
-
-            The ray's intersection with the detector plane moves by d - k (n . d) / (n . k), in pixels.
-            """
-            dp = d[None] - k * ((n @ d) / (k @ n))[:, None]
-            return np.linalg.solve(A.T @ A, (dp @ A).T).T
-
-        # the illuminated width across the beam (lab y) and length along it (lab x), each a box over the source
-        across = voxel * np.abs(np.sum(moved(np.array([0.0, 1.0, 0.0])) * u, 1))
-        var_known = bw**2 + across**2 / 12
-        box = thickness * np.abs(np.sum(moved(np.array([1.0, 0.0, 0.0])) * u, 1))
-        # convergence: the beam tilted by a small rotation d (about lab z: horizontal; about lab y: vertical), the
-        # crystal turned by d_omega about z so that Bragg holds again (|k_in + g| = |k_in|), the ray's change on the
-        # detector
-        k_in, z = np.array([1.0, 0.0, 0.0]), np.array([0.0, 0.0, 1.0])
-        g = k - k_in[None]  # [n, 3], units of |k|
-        zg = np.cross(z[None], g)
-        rad_conv = []
-        for axis in (z, np.array([0.0, 1.0, 0.0])):
-            dk_in = np.cross(axis, k_in)
-            d_om = -(g @ dk_in) / (zg @ k_in)
-            dk = dk_in[None] + d_om[:, None] * zg
-            dP = np.linalg.norm(p_lab, axis=1, keepdims=True) * (dk - k * ((dk @ n) / (k @ n))[:, None])
-            rad_conv.append(np.sum(np.linalg.solve(A.T @ A, (dP @ A).T).T * u, 1))  # radial px per rad
-        var_known = var_known + (convergence[0] * rad_conv[0]) ** 2 + (convergence[1] * rad_conv[1]) ** 2
-        if sensor is None:
-            r, v = np.zeros((len(sc), 1)), np.zeros((len(sc), 1))
-        else:
-            geom: dict = {k: jnp.asarray(det[k], jnp.float64) for k in ("s_step_lab", "f_step_lab", "det_origin_lab")}
-            geom["sensor"] = (jnp.float64(1.0 / sensor[0]), jnp.float64(sensor[1]))
-            mus = jnp.stack([jnp.asarray(sc), jnp.asarray(fc), jnp.zeros(len(sc))], 1)
-            r, v = (np.asarray(a).reshape(-1, SENSOR_SLICES) for a in jax.vmap(lambda m: _sensor_kernel(m, geom)[:2])(mus))
-    return {"u": u, "tth": tth, "eta": eta, "r": r, "v": v, "var_known": var_known, "box": box}
+    C = np.nanmax(np.nansum(lam - background[:, None, None, None], 1), (1, 2))
+    sig_t = np.asarray(sig_omega) * exposure / step
+    return C / (np.sqrt(2 * np.pi) * sig_t)
 
 
-def _sub_offsets(window: int) -> tuple:
-    """(slow, fast) offsets of every pixel's sub-samples from the window's centre: [w, w, SUB, SUB] each."""
-    h = window // 2
-    o = (np.arange(window) - h)[:, None] + (np.arange(SUB) + 0.5) / SUB - 0.5  # [w, SUB]
-    return (np.broadcast_to(o[:, None, :, None], (window,) * 2 + (SUB,) * 2),
-            np.broadcast_to(o[None, :, None, :], (window,) * 2 + (SUB,) * 2))  # fmt: skip
-
-
-def _radial_tangential(u: np.ndarray, window: int) -> tuple:
-    """Every pixel sub-sample's radial and tangential offset from its window's centre: [n, w, w, SUB, SUB] each."""
-    ps, pf = _sub_offsets(window)
-    return (u[:, 0, None, None, None, None] * ps + u[:, 1, None, None, None, None] * pf,
-            -u[:, 1, None, None, None, None] * ps + u[:, 0, None, None, None, None] * pf)  # fmt: skip
-
-
-def model_data(counts: np.ndarray, good: np.ndarray, terms: dict) -> dict:
-    """Return the data :func:`model` takes (inside float64): windows' counts and mask, sub-sample offsets, known terms."""
-    rho, tau = _radial_tangential(terms["u"], counts.shape[1])
-    return {"rho": jnp.asarray(rho), "tau": jnp.asarray(tau), "counts": jnp.asarray(counts, jnp.float64),
-            "good": jnp.asarray(good), "r": jnp.asarray(terms["r"], jnp.float64),
-            "v": jnp.asarray(terms["v"], jnp.float64), "var_known": jnp.asarray(terms["var_known"], jnp.float64),
-            "box": jnp.asarray(terms.get("box", np.zeros(len(counts))), jnp.float64)}  # fmt: skip
-
-
-def _unpack(theta: jax.Array, n: int, two: bool, free_radial: bool) -> tuple:
-    s1 = jnp.exp(theta[0])
-    s2 = jnp.exp(theta[1]) if two else s1
-    f = jax.nn.sigmoid(theta[2]) if two else 0.0
-    b = theta[3:].reshape(n, 6)
-    sr2 = jnp.exp(2 * b[:, 5]) if free_radial else jnp.zeros(n)
-    return s1, s2, f, jnp.exp(b[:, 0]), b[:, 1], b[:, 2], jnp.exp(b[:, 3]), jnp.exp(b[:, 4]), sr2
-
-
-def model(theta: jax.Array, d: dict, two: bool, free_radial: bool) -> jax.Array:
-    """Return the expected counts in every window pixel [n, w, w] (:func:`fit_response`'s parameters theta, data d)."""
-    n = d["rho"].shape[0]
-    s1, s2, f, I, r0, t0, st, bg, sr2 = _unpack(theta, n, two, free_radial)
-    rad_var = d["var_known"] + sr2  # [n]
-    out = 0.0
-    for w_p, s_p in ((1.0 - f, s1), (f, s2)):
-        b = st**2 + s_p**2  # tangential variance [n]
-        tan = jnp.exp(-0.5 * (d["tau"] - t0[:, None, None, None, None]) ** 2 / b[:, None, None, None, None]) / jnp.sqrt(
-            2 * jnp.pi * b)[:, None, None, None, None]  # fmt: skip
-        rad = 0.0
-        w = jnp.maximum(d["box"], 1e-3)[:, None, None, None, None]  # the thickness's box, convolved exactly
-        has_box = (d["box"] > 1e-3)[:, None, None, None, None]
-        for k in range(d["r"].shape[1]):  # sensor slices
-            a = (rad_var + d["v"][:, k] + s_p**2)[:, None, None, None, None]
-            x = d["rho"] - (r0 + d["r"][:, k])[:, None, None, None, None]
-            gauss = jnp.exp(-0.5 * x**2 / a) / jnp.sqrt(2 * jnp.pi * a)
-            boxed = (ndtr((x + w / 2) / jnp.sqrt(a)) - ndtr((x - w / 2) / jnp.sqrt(a))) / w
-            rad = rad + jnp.where(has_box, boxed, gauss) / d["r"].shape[1]
-        out = out + w_p * jnp.mean(rad * tan, (3, 4))
-    return I[:, None, None] * out + bg[:, None, None]
-
-
-def _nll(theta: jax.Array, d: dict, use: jax.Array, two: bool, free_radial: bool) -> jax.Array:
-    lam = model(theta, d, two, free_radial)
-    ll = d["counts"] * jnp.log(lam) - lam
-    return -jnp.sum(jnp.where(d["good"] & use[:, None, None], ll, 0.0))
-
-
-def fit_response(counts: np.ndarray, good: np.ndarray, terms: dict, free_radial: bool = True,
-                 subsets: dict | None = None, log: Callable = print) -> dict:  # fmt: skip
-    """Fit the detector's point spread to spot windows: one Gaussian, then a core and a wing.
-
-    Parameters
-    ----------
-    counts, good
-        [n, w, w] each spot's window of raw counts, and which pixels are measured (not masked)
-    terms
-        :func:`spot_terms` of the window centres
-    free_radial
-        Each spot its own extra radial sd (a deformed sample's strain spread); False for an undeformed crystal
-    subsets
-        {name: [n] bool}: also fit these subsets of the spots alone (e.g. low and high 2theta), same shapes
-    log
-        Progress messages
-
-    Returns
-    -------
-    dict
-        For "all" and each subset: "one" (sd), "core", "wing", "fraction", "nll_one", "nll_two" and "n";
-        "theta_one", "theta_two" (all spots' fits) and "lam_one", "lam_two" [n, w, w] their models
-    """
-    from anri.maths.utils import float64
-
-    n, w, _ = counts.shape
-    rho, tau = _radial_tangential(terms["u"], w)
-    # start: each window's own moments
-    rho_c, tau_c = rho.mean((3, 4)), tau.mean((3, 4))
-    bg0 = np.maximum(np.nanmedian(np.where(good, counts, np.nan).reshape(n, -1), 1), 0.05)
-    sig = np.maximum(counts - bg0[:, None, None], 0) * good
-    tot = np.maximum(sig.sum((1, 2)), 1.0)
-    r_c, t_c = (sig * rho_c).sum((1, 2)) / tot, (sig * tau_c).sum((1, 2)) / tot
-    st = np.sqrt(np.maximum((sig * (tau_c - t_c[:, None, None]) ** 2).sum((1, 2)) / tot - 1 / 12, 0.05))
-    per = np.stack([np.log(tot), r_c, t_c, np.log(st), np.log(bg0), np.full(n, np.log(0.2))], 1)
-
-    fits = {}
-    with float64():
-        d = model_data(counts, good, terms)
-        f1 = jax.jit(jax.value_and_grad(lambda t, m: _nll(t, d, m, False, free_radial)))
-        f2 = jax.jit(jax.value_and_grad(lambda t, m: _nll(t, d, m, True, free_radial)))
-
-        def solve(f: Callable, th0: np.ndarray, m: np.ndarray) -> tuple:
-            mj = jnp.asarray(m)
-            res = minimize(lambda t: tuple(np.asarray(a, np.float64) for a in f(jnp.asarray(t), mj)), th0, jac=True,
-                           method="L-BFGS-B", options={"maxiter": 20000, "maxfun": 40000})  # fmt: skip
-            return res.x, float(res.fun), res
-
-        for name, m in {"all": np.ones(n, bool), **(subsets or {})}.items():
-            th1, nll1, r1 = solve(f1, np.concatenate([[np.log(0.5), 0.0, 0.0], per.ravel()]), m)
-            th2, nll2, r2 = solve(f2, np.concatenate([[th1[0] - 0.4, np.log(1.3), -2.0], th1[3:]]), m)
-            s1, s2, fr = np.exp(th2[0]), np.exp(th2[1]), 1 / (1 + np.exp(-th2[2]))
-            if s1 > s2:  # name the narrower component the core
-                s1, s2, fr = s2, s1, 1 - fr
-            fits[name] = {"one": float(np.exp(th1[0])), "core": float(s1), "wing": float(s2), "fraction": float(fr),
-                          "nll_one": nll1, "nll_two": nll2, "n": int(m.sum())}  # fmt: skip
-            log(f"{name} ({int(m.sum())} spots): one Gaussian sd {np.exp(th1[0]):.3f} px; core {s1:.3f} px, wing "
-                f"{s2:.3f} px holding {fr:.3f}; log-likelihood gain {nll1 - nll2:.1f} for 2 parameters "
-                f"({r1.nit} + {r2.nit} iterations)")  # fmt: skip
-            if name == "all":
-                fits["theta_one"], fits["theta_two"] = th1, th2
-                fits["lam_one"] = np.asarray(model(jnp.asarray(th1), d, False, free_radial))
-                fits["lam_two"] = np.asarray(model(jnp.asarray(th2), d, True, free_radial))
-                fits["radial_offset"] = rho_c - th2[3:].reshape(n, 6)[:, 1, None, None]
-                fits["radial_sd"] = np.sqrt(np.asarray(_unpack(jnp.asarray(th2), n, True, free_radial)[8]))
-    return fits
+def omega_spread(ubi: np.ndarray, centre: np.ndarray, hkl: np.ndarray, branch: np.ndarray, geom: dict, dty: float,
+                 bandwidth: float, ky: float, kz: float) -> np.ndarray:  # fmt: skip
+    """Each spot's omega standard deviation (degrees) from the beam's spreads (:func:`anri.fwd.render._peak_cov`)."""
+    g = {**geom, "sig_wavelength": geom["wavelength"] * bandwidth, "sig_ky": ky, "sig_kz": kz}
+    es = jnp.asarray(1.0 - 2.0 * np.asarray(branch, float))
+    cov = jax.jit(jax.vmap(lambda h, e: _peak_cov(jnp.asarray(ubi), jnp.asarray(centre), h, e, dty, g)))(
+        jnp.asarray(hkl, float), es)  # fmt: skip
+    return np.sqrt(np.asarray(cov)[:, 2])

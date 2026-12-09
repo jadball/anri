@@ -261,7 +261,7 @@ def plot_strain_left(fig: Figure, st: dict) -> None:
 
 
 def plot_detector_profile(fig: Figure, d: dict) -> None:
-    """Draw the detector fit's radial profile: the data, one Gaussian and the core + wing, on a log scale.
+    """Draw the detector fit's radial profile (data, model, background) and its spots' predicted peak rates.
 
     Parameters
     ----------
@@ -272,15 +272,18 @@ def plot_detector_profile(fig: Figure, d: dict) -> None:
     """
     ax = fig.subplots(1, 2)
     x = 0.5 * (d["edges"][1:] + d["edges"][:-1])
-    r = d["response"]
-    for a, scale in ((ax[0], "linear"), (ax[1], "log")):
-        a.plot(x, d["data"], "k.", label="data")
-        a.plot(x, d["one"], "-", label=f"one Gaussian, sd {r['one']:.2f} px")
-        a.plot(x, d["two"], "-", label=f"core {r['core']:.2f} px + wing {r['wing']:.2f} px ({r['fraction']:.2f})")
-        a.set(xlabel="radial offset from the spot's centre (px)", ylabel="counts (summed over spots)", yscale=scale)
+    f = d["fit"]
+    ax[0].plot(x, d["data"], "k.", label="data")
+    ax[0].plot(x, d["model"], "-", label="model")
+    ax[0].plot(x, d["background"], ":", label="background")
+    ax[0].set(xlabel="distance from the spot's centre (px)", ylabel="counts (summed over spots and frames)",
+              yscale="log")  # fmt: skip
     ax[0].legend(fontsize=8)
-    lo, hi = d["low"], d["high"]
-    fig.suptitle(f"detector response; low 2θ: core {lo['core']:.2f}, wing {lo['wing']:.2f} ({lo['fraction']:.2f}); "
-                 f"high 2θ: core {hi['core']:.2f}, wing {hi['wing']:.2f} ({hi['fraction']:.2f}): a detector's are the "
-                 "same", fontsize=10)  # fmt: skip
-
+    rate = np.asarray(d["rate"], float)
+    use = np.asarray(d["use"], bool)
+    bins = np.logspace(np.log10(max(np.nanmin(rate), 1.0)), np.log10(max(np.nanmax(rate), 10.0)), 40)
+    ax[1].hist([rate[use], rate[~use]], bins, stacked=True, label=["fitted", "above max_rate"])
+    ax[1].set(xscale="log", xlabel="predicted peak rate (counts / s per pixel)", ylabel="spots")
+    ax[1].legend(fontsize=8)
+    fig.suptitle(f"bandwidth {2.3548 * f['bandwidth']:.3g} FWHM, convergence ({f['ky']:.2g}, {f['kz']:.2g}) rad; "
+                 f"core {f['core']:.3f} px, wing {f['wing']:.2f} px ({f['fraction']:.3f})", fontsize=10)  # fmt: skip

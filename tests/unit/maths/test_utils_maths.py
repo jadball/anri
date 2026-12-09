@@ -1,10 +1,12 @@
+import contextlib
 import unittest
+from unittest import mock
 
 import jax
 import jax.numpy as jnp
 import numpy as np
 
-from anri.maths.utils import bin_fractions, float32, float64, truncated_moments
+from anri.maths.utils import bin_fractions, float32, float64, fusion_barrier, truncated_moments
 
 jax.config.update("jax_enable_x64", True)
 
@@ -45,3 +47,24 @@ class TestPrecisionBlocks(unittest.TestCase):
                 self.assertEqual(jnp.arange(3).dtype, jnp.int32)
             self.assertEqual(jnp.asarray(1.0).dtype, jnp.float64)
         self.assertEqual(jax.config.jax_enable_x64, before)
+
+
+class TestFusionBarrier(unittest.TestCase):
+    def test_values_and_derivatives_unchanged(self):
+        """Under jit, vmap and jacfwd the barrier returns its input, with or without jax.lax.optimization_barrier
+        (older JAX has none: the fallback is the identity)."""
+
+        def f(x):
+            a, b = fusion_barrier((jnp.sin(x), x**2))
+            return a * b
+
+        x = jnp.linspace(0.1, 1.0, 5)
+        want = np.asarray(jnp.sin(x) * x**2)
+        dwant = np.asarray(jnp.cos(x) * x**2 + 2 * x * jnp.sin(x))
+        for missing in (False, True):
+            # as on JAX 0.4.30, which has no public barrier (create: the attribute may not exist at all)
+            absent = mock.patch.object(jax.lax, "optimization_barrier", None, create=True)
+            with absent if missing else contextlib.nullcontext():
+                np.testing.assert_array_equal(np.asarray(jax.jit(jax.vmap(f))(x)), want)
+                d = jax.vmap(jax.jacfwd(f))(x)
+                np.testing.assert_allclose(np.asarray(d), dwant, rtol=1e-6)
