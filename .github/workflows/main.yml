@@ -50,8 +50,9 @@ jobs:
             task:
               name: Diagnose
               run: |
+                set +e +o pipefail  # report, never fail
                 lscpu | grep -E "Model name|^CPU\(s\)"
-                ls $JAX_COMPILATION_CACHE_DIR | wc -l
+                mkdir -p "$JAX_COMPILATION_CACHE_DIR"; echo "cache files: $(ls "$JAX_COMPILATION_CACHE_DIR" | wc -l)"
                 for i in 1 2; do
                   date -u +%T
                   JAX_LOG_COMPILES=1 pytest -s -q -p no:cacheprovider -p no:logging "tests/unit/fwd/test_render.py::TestBeamFold::test_kink_and_float32" > diag.log 2>&1 || true
