@@ -56,8 +56,15 @@ Consequences for methods:
 Most data come from scanning 3DXRD at ID11. What is known about its optics, so it need not be asked again; what the
 data files record is at the end of this section.
 
-- **Layout:** in-vacuum undulators; a source of 60 µm (h) × 20 µm (v); the optics hutch just after the front end;
-  experimental hutches at ~40 m and ~96 m from the source (scanning 3DXRD at ~96 m).
+- **Layout** (ID11's Confluence page "Equipment", distances from the source): primary slits 26.8-27.3 m, a fixed
+  0.6 × 0.6 mm aperture at 28.6 m, the Laue-Laue monochromator 29.5-30.4 m, the IVT transfocator 30.7-32.2 m, slit 3
+  at 37.6 m, the EH1 diffractometer at 42 m, slit 6 at 48 m, the IAT CRL at 94 ± 0.5 m, the EH3 (3DXRD, TDXRD)
+  diffractometer at 95.8 m and NSCOPE at 99 m. Slit 2's largest aperture, 600 µm, fills most of the transfocator's
+  centre; the transfocator's acceptance is not much larger.
+- **Source** (EBS, in-vacuum undulator u22; maintainer, from ESRF's official figures): standard deviations 30.4 µm (h)
+  × 5.11 µm (v); divergences 6 µrad (h) × 5 µrad (v) on the 3rd harmonic, 6 × 4.5 µrad on the 5th. After the
+  monochromator the apparent source is roughly twice as large or more (measured on ID11). The older "60 µm × 20 µm"
+  is a FWHM-scale figure, not a standard deviation.
 - **Monochromator:** a horizontally deflecting, fixed-exit, bent Laue-Laue Si(111) double-crystal monochromator
   (Baruzzo et al., "Laue-Laue monochromator for ID11 beamline at ESRF", MEDSI 2008). At commissioning: crystals 2.5 mm
   thick, asymmetric cut 12.5°, designed for dE/E ~1e-3; the first crystal bent so every ray of the fan meets its planes
@@ -75,10 +82,10 @@ data files record is at the end of this section.
   has f = 0.296 E² m (E in keV); one Al lens focuses as 1.568 Be lenses. It was ~31.5 m from the source in 2011. The
   Bliss masterfiles log each cartridge in or out (`instrument/tfoh1ctrl`: L1-L8 and P0); which cartridge each name is
   has not been confirmed (presumably L1-L6 the Be cartridges in order, L7 and L8 the Al ones). It does not change the
-  bandwidth (below). The focusing optics after it are one of these, never both (only the transfocator may be added before either):
+  bandwidth (below). It is also used in front of the Si lenses. The focusing optics after it are one of these, never both (only the transfocator may be added before either):
 
 - **Si planar nanolenses:** two 1D chips, one focusing horizontally, one vertically, each with ten rows of lenses
-  (Snigirev et al., Proc. SPIE 6705, 670506, 2007: physical aperture 50 µm, effective ~38 µm at 40-55 keV). ID11's
+  (Snigirev et al., Proc. SPIE 6705, 670506, 2007: physical aperture 50 µm for every row). ID11's
   Confluence page "Silicon CRL" lists the rows; each focuses at ~100 mm at its design energy, and f moves as E²:
 
   | Row | Design energy | f | Lenses | Length | Aperture |
@@ -94,13 +101,12 @@ data files record is at the end of this section.
   | 9 | 50 keV | 100.1 mm | 324 | 16532 µm | 38.15 µm |
   | 10 | 55 keV | 100.1 mm | 392 | 20000 µm | 37.84 µm |
 
-  f = R / (2 N δ) gives the same apex radius, R ≈ 12.5 µm, for every row. Whether "aperture" is each row's physical
-  aperture is not confirmed (it grows with the number of lenses, so it is not the effective aperture). The two
-  chips sit at different distances, so in general they use different rows: their convergences differ. The beamline
-  script `siguess(energy)` suggests rows and distances: e.g. at 43.44 keV horizontal row 8 at 92.65 mm (`shnee`
-  92.74) with vertical row 6 at 152.87 mm (`axmo` 60.37); at the Nd edge (4/4/2023) `shnee` 86.82 with row 8 and
-  `axmo` 62.91 with row 6. The masterfiles record `shnee` and `axmo` (the chips' positions along the beam), `hly`,
-  `hlz`, `vly`, `vlz` and their tilts; how they map to the distance and the row is not yet confirmed.
+  f = R / (2 N δ) gives the same apex radius, R ≈ 12.5 µm, for every row. The "aperture" column is an effective
+  aperture from a lens calculator, not the physical one (50 µm). The two chips sit at different distances, so in
+  general they use different rows: their convergences differ. The beamline script `siguess(energy)` suggests rows
+  and distances: e.g. at 43.44 keV horizontal row 8 at 92.65 mm with vertical row 6 at 152.87 mm. `shnee` moves both
+  chips along the beam and `axmo` (mounted on it) the vertical one only, both positive away from the sample; their
+  absolute values mean nothing. The row in use is not recorded.
 - **Al CRL boxes:** two 2D boxes of fixed lens counts, used one at a time or together: **102 lenses, 173 lenses, or
   both (275)**. Not a number chosen per energy: these three are the only choices. Lenses of apex radius R = 30 µm,
   10 µm between apexes; 96 m from a source of 60 µm (h) × 20 µm (v). Each set is designed to focus at ~50 cm at one
@@ -115,7 +121,7 @@ data files record is at the end of this section.
   sample sits `alx` minus that past the focus: e.g. ma6512 (54 keV, 494.9) ~9 mm past it, ihma936 (54 keV, 487.0)
   at it, ma7389 (72 keV, 495; the transfocator then enlarging the beam to 2 µm) at the CRL's own focus. Measured
   acceptance of the 173 box at 54 keV: about 0.1 × 0.1 mm, as the lenses' absorption alone gives. Their physical
-  aperture is not recorded.
+  aperture is not recorded; it does not matter at these energies (the absorption already confines the beam).
 
   | Lenses | Design energy | f (thin) | f (thick) | Image distance | Effective aperture | Lens length |
   |---|---|---|---|---|---|---|
@@ -123,6 +129,11 @@ data files record is at the end of this section.
   | 173 | 56 keV | 50.46 cm | 50.49 cm | 50.75 cm | 115 µm | 1.73 mm |
   | 275 (both) | 70 keV | 49.61 cm | 49.66 cm | 49.92 cm | 105 µm | 2.75 mm |
 
+- **Lens and slit motors cannot be trusted precisely:** a lens can be remounted or a motor reset, so a position in
+  the masterfiles (`alx`, `shnee`, `axmo`, the Si lens translations) gives at most a rough distance. Use the optics'
+  design (lens counts, focal lengths) and say what was assumed.
+- **Box beam:** no focusing lenses; on TDXRD slit 7 defines the beam and slit 8 is set a little wider; on NSCOPE
+  slit 9 defines it. A sample can be ~1 mm wide.
 - **Stations:** NSCOPE and TDXRD. TDXRD has a bigger rotation stage with ~1 µm radial runout, comparable to the voxel size: the sample moves across the beam by up to ~1 µm, periodically in omega. That shifts voxels between dty rows (a position error); it does not widen peaks in omega, which only rotations do.
 - **Measured resolution** (`anri/sandbox/indexer/peak_widths.py` on undeformed Si crystals, Al CRLs, 0.05° frames, both stations): peak cores are narrower than one frame at every η, ~0.05° near η = 0 (~0.15 mrad vertical convergence). Bright peaks also have weak tails over 5-9 frames, most likely thermal diffuse scattering (they are not fitted as extra populations). So measured omega widths beyond this are the sample's.
 - **Overfocusing:** the transfocator is sometimes set to overfocus, sending a divergent beam into the lenses. This enlarges the beam at the sample, by an amount chosen per experiment. E.g. the Si cube calibration of ma7389: Al CRLs focused to 0.5 µm FWHM at the focus, then transfocated upstream to ~2 µm FWHM.
