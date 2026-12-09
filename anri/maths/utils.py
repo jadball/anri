@@ -131,6 +131,17 @@ def inv3(m: jax.Array) -> jax.Array:
     return adj / det[..., None, None]
 
 
+def fusion_barrier(x: Any) -> Any:  # noqa: ANN401
+    """Return x (an array or a tuple of arrays) unchanged, as arrays XLA may not fuse into the kernels that use them.
+
+    ``jax.lax.optimization_barrier``: XLA:GPU's priority fusion otherwise copies a long chain that many kernels use
+    into each of them, and its compile time grows with the copies. No value changes. Older JAX (e.g. 0.4.30) has no
+    public barrier: there x is returned as it is, which changes only how the program is split into kernels.
+    """
+    barrier = getattr(jax.lax, "optimization_barrier", None)
+    return x if barrier is None else barrier(x)
+
+
 def float64() -> AbstractContextManager:
     """Evaluate JAX in float64 inside a ``with`` block, without changing the global setting.
 

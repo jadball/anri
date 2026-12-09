@@ -52,7 +52,7 @@ from anri.geom.beam import beam_offsets, beam_weight
 from anri.geom.gonio import nearest_omega, scan_to_lab
 from anri.geom.paths import attenuation_map, edge_distances, ray_directions, transmission
 from anri.maths.rotation import skew
-from anri.maths.utils import bin_fractions, exponential_slices, truncated_moments
+from anri.maths.utils import bin_fractions, exponential_slices, fusion_barrier, truncated_moments
 
 from .peak import get_centroid, hkl_to_k_omega, make_propagator
 
@@ -380,7 +380,7 @@ def _window_cells(
     # fusion copied their ndtr chains into every consumer's kernel and re-costed those kernels after each merge, ~25 s
     # a step, which took the detector fit's compile past 20 minutes. They change no value, and save recomputing the
     # chains per cell.
-    p_o, m_o, v_o = jax.lax.optimization_barrier((p_o, m_o, v_o))
+    p_o, m_o, v_o = fusion_barrier((p_o, m_o, v_o))
     d_o = m_o - mu_o
 
     # slow | omega in the frame
@@ -398,7 +398,7 @@ def _window_cells(
     rows = i0[:, None] + jnp.arange(ws)  # [wo, ws]
     cols = j0[:, None] + jnp.arange(wf)  # [wo, wf]
     p_s, m_s, v_s = truncated_moments(rows - 0.5, rows + 0.5, mu_s_o[:, None], sd_s_o[:, None])  # [wo, ws]
-    p_s, m_s, v_s = jax.lax.optimization_barrier((p_s, m_s, v_s))
+    p_s, m_s, v_s = fusion_barrier((p_s, m_s, v_s))
 
     # fast | slow in the row, omega in the frame. Within the frame, omega is taken as N(m_o, v_o) and slow | omega
     # is Gaussian, so (slow, omega) are jointly Gaussian there: integrate omega out given slow, then average over
@@ -414,7 +414,7 @@ def _window_cells(
     mu_f_so = mu_f + g_s * (m_s - mu_s) + g_o * (e_o - mu_o)  # [wo, ws]
     dfds = g_s + g_o * k  # [wo] slope of E[fast | slow] within the frame
     sd_f_so = jnp.sqrt(var_f_so + g_o**2 * var_o_s[:, None] + dfds[:, None] ** 2 * v_s)  # [wo, ws]
-    mu_f_so, sd_f_so = jax.lax.optimization_barrier((mu_f_so, sd_f_so))
+    mu_f_so, sd_f_so = fusion_barrier((mu_f_so, sd_f_so))
     p_f = bin_fractions(
         cols[:, None, :] - 0.5, cols[:, None, :] + 0.5, mu_f_so[..., None], sd_f_so[..., None]
     )  # [wo, ws, wf]
