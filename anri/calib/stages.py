@@ -631,8 +631,8 @@ def stage_rings(
 def stage_detector(
     source: str, out: str | None = None, *, parfile: str | None = None, size: float | None = None,
     knots: int = 25, max_rate: float | None = None, frames: int = 9, slow_frames: int = 25, pixels: int = 15,
-    slow_pixels: int = 21, max_spots: int = 600, max_iter: int = 100, one_convergence: bool = False, seed: int = 0,
-    command: str | None = None, log: Callable = print,
+    slow_pixels: int = 21, max_spots: int = 600, max_iter: int = 100, one_convergence: bool = False,
+    hold: str | None = None, seed: int = 0, command: str | None = None, log: Callable = print,
 ) -> str:  # fmt: skip
     """Fit the beam's spreads and the detector's point spread to a calibrated crystal's spots in raw frames.
 
@@ -675,6 +675,10 @@ def stage_detector(
     one_convergence
         Fit one convergence for both directions (ky = kz): where the core and the convergences cannot be told apart
         (few slow spots below ``max_rate``) and the lens is filled alike in both directions
+    hold
+        Shared values held at the parameter file's, comma-separated, of "bandwidth", "convergence" and "psf" (e.g.
+        "psf,bandwidth"): fitted on another rotation and shared, such as a second lens's at the same energy (theory
+        page, parameters: the worked example). :func:`write_params` records them as held, with the fits they came from
     command, log
         The command line, if run from one (recorded), and progress messages
 
@@ -694,7 +698,7 @@ def stage_detector(
     log, lines = recorder(log)
     options = {"source": source, "parfile": parfile, "size": size, "knots": knots, "max_rate": max_rate,
                "frames": frames, "slow_frames": slow_frames, "pixels": pixels, "slow_pixels": slow_pixels,
-               "max_spots": max_spots, "max_iter": max_iter, "one_convergence": one_convergence,
+               "max_spots": max_spots, "max_iter": max_iter, "one_convergence": one_convergence, "hold": hold,
                "seed": seed}  # fmt: skip
     prov = read_provenance(source)
     if prov["stage"] != "rotation":
@@ -713,6 +717,15 @@ def stage_detector(
         msg = "the detector's sensor (absorption length, thickness) is needed: the fit cannot tell it from the crystal's length"
         raise ValueError(msg)
     max_rate = io_params.given("max_rate", max_rate, resp, log)
+    held = tuple(x.strip() for x in (hold or "").split(",") if x.strip())
+    if set(held) - set(detector.HOLD) or (one_convergence and "convergence" in held):
+        msg = (f"hold {hold!r}: comma-separated, of {sorted(detector.HOLD)}" if set(held) - set(detector.HOLD) else
+               "one_convergence fits the convergence: it cannot be held too")  # fmt: skip
+        raise ValueError(msg)
+    for h, key in (("bandwidth", "bandwidth"), ("convergence", "convergence"), ("psf", "psf"), ("psf", "psf_wing")):
+        if h in held and resp.get(key) is None:
+            msg = f"hold {h}: the parameter file has no {key} to hold"
+            raise ValueError(msg)
     files = io_params.detector_files(g)
     with h5py.File(source, "r") as h:
         pars = {k: float(v) for k, v in h["geometry"].attrs.items() if k != "lattice_scale"}
@@ -796,7 +809,8 @@ def stage_detector(
     def fit(use: list | None, label: str) -> dict:
         gr = [{**x, "use": None if use is None else u} for x, u in zip(groups, use or [None] * len(groups))]
         log(label)
-        return detector.fit_spots(gr, crystal, geom, row, det_shape, start, knots, max_iter, one_convergence, log)
+        return detector.fit_spots(gr, crystal, geom, row, det_shape, start, knots, max_iter, one_convergence, held,
+                                  log)  # fmt: skip
 
     all_fit = fit(None, "every spot")
     rates = []
@@ -811,7 +825,8 @@ def stage_detector(
     resolved = {"dataset_file": prov["resolved"]["dataset_file"], "masterfile": ds["masterfile"], "scan": scan,
                 "parfile": parfile, "detector": g["detector"], "detector_mask": files["mask"],
                 "spatial_correction": files["spatial_source"], "sensor": list(resp["sensor"]), "max_rate": max_rate,
-                "exposure": exposure, "step": step, "dty": dty, "start": start}  # fmt: skip
+                "exposure": exposure, "step": step, "dty": dty, "start": start, "hold": list(held),
+                "optics": resp.get("optics")}  # fmt: skip
     with h5py.File(out, "w") as hf:
         write_provenance(hf, "detector", source, options, resolved, command)
         for name, r in (("fit", res), ("fit_all", all_fit)):
@@ -896,61 +911,160 @@ _FREE_AT = {"distance": ("pose", "distance", None), "z_center": ("pose", "centre
             "wavelength": ("beam", "wavelength", None)}  # fmt: skip
 
 
-def write_params(calib_file: str, path: str, detector: str | None = None) -> str:
-    """Write a calibration (:func:`stage_fit`, :func:`stage_rings` or :func:`stage_detector`) as an anri parameter file.
+def write_params(calib_file: str, path: str, detector: str | None = None, optics: str | None = None) -> str:
+    """Write a calibration's fitted groups into its tiers' files, and a parameter file that uses them.
 
-    (:ref:`theory_parameters`, "What a calibration writes".)
+    (:ref:`theory_parameters`, "What a calibration writes".) Each group the fit freed goes into a new variant of its
+    tier's file (:func:`anri.io.params.tier`): based on the file of the calibration's parameter file that held the
+    group before (or, for a group new to it, the last of its files with a quantity of that tier), named after it and
+    the calibration, next to it; or, with no such file, ``<path>_<tier>.toml``. Each group records its partners (the
+    fit's other groups) and what the fit held, with the fit (or the value) each came from in the calibration's
+    parameter file. ``path`` is based on that file and the variants, to use at once; started from ImageD11's files it
+    holds their whole geometry but the groups. A free lattice scale is written as a CIF beside it (:func:`write_pars`),
+    named in ``[phases]``.
 
-    Each table it freed is a group (the detector's pose, whole; ``[beam]`` if it freed the wavelength), with the
-    ``su`` of its free numbers, their correlation, and what the fit held. Started from an anri parameter file, the file
-    names it as its base and writes nothing else; started from ImageD11's, it writes the whole geometry (``[gonio]``
-    for a :func:`stage_fit`, with the histogram's instrument, roles and offsets and -y0 on ``dty``). A free lattice
-    scale is written as a CIF beside it (:func:`write_pars`), named in ``[phases]``.
+    - A ring, scan or rotation fit (:func:`stage_rings`, :func:`stage_fit`, :func:`stage_rotation`): the detector's
+      pose (whole, if any of it was free) to the setup, the wavelength (if free) to the beam.
+    - A detector fit (:func:`stage_detector`): the bandwidth to the beam, the convergence to the optics, the ``psf`` to
+      the detector at the energy, each unless held. Its geometry is its rotation's, which must be in its parameter file
+      (written from that rotation by this function): refused otherwise.
 
     Parameters
     ----------
     calib_file
         The calibration
     path
-        The parameter file to write (``.toml``); refused if it exists
+        The parameter file to write (``.toml``); refused if it, or a variant, exists
     detector
         The detector's name: by default the start's (an anri parameter file's), needed for ImageD11's
+    optics
+        The optics table's name, for a detector fit's convergence: by default the start's only one
 
     Returns
     -------
     str
         path
     """
+    from anri.io import params
+
+    prov = read_provenance(calib_file)
+    r = prov["resolved"]
+    start = str(r["parfile"])
+    anri_start = start.endswith(".toml")
+    loaded = params.load(start) if anri_start else {"tables": {}, "origins": {}, "files": []}
+    if prov["stage"] == "detector":
+        groups, held, own_tables = _response_groups(calib_file, prov, loaded["tables"], detector, optics)
+    else:
+        groups, held, own_tables = _geometry_groups(calib_file, prov, loaded["tables"], detector,
+                                                     os.path.dirname(os.path.abspath(path)))  # fmt: skip
+    if not groups:
+        msg = f"{calib_file} freed nothing: no group to write"
+        raise ValueError(msg)
+    look = loaded["tables"] if anri_start else own_tables  # where the held values came from
+    fid = prov["id"]
+    names = {g["name"]: [f"{g['name']}.{q}" for q in g["quantities"]] for g in groups}
+    own = {q: fid for qs in names.values() for q in qs}
+    record_held = {}
+    for q in held:
+        ref = params.held_record(look, q, own)
+        if ref is None:
+            msg = f"{calib_file} held {q}, which {start} does not have"
+            raise ValueError(msg)
+        record_held[q] = ref
+    # each group's tier, and the file of that tier it replaces
+    order = [f for f, _ in loaded["files"]]
+    by_tier: dict = {}
+    for g in groups:
+        tiers = {params.tier(q) for q in names[g["name"]]}
+        if len(tiers) != 1:
+            msg = f"a group of quantities of several tiers: {names[g['name']]}"
+            raise ValueError(msg)
+        by_tier.setdefault(tiers.pop(), []).append(g)
+    plans: list[dict] = []
+    stem = os.path.splitext(os.path.basename(calib_file))[0]
+    for t, gs in by_tier.items():
+        members = [q for g in gs for q in names[g["name"]]]
+        prev = next((loaded["origins"][q] for q in members if q in loaded["origins"]), None)
+        if prev is None:
+            same = [o for q, o in loaded["origins"].items() if params.tier(q) == t]
+            prev = max(same, key=order.index) if same else None
+        out = (os.path.join(os.path.dirname(prev), f"{os.path.splitext(os.path.basename(prev))[0]}_{stem}.toml")
+               if prev else os.path.splitext(os.path.abspath(path))[0] + f"_{t}.toml")  # fmt: skip
+        plans.append({"tier": t, "groups": gs, "prev": prev, "out": out})
+    seen: dict = {}
+    for p in plans:  # two tiers from one file (a start of one file): told apart by the tier
+        seen.setdefault(p["out"], []).append(p)
+    for same in seen.values():
+        if len(same) > 1:
+            for p in same:
+                p["out"] = os.path.splitext(p["out"])[0] + f"_{p['tier']}.toml"
+    for f in [path, *(p["out"] for p in plans)]:
+        if os.path.exists(f):
+            msg = f"{f} exists: not overwritten (a recalibration is a new variant)"
+            raise FileExistsError(msg)
+    record = {"fitted": os.path.abspath(calib_file), "id": fid}
+    for p in plans:
+        tables: dict = {}
+        for g in p["groups"]:
+            partners = [q for n, qs in names.items() if n != g["name"] for q in qs]
+            # a number of a partner's list is the partner's to record: its group holds it
+            mine = {q: ref for q, ref in record_held.items() if q.split("[")[0] not in partners}
+            body = {"group": {**record, "partners": partners, "held": mine}, **g["quantities"]}
+            if g.get("correlation") is not None:
+                body["correlation"] = g["correlation"]
+            node = tables
+            for k in g["name"].split(".")[:-1]:
+                node = node.setdefault(k, {})
+            node[g["name"].split(".")[-1]] = body
+        folder = os.path.dirname(os.path.abspath(p["out"]))
+        head = f"# the {p['tier']} tier: written by anri from the calibration {os.path.abspath(calib_file)} (fit {fid})"
+        if p["prev"]:
+            head += "\nbase = [" + _toml_str(os.path.relpath(p["prev"], folder)) + "]"
+        with open(p["out"], "w", encoding="utf-8") as f:
+            f.write(params.dumps_tables(params.relative(tables, folder), head))
+    folder = os.path.dirname(os.path.abspath(path))
+    bases = ([start] if anri_start else []) + [p["out"] for p in plans]
+    head = (f"# written by anri from the calibration {os.path.abspath(calib_file)}: its groups in their tiers' files"
+            "\nbase = [" + ", ".join(_toml_str(os.path.relpath(b, folder)) for b in bases) + "]")  # fmt: skip
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(params.dumps_tables(params.relative(own_tables, folder), head))
+    params.load(path)  # what was written loads, its groups consistent
+    return path
+
+
+def _toml_str(s: str) -> str:
     import json
 
+    return json.dumps(s)
+
+
+def _geometry_groups(calib_file: str, prov: dict, start: dict, detector: str | None, folder: str) -> tuple:
+    """Return a ring, scan or rotation fit's groups, what it held, and the tables ``path`` holds itself (:func:`write_params`).
+
+    A free lattice scale's CIF is written in folder.
+    """
     import anri.io.imaged11 as io
     from anri.geom import instrument as instrument_mod
     from anri.io import params
 
-    if os.path.exists(path):
-        msg = f"{path} exists: not overwritten"
-        raise FileExistsError(msg)
-    prov = read_provenance(calib_file)
     r = prov["resolved"]
-    if prov["stage"] == "detector":
-        return _write_response(calib_file, path, detector)
     with h5py.File(calib_file, "r") as h:
         geometry = {k: (v.item() if hasattr(v, "item") else v) for k, v in h["geometry"].attrs.items()}
         free = [x.decode() for x in h["free"][()]]
         cov = np.asarray(h["cov"][()], np.float64)
-    start = str(r["parfile"])
-    anri_start = start.endswith(".toml")
+    parfile = str(r["parfile"])
+    anri_start = parfile.endswith(".toml")
     if anri_start:
-        detector = detector or params.load_geometry(start)["detector"]
+        detector = detector or params.detector(start)[0]
     if detector is None:
-        msg = f"the calibration started from ImageD11's {start}: give the detector's name"
+        msg = f"the calibration started from ImageD11's {parfile}: give the detector's name"
         raise ValueError(msg)
     # the detector in anri's lab: a ring fit keeps ImageD11's chi (in its tilt_x here), a scan's fit has none
     imported = io.import_pars(geometry, "um", detector)
     det = imported["detector"][detector]
-    tables: dict = {}
-    if not anri_start:
-        tables = {"beam": imported["beam"], "detector": {detector: det}}
+    own: dict = {}
+    if not anri_start:  # ImageD11's: the whole geometry, but the groups (below)
+        own = {"beam": dict(imported["beam"]), "detector": {detector: {k: v for k, v in det.items() if k != "pose"}}}
         if prov["stage"] == "calib":  # the scan's goniometer, from its histogram stage
             hist = next(f for f in chain(calib_file) if read_provenance(f)["stage"] == "histogram")
             o = read_provenance(hist)["options"]
@@ -960,102 +1074,102 @@ def write_params(calib_file: str, path: str, detector: str | None = None) -> str
                                           else "um", "imported") for k, v in gonio["offsets"].items()}  # fmt: skip
             offsets[gonio["dty"]] = params.quantity(-float(r["y0"]), "um", "imported")
             name = o["instrument"] if o["instrument"] in instrument_mod.INSTRUMENTS else os.path.abspath(o["instrument"])
-            tables["gonio"] = {"instrument": name, "omega": gonio["omega"], "dty": gonio["dty"], "offsets": offsets}
-    # the fitted groups: the pose whole, if any of it was free; the beam, if its wavelength was
-    groups = {}
-    if any(k in free for k, at in _FREE_AT.items() if at[0] == "pose"):
-        groups["pose"] = {k: {**q, "source": "fitted"} for k, q in det["pose"].items()}
-    if "wavelength" in free:
-        groups["beam"] = {"wavelength": params.quantity(float(geometry["wavelength"]), "angstrom", "fitted")}
+            own["gonio"] = {"instrument": name, "omega": gonio["omega"], "dty": gonio["dty"], "offsets": offsets}
     sig = np.sqrt(np.diag(cov))
-    held = [k for k in _FREE_AT if k not in free]
-    held_names = [f"beam.{q}" if t == "beam" else f"detector.{detector}.pose.{q}" + ("" if i is None else f"[{i}]")
-                  for t, q, i in (_FREE_AT[k] for k in held)]  # fmt: skip
-    record = {"fitted": os.path.abspath(calib_file), "id": prov["id"], "held": held_names}
-    for t, g in groups.items():
+    pose_name = f"detector.{detector}.pose"
+    full = {k: ("beam.wavelength" if t == "beam" else f"{pose_name}.{q}") + ("" if i is None else f"[{i}]")
+            for k, (t, q, i) in _FREE_AT.items()}  # fmt: skip
+    held = [full[k] for k in _FREE_AT if k not in free]
+    groups = []
+    for t, name, qs in (("pose", pose_name, det["pose"]),
+                        ("beam", "beam", {"wavelength": params.quantity(float(geometry["wavelength"]), "angstrom")})):  # fmt: skip
+        if not any(k in free for k, at in _FREE_AT.items() if at[0] == t):
+            continue
+        qs = {k: {**q, "source": "fitted"} for k, q in qs.items()}
         order = [k for k in free if k in _FREE_AT and _FREE_AT[k][0] == t]  # its free numbers, in the order written
-        order.sort(key=lambda k: (list(g).index(_FREE_AT[k][1]), _FREE_AT[k][2] or 0))
-        for name, q in g.items():
-            nums = [k for k in _FREE_AT if _FREE_AT[k][:2] == (t, name)]
-            if not any(k in free for k in nums):
-                continue  # held whole: no su
-            su = [float(sig[free.index(k)]) if k in free else 0.0 for k in nums]
-            q["su"] = su if isinstance(q["value"], list) else su[0]
+        order.sort(key=lambda k: (list(qs).index(_FREE_AT[k][1]), _FREE_AT[k][2] or 0))
+        for q_name, q in qs.items():
+            nums = [k for k in _FREE_AT if _FREE_AT[k][:2] == (t, q_name)]
+            if any(k in free for k in nums):  # held whole: no su
+                su = [float(sig[free.index(k)]) if k in free else 0.0 for k in nums]
+                q["su"] = su if isinstance(q["value"], list) else su[0]
         idx = [free.index(k) for k in order]
-        _, corr = params.correlation(cov[np.ix_(idx, idx)])
-        groups[t] = {"group": record, **g, "correlation": corr.tolist()}
-    if "pose" in groups:
-        tables.setdefault("detector", {}).setdefault(detector, {})["pose"] = groups["pose"]
-    if "beam" in groups:
-        tables["beam"] = groups["beam"]
+        groups.append({"name": name, "quantities": qs,
+                       "correlation": params.correlation(cov[np.ix_(idx, idx)])[1].tolist()})  # fmt: skip
+        if not anri_start and t == "beam":
+            own["beam"].pop("wavelength", None)
+    if not own.get("beam", True):
+        own.pop("beam")
     if "lattice" in free:
         scale = float(geometry["lattice_scale"])
         a = np.asarray(r["lattice"], float) * np.r_[scale, scale, scale, 1.0, 1.0, 1.0]
-        cif = _write_cif(calib_file, r["phase"], a, os.path.dirname(os.path.abspath(path)))
+        cif = _write_cif(calib_file, r["phase"], a, folder)
         if cif is not None:
-            tables["phases"] = {r["phase"]: cif}
-    folder = os.path.dirname(os.path.abspath(path))
-    head = f"# written by anri from the calibration {os.path.abspath(calib_file)}"
-    if anri_start:  # what it did not fit: the start's
-        head += "\nbase = [" + json.dumps(os.path.relpath(start, folder)) + "]"
-    with open(path, "w", encoding="utf-8") as f:
-        f.write(params.dumps_tables(params.relative(tables, folder), head))
-    return path
+            own["phases"] = {r["phase"]: cif}
+    return groups, held, own
 
 
-def _write_response(detector_file: str, path: str, detector: str | None) -> str:
-    """Write a detector fit (:func:`stage_detector`): the beam's spreads and the detector's ``psf``, as two groups.
+def _response_groups(detector_file: str, prov: dict, start: dict, detector: str | None, optics: str | None) -> tuple:
+    """Return a detector fit's groups (:func:`stage_detector`), what it held, and no tables of its own (:func:`write_params`).
 
-    The bandwidth (a FWHM) and convergence are a group of ``[beam]``, beside the calibration's wavelength (a group of
-    its own: :func:`anri.io.params.groups`). The point spread is the detector's ``psf`` group, holding the sensor. Each group's correlation is the fit's over
-    its numbers (the fit's own parametrisation, logs and a logit, has the same correlations to first order: each
-    number is a function of one of its own).
+    The bandwidth (a FWHM) to the beam, the convergence to the optics, the point spread to the detector's ``psf``,
+    each unless held. Each group's correlation is the fit's over its numbers (the fit's own parametrisation, logs and a
+    logit, has the same correlations to first order: each number is a function of one of its own). It held the
+    sensor, the held values (``hold``), and its rotation's wavelength and pose, which must be in its parameter file.
     """
-    import json
-
     from anri.io import params
 
     from .detector import SHARED
 
-    prov = read_provenance(detector_file)
     r = prov["resolved"]
-    start = str(r["parfile"])
     detector = detector or r.get("detector")
+    optics = optics or r.get("optics")
+    hold = list(r.get("hold") or [])
     if detector is None:
-        msg = f"the fit started from {start}, which names no detector: give the detector's name"
+        msg = f"the fit started from {r['parfile']}, which names no detector: give the detector's name"
+        raise ValueError(msg)
+    if optics is None and "convergence" not in hold:
+        msg = f"{r['parfile']} has no [optics.<name>] table: give the optics' name, for the convergence"
         raise ValueError(msg)
     with h5py.File(detector_file, "r") as h:
         a = dict(h["fit"].attrs)
         corr = np.asarray(h["fit/correlation"]) if "correlation" in h["fit"] else np.eye(len(SHARED))
     order = list(SHARED)
 
-    def sub(names: list) -> np.ndarray | None:
+    def sub(names: list) -> list | None:
         i = [order.index(n) for n in names]
         c = corr[np.ix_(i, i)]
-        return (c + c.T) / 2 if np.all(np.isfinite(c)) else None
+        return ((c + c.T) / 2).tolist() if np.all(np.isfinite(c)) else None
 
-    record = {"fitted": os.path.abspath(detector_file), "id": prov["id"]}
     fw = 2.3548  # FWHM / sd of a Gaussian: the parameter files' bandwidth is a FWHM
-    beam = {"group": {**record, "held": []},
-            "bandwidth": params.quantity(fw * float(a["bandwidth"]), "1", "fitted", fw * float(a["bandwidth_se"])),
-            "convergence": params.quantity([float(a["ky"]), float(a["kz"])], "rad", "fitted",
-                                           [float(a["ky_se"]), float(a["kz_se"])])}  # fmt: skip
-    psf = {"group": {**record, "held": [f"detector.{detector}.sensor"]},
-           "core": params.quantity(float(a["core"]), "px", "fitted", float(a["core_se"])),
-           "wing": params.quantity(float(a["wing"]), "px", "fitted", float(a["wing_se"])),
-           "fraction": params.quantity(float(a["fraction"]), "1", "fitted", float(a["fraction_se"]))}  # fmt: skip
-    for t, names in ((beam, ["bandwidth", "ky", "kz"]), (psf, ["core", "wing", "fraction"])):
-        c = sub(names)
-        if c is not None:
-            t["correlation"] = c.tolist()
-    tables = {"beam": beam, "detector": {detector: {"psf": psf}}}
-    folder = os.path.dirname(os.path.abspath(path))
-    head = f"# written by anri from the detector fit {os.path.abspath(detector_file)}"
-    if start.endswith(".toml"):
-        head += "\nbase = [" + json.dumps(os.path.relpath(start, folder)) + "]"
-    with open(path, "w", encoding="utf-8") as f:
-        f.write(params.dumps_tables(tables, head))
-    return path
+    det = f"detector.{detector}"
+    families = {
+        "bandwidth": ("beam", {"bandwidth": params.quantity(fw * float(a["bandwidth"]), "1", "fitted",
+                                                            fw * float(a["bandwidth_se"]))}, ["bandwidth"]),
+        "convergence": (f"optics.{optics}", {"convergence": params.quantity(
+            [float(a["ky"]), float(a["kz"])], "rad", "fitted", [float(a["ky_se"]), float(a["kz_se"])])}, ["ky", "kz"]),
+        "psf": (f"{det}.psf", {k: params.quantity(float(a[k]), u, "fitted", float(a[k + "_se"]))
+                               for k, u in (("core", "px"), ("wing", "px"), ("fraction", "1"))},
+                ["core", "wing", "fraction"]),
+    }  # fmt: skip
+    groups = [{"name": t, "quantities": qs, "correlation": sub(c)} for f, (t, qs, c) in families.items() if f not in hold]
+    held = [f"{families[f][0]}.{q}" for f in hold for q in families[f][1]]
+    held += [f"{det}.sensor.absorption", f"{det}.sensor.thickness"]
+    # the rotation's geometry, which the fit used: in the parameter file, from that rotation
+    rotation = prov["source"]
+    rp = read_provenance(rotation)
+    with h5py.File(rotation, "r") as h:
+        free = [x.decode() for x in h["free"][()]]
+    geometry = ["beam.wavelength", f"{det}.pose.distance", f"{det}.pose.centre", f"{det}.pose.tilts"]
+    fitted_by_rotation = (["beam.wavelength"] if "wavelength" in free else []) + (
+        geometry[1:] if any(_FREE_AT[k][0] == "pose" for k in free if k in _FREE_AT) else [])
+    for q in fitted_by_rotation:
+        got = params.held_record(start, q)
+        if got != rp["id"]:
+            msg = (f"the detector fit used the rotation {rotation}'s geometry, which fitted {q}; {r['parfile']} has "
+                   f"it from {got!r}: give the parameter file written from that rotation (python -m anri.calib params)")
+            raise ValueError(msg)
+    return groups, held + geometry, {}
 
 
 def run_command(path: str) -> str:
