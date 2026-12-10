@@ -232,16 +232,14 @@ jobs:
         run: |
           pip uninstall -y anri
 
-  deploy-docs:
-    name: Deploy Documentation
+  build-docs:
+    name: Build Documentation
     needs: checks
     # Only deploy on pushes to main, not on PRs
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
-      contents: write
-      pages: write
-      id-token: write
+      contents: read
     defaults:
       run:
         shell: bash -l {0}
@@ -278,6 +276,17 @@ jobs:
         with:
           path: docs/build/html
 
+  # A job of its own: deploy-pages run in the job that uploaded the artifact can list the run's artifacts before the
+  # new one appears, and fail with 'No artifacts named "github-pages"' (actions/deploy-pages#451, #458; main at 65e15ca,
+  # four attempts). A re-run of that job uploads a second artifact and fails on "Multiple artifacts".
+  deploy-docs:
+    name: Deploy Documentation
+    needs: build-docs
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    steps:
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v5

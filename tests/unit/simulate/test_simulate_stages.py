@@ -289,6 +289,47 @@ class TestGrainMap(unittest.TestCase):
             self.assertNotIn("phases", anri.io.provenance.read_provenance(prep)["options"])
 
 
+class TestInstrumentWithoutTilts(unittest.TestCase):
+    def test_render_reads_the_goniometer_as_given(self):
+        """An instrument with no rotation below omega (no wedge to hold ImageD11's wedge and chi) renders: render
+        reads the goniometer prepare stored, not one rebuilt from ImageD11's keys. Its pixels are NSCOPE's with the
+        tilts at zero, the same geometry."""
+        from anri.fwd.render import grain_entries
+
+        lp = np.array([2.8665] * 3 + [90.0] * 3)
+        U = anri.maths.rotation.random_rotations(2, np.random.default_rng(3))
+        ubi = np.linalg.inv(np.asarray(U) @ anri.crystal.structure.B_matrix(lp))
+        labels = np.zeros((4, 4), int)
+        labels[:, 2:] = 1
+        with tempfile.TemporaryDirectory() as tmp:
+            nscope = nscope_params(tmp, PARS, {})
+            bare_inst = os.path.join(tmp, "bare.toml")
+            with open(bare_inst, "w", encoding="utf-8") as f:
+                f.write('name = "BARE"\n\n[[stage]]\nmotor = "dty"\nkind = "translation"\naxis = [0, 1, 0]\nunit = "um"\n'
+                        '\n[[stage]]\nmotor = "rot"\nkind = "rotation"\naxis = [0, 0, 1]\n')  # fmt: skip
+            with open(nscope, encoding="utf-8") as f:
+                text = f.read()
+            _, _, rest = text.partition("[beam]")  # the same beam and detector, on the bare instrument
+            bare = os.path.join(tmp, "bare_geometry.toml")
+            with open(bare, "w", encoding="utf-8") as f:
+                f.write(f'[gonio]\ninstrument = "bare.toml"\nomega = "rot"\ndty = "dty"\n\n[beam]{rest}')
+            map_file = os.path.join(tmp, "grains.npz")
+            np.savez(map_file, **grain_entries(labels, ubi, 2.0), voxel_size=2.0, lattice=lp, space_group=229,
+                     phase="Fe")  # fmt: skip
+            kw = {"omega_step": 2.0, "dty_step": 8.0, "margin": 0.25, **instrument(beam_fwhm=8.0), "log": lambda m: None}
+            pixels = []
+            for name, parfile, roles in (("n", nscope, ROLES), ("b", bare, {**ROLES, "instrument": bare_inst})):
+                prep = sim.stages.stage_prepare(map_file, parfile, os.path.join(tmp, f"{name}_prepare.h5"), **roles, **kw)
+                self.assertEqual(sim.stages.load_prepare(prep)["gonio"]["instrument"]["name"],
+                                 "BARE" if name == "b" else "ESRF ID11 NSCOPE")  # fmt: skip
+                out = sim.stages.stage_render(prep, rows="1:2", log=lambda m: None)
+                with h5py.File(out, "r") as h:
+                    pixels.append({k: h["2.1"][k][()] for k in ("row", "col", "intensity", "nnz")})
+            self.assertGreater(pixels[0]["intensity"].size, 0)
+            for k in pixels[0]:
+                np.testing.assert_array_equal(pixels[0][k], pixels[1][k])
+
+
 class TestFramesPerCall(unittest.TestCase):
     def test_scanning_row_in_chunks(self):
         """A scanning row rendered 7 frames at a time (90 frames: a short last call) matches it rendered at once (counts
