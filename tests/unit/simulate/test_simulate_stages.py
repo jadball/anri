@@ -516,6 +516,93 @@ class TestDetector(unittest.TestCase):
         args = parse_args(["prepare", *CLI_ROLES, "m.h5", "p.par", "--psf", "0.29", "--psf-wing", "0.32", "1.28", "--sensor",
                            "111", "750"])  # fmt: skip
         self.assertEqual((args.psf, args.psf_wing, args.sensor), (0.29, [0.32, 1.28], [111.0, 750.0]))
+        args = parse_args(["prepare", *CLI_ROLES, "m.h5", "p.par", "--no-mask", "--no-distortion"])
+        self.assertEqual((args.mask, args.distortion), (False, False))
+
+    def test_mask_and_distortion(self):
+        """The parameter file's mask and distortion reach the frames: nothing recorded on masked pixels (the other
+        pixels' counts unchanged beyond the group rule's reach), spots on the raw pixels through the distortion, and
+        assemble's parameter file and DataSet name only what was rendered."""
+        from fabio.edfimage import EdfImage
+
+        from anri.fwd.render import grain_entries
+        from anri.io import imaged11, params
+
+        lp = np.array([2.8665] * 3 + [90.0] * 3)
+        U = anri.maths.rotation.random_rotations(2, np.random.default_rng(3))
+        ubi = np.linalg.inv(np.asarray(U) @ anri.crystal.structure.B_matrix(lp))
+        labels = np.zeros((4, 4), int)
+        labels[:, 2:] = 1
+        shape = (2162, 2068)
+        quiet = {"omega_step": 2.0, "dty_step": 8.0, "margin": 0.25, "absorption": False, "density": 50.0,
+                 **instrument(beam_fwhm=8.0), "log": lambda m: None}  # fmt: skip
+        half = shape[1] // 2  # columns from here on are masked
+        with tempfile.TemporaryDirectory() as tmp:
+            map_file = os.path.join(tmp, "grains.npz")
+            np.savez(map_file, **grain_entries(labels, ubi, 2.0), voxel_size=2.0, lattice=lp, space_group=229,
+                     phase="Fe")  # fmt: skip
+            masked = np.zeros(shape, np.uint8)
+            masked[:, half:] = 1
+            mask_file = os.path.join(tmp, "mask.edf")
+            EdfImage(data=masked).write(mask_file)
+            shift = 2.0  # raw column c is at c + 2 on the ideal detector: spots move 2 columns down on the raw pixels
+            dx, dy = imaged11.write_distortion(os.path.join(tmp, "maps"), np.full(shape, shift), np.zeros(shape))
+            pj = imaged11.write_pars(os.path.join(tmp, "imaged11"), PARS, {})
+            tables = imaged11.import_files(pj, "um", "eiger", "ESRF_ID11_NSCOPE", "rot", "dty")
+            tables["beam"]["polarisation"] = params.quantity(1.0, "1")
+            parfiles = {}
+            for name, det in (("mask", {"mask": mask_file}), ("spatial", {"spatial": {"kind": "edf", "file": [dx, dy]}})):
+                t = {**tables, "detector": {"eiger": {**tables["detector"]["eiger"], **det}}}
+                parfiles[name] = os.path.join(tmp, f"{name}.toml")
+                with open(parfiles[name], "w", encoding="utf-8") as f:
+                    f.write(params.dumps_tables(t))
+
+            def frames(name, pars, render=None, **kw):
+                prep = sim.stages.stage_prepare(map_file, pars, os.path.join(tmp, f"{name}_prepare.h5"), **ROLES, **quiet,
+                                                **kw)  # fmt: skip
+                out = sim.stages.stage_render(prep, log=lambda m: None, **(render or {}))  # every row: assembled below
+                with h5py.File(out, "r") as h:
+                    g = h["2.1"]
+                    rec = {"frame": np.repeat(np.arange(len(g["nnz"])), g["nnz"][()]), "row": g["row"][()],
+                           "col": g["col"][()], "intensity": g["intensity"][()].astype(float)}  # fmt: skip
+                return prep, rec
+
+            # the mask: nothing on masked pixels; the same draws away from it (the group rule reaches 2 pixels)
+            prep_m, m = frames("m", parfiles["mask"])
+            _, ideal = frames("i", parfiles["mask"], mask=False)
+            self.assertEqual(anri.io.provenance.read_provenance(prep_m)["resolved"]["masked_fraction"], 0.5)
+            self.assertFalse((m["col"] >= half).any())
+            self.assertGreater(ideal["intensity"][ideal["col"] >= half].sum(), 0)
+            far = [x["col"] < half - 2 for x in (m, ideal)]
+            for k in ("frame", "row", "col", "intensity"):
+                np.testing.assert_array_equal(m[k][far[0]], ideal[k][far[1]], k)
+            self.assertGreater(far[0].sum(), 0)
+
+            # the distortion: a constant shift moves every spot by it on the raw pixels (counts rounded, not drawn:
+            # the same light in the shifted cells, so the same counts there)
+            fixed = {"noise": "round", "cut": 0.0}
+            prep_s, s = frames("s", parfiles["spatial"], fixed)
+            _, flat = frames("f", parfiles["spatial"], fixed, distortion=False)
+            self.assertIn("spatial", sim.stages.load_prepare(prep_s)["geom"])
+            key = [x["frame"].astype(np.int64) * 10**8 + x["row"].astype(np.int64) * 10**4 + x["col"] + c
+                   for x, c in ((s, int(shift)), (flat, 0))]  # fmt: skip
+            _, i_s, i_f = np.intersect1d(key[0], key[1], return_indices=True)
+            self.assertGreater(flat["intensity"].sum(), 0)
+            self.assertGreater(flat["intensity"][i_f].sum(), 0.999 * flat["intensity"].sum())
+            np.testing.assert_allclose(s["intensity"][i_s], flat["intensity"][i_f], rtol=0, atol=1)  # whole counts
+
+            # assemble: the parameter file and the DataSet describe the frames
+            for prep, has_mask in ((prep_m, True), (os.path.join(tmp, "i_prepare.h5"), False)):
+                asm = sim.stages.stage_assemble(prep, os.path.join(tmp, f"root_{has_mask}"), "s", "d",
+                                                log=lambda m: None)  # fmt: skip
+                r = anri.io.provenance.read_provenance(asm)["resolved"]
+                g = params.load_geometry(r["params_file"])
+                self.assertEqual(g["mask"] is not None, has_mask)
+                ds = imaged11.read_dataset(r["dataset_file"])
+                self.assertEqual(ds["maskfile"] == os.path.abspath(mask_file), has_mask)
+            asm = sim.stages.stage_assemble(prep_s, os.path.join(tmp, "root_s"), "s", "d", log=lambda m: None)
+            ds = imaged11.read_dataset(anri.io.provenance.read_provenance(asm)["resolved"]["dataset_file"])
+            np.testing.assert_array_equal(imaged11.read_spatial(ds)[0], np.full(shape, shift, np.float32))
 
 
 class TestParameterFile(unittest.TestCase):

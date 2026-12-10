@@ -1585,6 +1585,7 @@ def write_dataset(
     parfile: str | None = None,
     e2dxfile: str | None = None,
     e2dyfile: str | None = None,
+    maskfile: str | None = None,
     omega_motor: str = "rot_center",
     dty_motor: str = "dty",
     dty_unit: str | None = None,
@@ -1608,6 +1609,8 @@ def write_dataset(
     e2dxfile, e2dyfile
         Spatial distortion files, e.g. from :func:`write_zero_distortion`. ImageD11 needs a spatial
         correction to give the 2D peaks their corrected ``sc`` and ``fc`` columns.
+    maskfile
+        The detector's mask (non-zero: masked, :func:`read_mask`), as the segmenter's
     omega_motor, dty_motor
         Motor names used in the sparse file
     dty_unit
@@ -1634,6 +1637,8 @@ def write_dataset(
     # older ImageD11 releases don't save y0 themselves
     with h5py.File(dsfile, "a") as f:
         f.attrs["y0"] = y0 / dty_scale(dty_motor, dty_unit)
+        if maskfile is not None:  # written here: not every ImageD11 release saves it
+            f.attrs["maskfile"] = os.path.abspath(maskfile)
     return dsfile
 
 
@@ -1720,10 +1725,28 @@ def read_pars_source(parfile: str) -> dict | None:
 
 
 def write_zero_distortion(folder: str, det_shape: tuple[int, int]) -> tuple[str, str]:
-    """Write ``e2dx.edf`` and ``e2dy.edf`` spatial distortion files that are zero everywhere.
+    """Write ``e2dx.edf`` and ``e2dy.edf`` spatial distortion files that are zero everywhere (:func:`write_distortion`).
 
-    Simulated detectors have no distortion, but ImageD11 only gives 2D peaks corrected ``sc``/``fc``
-    columns when a spatial correction is set.
+    For a simulated detector of ideal pixels: ImageD11 only gives 2D peaks corrected ``sc``/``fc`` columns when a
+    spatial correction is set.
+
+    Returns
+    -------
+    e2dxfile, e2dyfile: str
+    """
+    zero = np.zeros(det_shape, np.float32)
+    return write_distortion(folder, zero, zero)
+
+
+def write_distortion(folder: str, dx: np.ndarray, dy: np.ndarray) -> tuple[str, str]:
+    """Write distortion maps as ImageD11's ``e2dx.edf`` and ``e2dy.edf``, which it reads as the maps themselves.
+
+    Parameters
+    ----------
+    folder
+        Where the files go
+    dx, dy
+        [n_slow, n_fast] along fast and slow, pixels (:func:`anri.io.spatial.read`, :eq:`par-spatial`)
 
     Returns
     -------
@@ -1733,6 +1756,6 @@ def write_zero_distortion(folder: str, det_shape: tuple[int, int]) -> tuple[str,
 
     os.makedirs(folder, exist_ok=True)
     paths = os.path.join(folder, "e2dx.edf"), os.path.join(folder, "e2dy.edf")
-    for path in paths:
-        EdfImage(data=np.zeros(det_shape, np.float32)).write(path)
+    for path, m in zip(paths, (dx, dy)):
+        EdfImage(data=np.asarray(m, np.float32)).write(path)
     return paths

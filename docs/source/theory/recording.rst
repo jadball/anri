@@ -442,12 +442,25 @@ from each kept pixel's kept neighbours, without labelling the groups: a pixel's 
 has a kept neighbour, and at least three iff it has two, or has one that itself has two (a third pixel can only be
 reached through that one neighbour). Larger :math:`m` labels the groups (:func:`anri.io.imaged11.segment`).
 
+**Anri's rule:** simulated frames follow the parameter file's detector, as a measured one records them. The spots are
+rendered on the raw pixels through its distortion (:ref:`theory_detector_spatial`), and its masked pixels record
+nothing. The mask acts after the point spread (light spread onto a masked pixel is lost there) and before the cut and
+the group rule: a masked pixel is never kept (:eq:`rec-recorded`), so a spot cut by a module gap loses its pixels
+there, and the groups on either side are judged without them, as :math:`a_q = 0` on masked pixels in
+:eq:`rec-animal`. :func:`anri.simulate.stages.write_rendered_rows` drops the masked cells before the draws; each
+count is drawn from its own cell's key, so dropping a cell changes no other count. The prepare stage's ``mask`` and
+``distortion`` options render an ideal detector instead (no mask, ideal pixels), and the assemble stage then writes
+the parameter file without them, so that every reader of the dataset sees the detector its frames follow.
+
 For tests that need a fixed file, ``noise="round"`` writes :math:`\operatorname{round}(\lambda_p)` through the same
 cut and group rule. That is neither a realisation nor :math:`\operatorname{E}[r_p]`: a cell of :math:`\lambda = 1.4`
 is never recorded at :math:`c = 1`, though :math:`P(n > 1) = 0.41`. Never judge a method on rounded data.
 
 What the simulation assumes, beyond the model above: each photon counted once and no pile-up (both being checked),
-no background, no mask, no ``howmany`` cap and no background file. The renderer drops cells whose light is below
+no background, no ``howmany`` cap and no background file. The detector's counting thresholds act only through its
+measured point spread (its fluorescence wing, :ref:`theory_detector_psf`), and its counter's linear range
+(``max_rate``) and depth are not modelled: no counting losses and no saturation. The prepare stage logs which of these
+the parameter file gives. The renderer drops cells whose light is below
 :math:`10^{-3}` photons (its ``min_value``); such a cell would be kept with probability
 :math:`P(n \ge c + 1) \le \lambda^{c + 1} / (c + 1)! \le 5 \times 10^{-7}` at :math:`c = 1` (each term
 :math:`\lambda^{c + 1 + i} / (c + 1 + i)!` of the tail is at most :math:`\lambda^{c + 1} / (c + 1)!` times
