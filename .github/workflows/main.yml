@@ -37,14 +37,15 @@ jobs:
           - name: Test
             # Unit tests first, so they finish first. Coverage on 3.14 only, through sys.monitoring (COVERAGE_CORE=sysmon,
             # Python 3.12+): 3.9's sys.settrace slows Python-heavy tests, the sympy proofs above all. The 30 slowest tests
-            # are listed in every run, so a new slow one shows.
+            # are listed in every run, so a new slow one shows. One worker per core (pytest-xdist), each given whole files
+            # in order (--dist loadfile), so a file's tests share the programs it compiles: 7 min warm on 4 cores, not 17.
             run: |
               cov=""
               if [ "$PYTHON_VERSION" = "3.14" ]; then
                 cov="--cov --cov-branch --cov-report=xml"
                 export COVERAGE_CORE=sysmon
               fi
-              pytest $cov --durations=30 -v --color=yes tests/unit tests/theory tests/reference
+              pytest -n auto --dist loadfile $cov --durations=30 -v --color=yes tests/unit tests/theory tests/reference
         
         # exclude:
         #   - os: windows-latest
@@ -185,9 +186,12 @@ jobs:
       - name: Stop the tests
         if: always() && matrix.task.name == 'Test'
         run: |
+          # pytest-xdist's workers run as python -c "import sys;exec(eval(sys.stdin.readline()))", without "pytest"
           pkill -INT -f pytest || true
+          pkill -INT -f 'exec\(eval\(sys.stdin' || true
           sleep 10
           pkill -KILL -f pytest || true
+          pkill -KILL -f 'exec\(eval\(sys.stdin' || true
 
       - name: Count cached JAX programs (after)
         if: always() && matrix.task.name == 'Test'
