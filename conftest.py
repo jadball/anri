@@ -39,8 +39,9 @@ logging.getLogger("jax").setLevel(logging.WARNING)
 # one process keeps every program it compiles, each with its own memory mappings: over tests/unit from an empty cache,
 # 64,000 mappings and 5 GB by tests/unit/fwd, where XLA aborts at Linux's default limit of 65,530, and one class of
 # test_render.py alone adds 26,000. So JAX's programs are dropped after any test that leaves more than this many (a
-# later test needing one loads it from the disk cache, but traces it again: ~1 s a render, so not after every test)
-_MAX_MAPS = 30_000
+# later test needing one loads it from the disk cache, but traces it again: ~1 s a render, so not after every test).
+# Fewer in a pytest-xdist worker: 30,000 mappings hold ~2.5 GB, and CI's 4 workers share a 16 GB runner
+_MAX_MAPS = 12_000 if _worker else 30_000
 
 
 def _n_maps() -> int:

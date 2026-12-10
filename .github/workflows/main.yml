@@ -46,6 +46,10 @@ jobs:
                 cov="--cov --cov-branch --cov-report=xml"
                 export COVERAGE_CORE=sysmon
               fi
+              # the runner's memory every 15 s (Linux): a runner out of memory is shut down without a message of its own
+              if command -v free > /dev/null; then
+                (while sleep 15; do free -m | awk -v t="$(date +%T)" '/^Mem/ {m=$3} /^Swap/ {s=$3} END {print "memory " t ": used " m " MB, swap " s " MB"}'; done) &
+              fi
               pytest -n logical --dist loadfile $cov --durations=30 -v --color=yes tests/unit tests/theory tests/reference
         
         # exclude:
