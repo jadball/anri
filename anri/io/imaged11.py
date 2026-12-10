@@ -715,6 +715,55 @@ def read_monitor(sparsefile: str, groups: list, name: str, masterfile: str | Non
     return out
 
 
+def read_omega_ranges(ds: dict, tol: float = 1e-3) -> np.ndarray | None:
+    """Read each frame's omega range, where the scans record it: [scans, frames, 2] (start, stop) in degrees.
+
+    A fly scan records, per frame, the omega at its start (``<omega motor>_trig``) and how far omega moved while it
+    was exposed (``<omega motor>_delta``, negative where omega turned back, as on an interlaced scan's second pass) in
+    the master file's ``<scan>/measurement``. A frame recorded omega over that range only (theory page, peak shape:
+    ps-frame-range), not the whole step between frame centres.
+
+    Parameters
+    ----------
+    ds
+        :func:`read_dataset`'s dict: its "masterfile", "scans", "omegamotor" and "omega"
+    tol
+        Largest difference allowed between a range's middle and the DataSet's omega for the frame, as a share of the
+        frame's range
+
+    Returns
+    -------
+    np.ndarray or None
+        [scans, frames, 2], NaN past a scan's last frame; None where the master file is missing or any scan lacks
+        either channel (then the frames are taken to tile the scan, ps-edges)
+    """
+    if ds["scans"] is None or ds["omega"] is None or not ds["masterfile"] or not os.path.exists(ds["masterfile"]):
+        return None
+    motor = ds["omegamotor"]
+    omega = np.asarray(ds["omega"], float)
+    out = np.full(omega.shape + (2,), np.nan)
+    with h5py.File(ds["masterfile"], "r") as h:
+        for i, sc in enumerate(ds["scans"]):
+            name, _, rest = str(sc).partition("::[")
+            meas = h.get(f"{name}/measurement")
+            if meas is None or f"{motor}_trig" not in meas or f"{motor}_delta" not in meas:
+                return None
+            a, b = (int(x) if x else None for x in rest.rstrip("]").split(":")) if rest else (0, None)
+            start = np.asarray(meas[f"{motor}_trig"][a:b], float)
+            delta = np.asarray(meas[f"{motor}_delta"][a:b], float)
+            n = min(len(start), omega.shape[1])
+            out[i, :n, 0], out[i, :n, 1] = start[:n], start[:n] + delta[:n]
+    mid, width = out.mean(2), np.abs(out[..., 1] - out[..., 0])
+    have = np.isfinite(mid) & np.isfinite(omega)
+    bad = have & (np.abs(mid - omega) > tol * width)
+    if np.any(bad):
+        i, j = (int(x[0]) for x in np.nonzero(bad))
+        msg = (f"{ds['masterfile']}: {motor}_trig and {motor}_delta put frame {j} of scan {ds['scans'][i]} at "
+               f"{mid[i, j]:.6g} deg, the DataSet at {omega[i, j]:.6g}: not the same frames")
+        raise ValueError(msg)
+    return out
+
+
 _PYFAI_ENTRY = "entry_0000/pyFAI"  # where ImageD11 reads a detector file
 # the detectors ImageD11 knows in a pyFAI detector file, by a part of the DataSet's "detector": these choose a group
 # where the entry holds several
@@ -924,7 +973,7 @@ def read_raw_frames(masterfile: str, scan: str, frames: range, detector: str = "
 
 
 def read_raw_windows(masterfile: str, scan: str, first: np.ndarray, rows: np.ndarray, cols: np.ndarray,
-                     window: tuple, detector: str = "eiger") -> np.ndarray:  # fmt: skip
+                     window: tuple, detector: str = "eiger", order: np.ndarray | None = None) -> np.ndarray:  # fmt: skip
     """Read windows of raw frames around spots: each frame read once, with every window it holds.
 
     Parameters
@@ -935,17 +984,22 @@ def read_raw_windows(masterfile: str, scan: str, first: np.ndarray, rows: np.nda
         [n] each window's first frame (of the scan, numbered from its first), first slow and first fast pixel
     window
         (n_frames, n_slow, n_fast)
+    order
+        [n_frames] optional: the scan's frame (numbered from its first) at each position of ``first``'s numbering,
+        e.g. :func:`anri.fwd.render.make_row`'s "order", where windows are numbered in omega order and the scan did
+        not record omega increasing (an interlaced scan). Default: the scan's own order
 
     Returns
     -------
     np.ndarray
-        [n, n_frames, n_slow, n_fast] int32 counts; -1 outside the detector or the scan, and where a pixel holds its
-        integer type's largest value (dead pixels, module gaps)
+        [n, n_frames, n_slow, n_fast] float64 values as stored (counts, or ADU: an integrating detector's, which may be
+        negative once its dark is subtracted); NaN outside the detector or the scan, where a pixel holds an integer
+        type's largest value (dead pixels, module gaps), and where a float value is not finite
     """
     F, S, W = window
     name, _, rest = scan.partition("::[")
     offset = int(rest.rstrip("]").split(":")[0]) if rest else 0
-    out = np.full((len(first), F, S, W), -1, np.int32)
+    out = np.full((len(first), F, S, W), np.nan)
     need: dict = {}
     for k, f0 in enumerate(np.asarray(first, int)):
         for j in range(F):
@@ -955,15 +1009,19 @@ def read_raw_windows(masterfile: str, scan: str, first: np.ndarray, rows: np.nda
         n_frames, ny, nx = d.shape
         bad = np.iinfo(d.dtype).max if np.issubdtype(d.dtype, np.integer) else None
         for fr in sorted(need):
-            if not 0 <= offset + fr < n_frames:
+            if order is not None and not 0 <= fr < len(order):
                 continue
-            img = d[offset + fr]
+            src = fr if order is None else int(order[fr])
+            if not 0 <= offset + src < n_frames:
+                continue
+            img = d[offset + src]
             for k, j in need[fr]:
                 r0, c0 = int(rows[k]), int(cols[k])
                 rs, cs = slice(max(r0, 0), min(r0 + S, ny)), slice(max(c0, 0), min(c0 + W, nx))
-                part = img[rs, cs].astype(np.int64)
+                part = img[rs, cs].astype(np.float64)
                 if bad is not None:
-                    part = np.where(part == bad, -1, part)
+                    part = np.where(img[rs, cs] == bad, np.nan, part)
+                part[~np.isfinite(part)] = np.nan
                 out[k, j, rs.start - r0 : rs.stop - r0, cs.start - c0 : cs.stop - c0] = part
     return out
 

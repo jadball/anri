@@ -469,6 +469,10 @@ stage's defaults:
   above which a spot loses counts and widens (:ref:`theory_detector_counting`), e.g. the maximum count rate its maker
   specifies, 9.6e6 for an EIGER2 CdTe's 75 µm pixel [DECTRIS2025]_. The detector stage fits only the spots predicted
   below it.
+- ``max_value`` is an integrating detector's linear range, ADU in one pixel and frame (unit ``"ADU"``), e.g. below
+  its converter's largest value (65535 for 16 bits) by the amount where its response leaves linear: a measurement, or
+  the maker's figure. The detector stage censors cells at or above it and fits only the spots predicted below it
+  (:ref:`theory_detector_integrating`).
 - **None is assumed.** A stage that needs one of these takes it from its parameter file, or from its option of the
   same meaning (the command line wins, as for every option), and refuses to run without it, naming the key. They
   differ between experiments and are not settled for ID11 (AGENTS.md, "The instrument"): a default would be a guess

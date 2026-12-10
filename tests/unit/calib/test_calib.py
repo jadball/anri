@@ -548,5 +548,6 @@ class TestWriteCif(unittest.TestCase):
             self.assertEqual(loaded["detector"]["eiger"]["psf"]["group"]["id"], did)
             self.assertIn(f"fit {did}", params.fits(e_toml))
 
+
 if __name__ == "__main__":
     unittest.main()

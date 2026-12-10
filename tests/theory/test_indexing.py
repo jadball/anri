@@ -194,6 +194,37 @@ def test_histogram_code():
     np.testing.assert_array_equal(np.asarray(got), want.ravel())
 
 
+def test_frame_bins():
+    """idx-frames: frames tiling the scan on the bins' grid lie within their bins (d = 0): frame j's centre (j + 1/2) h
+    is in bin floor((j + 1/2) / k) = floor(j / k), which spans frames k floor(j / k) .. k floor(j / k) + k - 1.
+    Exactly, for every frame of bins of 1 to 7 frames."""
+    for k in range(1, 8):
+        for j in range(60):
+            o = sp.floor(sp.Rational(2 * j + 1, 2 * k))
+            assert o == j // k and o * k <= j and j + 1 <= (o + 1) * k
+
+
+def test_frame_bins_code():
+    """frame_bins: the bin made whole frames (k = round(b / h)), and d (idx-frames): 0 for tiling frames, whatever the
+    bin asked; an interlaced scan's shift s for its second pass (ID11's finterlaced: frames of 0.2 deg every 0.4 deg,
+    then back over the gaps shifted by s). Against the exact values, to the rounding of omega ~ 2 deg."""
+    from anri.index.data import frame_bins
+
+    h, s = 0.2, 0.01375
+    j = np.arange(10)
+    tiling = np.stack([j * h, (j + 1) * h], 1)
+    for b, k in ((0.25, 1), (0.5, 2), (0.65, 3), (0.05, 1)):
+        got_b, d = frame_bins(b, h, 0.0, tiling)
+        assert abs(got_b - k * h) <= 4 * EPS * k * h and d <= 8 * EPS * 2.0
+    fwd = np.stack([2 * j[:5] * h, (2 * j[:5] + 1) * h], 1)
+    back = np.stack([(2 * j[:5] + 2) * h + s, (2 * j[:5] + 1) * h + s], 1)[::-1]  # turning back
+    inter = np.concatenate([fwd, back])
+    for b in (0.2, 0.4, 1.0):
+        _, d = frame_bins(b, h, 0.0, inter)
+        # each end is a few operations on numbers up to 2 deg: a few ulps of 2
+        assert abs(d - s) <= 8 * EPS * 2.0
+
+
 def test_dty_offsets_code():
     """dty_offsets: per (row, omega bin), the mean over its frames of the frame's dty less the row's nominal dty
     (rows from each frame's own dty, binned by the edges); bins without frames 0; the exposure each bin's frames over

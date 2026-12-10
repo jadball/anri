@@ -123,7 +123,8 @@ def _chunk_scores(theta: jax.Array, s: jax.Array, c: dict, n: jax.Array, good: j
     z = jnp.concatenate([theta, jnp.zeros(s.shape[1])])
     lam = jnp.maximum(model(z), 1e-12)
     J = jax.jacfwd(model)(z)  # [C, cells, ns + 5]
-    nll = jnp.sum(jnp.where(good, lam - n + jax.scipy.special.xlogy(n, n) - n * jnp.log(lam), 0.0))
+    sat = jax.scipy.special.xlogy(jnp.maximum(n, 0.0), jnp.maximum(n, 0.0))  # n < 0: photon-equivalent ADU (det-quasi)
+    nll = jnp.sum(jnp.where(good, lam - n + sat - n * jnp.log(lam), 0.0))
     r = jnp.where(good, 1.0 - n / lam, 0.0)
     w = jnp.where(good, 1.0 / lam, 0.0)
     return nll, jnp.einsum("jc,jck->jk", r, J), jnp.einsum("jc,jck,jcl->jkl", w, J, J), lam
@@ -173,6 +174,74 @@ def _group(counts: np.ndarray, good: np.ndarray, spots: dict, idx: np.ndarray) -
             "chunks": jax.tree_util.tree_map(jnp.asarray, chunk),
             "counts": jnp.asarray(_chunked(counts[idx].reshape(len(idx), -1).astype(float), n_chunks)),
             "good": jnp.asarray(_chunked(good[idx].reshape(len(idx), -1), n_chunks) & real[..., None])}  # fmt: skip
+
+
+def quasi_counts(y: np.ndarray, a: float, b: float) -> np.ndarray:
+    """Return ADU as photon-equivalent counts, whose Poisson likelihood is the quasi-likelihood of V = a mu + b.
+
+    (Theory page, detector: :eq:`det-quasi`.) ``y`` the pixel values (ADU), ``a`` the variance's slope (ADU) and ``b``
+    its intercept (ADU^2). :func:`adu` is the inverse, for the model.
+    """
+    return np.asarray(y) / a + b / a**2
+
+
+def adu(lam: np.ndarray, a: float, b: float) -> np.ndarray:
+    """Return photon-equivalent counts (a model's) as ADU: the inverse of :func:`quasi_counts` (:eq:`det-quasi`)."""
+    return a * np.asarray(lam) - b / a
+
+
+def photon_transfer(y: np.ndarray, mu: np.ndarray, start: tuple, n_iter: int = 20) -> tuple:
+    """Fit the variance's slope and intercept, V = a mu + b, to the squared residuals of a fitted model, in ADU.
+
+    (Theory page, detector: "An integrating detector", :eq:`det-adu-flat`.) Least squares of (y - mu)^2 on (mu, 1),
+    weighted by 1 / V^2, V from the last iteration's (a, b) (from ``start`` first); it stops when (a, b) change by
+    less than 1e-6 of themselves.
+
+    Parameters
+    ----------
+    y, mu
+        [n] the measured cells and the model's mean there (ADU)
+    start
+        (a, b): the first weights' variance
+
+    Returns
+    -------
+    tuple
+        (a, b) and their standard errors (a Gaussian residual's: Var(r^2) = 2 V^2)
+    """
+    y, mu = np.asarray(y, np.float64), np.asarray(mu, np.float64)
+    r2 = (y - mu) ** 2
+    X = np.stack([mu, np.ones_like(mu)], 1)
+    ab = np.asarray(start, np.float64)
+    cov = np.full((2, 2), np.nan)
+    for _ in range(n_iter):
+        V = X @ ab
+        w = 1.0 / np.maximum(V, 1e-6 * np.median(np.abs(V))) ** 2  # a cell where V <= 0 weighed as a near-zero V
+        A = X.T @ (w[:, None] * X)
+        new = np.linalg.solve(A, X.T @ (w * r2))
+        cov = 2.0 * np.linalg.inv(A)
+        done = np.all(np.abs(new - ab) <= 1e-6 * np.abs(new))
+        ab = new
+        if done:
+            break
+    return (float(ab[0]), float(ab[1])), (float(np.sqrt(cov[0, 0])), float(np.sqrt(cov[1, 1])))
+
+
+def sandwich(g: np.ndarray, F: np.ndarray, n_shared: int) -> np.ndarray:
+    """Return the shared parameters' robust covariance, the sandwich over spots (:eq:`det-sandwich`).
+
+    g [N, n_shared + k] and F [N, n_shared + k, n_shared + k] are each spot's score and information (shared first, then
+    its own k), as :func:`_solve` takes them. Each spot's own parameters are eliminated: S is the Schur complement and
+    each spot's score u_shared - B^T D^-1 u_own; a spot with no information adds nothing.
+    """
+    ns = n_shared
+    B = F[:, ns:, :ns]
+    Dinv = np.linalg.pinv(F[:, ns:, ns:], hermitian=True)
+    DB = Dinv @ B
+    S = F[:, :ns, :ns].sum(0) - np.einsum("jki,jkl->il", B, DB)
+    u = g[:, :ns] - np.einsum("jki,jk->ji", DB, g[:, ns:])
+    Sinv = np.linalg.inv(S)
+    return Sinv @ (u.T @ u) @ Sinv
 
 
 # the shared values a fit may hold, by name, as rows of theta (SHARED's order)
@@ -238,9 +307,10 @@ def fit_spots(groups: list, crystal: dict, geom: dict, row: dict, det_shape: tup
         Each of :data:`SHARED` and its standard error (``<name>_se``; "length" [knots] the chord along the beam at
         each knot, at omega "knots" degrees); "correlation" [6 + knots, 6 + knots], of the shared parameters in the fit's
         own parametrisation (logs of the spreads and lengths, the fraction's logit), from the Fisher information at
-        the optimum with each spot's parameters profiled out; per group "spots" [n, 5] (:data:`PER_SPOT`, NaN where
-        not used) and "lam" [n, F, S, W] (the model); "nll" (the half deviance: the negative log-likelihood less its
-        saturated value), "n_spots", "converged", "iterations"
+        the optimum with each spot's parameters profiled out; the same from the sandwich over spots
+        (``<name>_se_robust``, "correlation_robust": :func:`sandwich`, :eq:`det-sandwich`); per group "spots" [n, 5]
+        (:data:`PER_SPOT`, NaN where not used) and "lam" [n, F, S, W] (the model); "nll" (the half deviance: the
+        negative log-likelihood less its saturated value), "n_spots", "converged", "iterations"
     """
     log = log or (lambda m: None)
     om = np.asarray(row["omega_sorted"])
@@ -363,15 +433,22 @@ def fit_spots(groups: list, crystal: dict, geom: dict, row: dict, det_shape: tup
         cov = P @ np.linalg.inv(S) @ P.T
     except np.linalg.LinAlgError:
         cov = np.full((n_shared, n_shared), np.nan)
+    try:
+        cov_r = P @ sandwich(g, F, n_fit) @ P.T
+    except np.linalg.LinAlgError:
+        cov_r = np.full((n_shared, n_shared), np.nan)
     se = np.sqrt(np.clip(np.diag(cov), 0, None))
+    se_r = np.sqrt(np.clip(np.diag(cov_r), 0, None))
     with np.errstate(invalid="ignore", divide="ignore"):
         corr = cov / np.outer(se, se)  # NaN in a held value's row and column
+        corr_r = cov_r / np.outer(se_r, se_r)
     theta = jnp.asarray(theta)
     p = {k: np.asarray(v, np.float64) for k, v in _shared(theta).items()}
     out: dict = {k: float(v) if v.ndim == 0 else v for k, v in p.items()}
     for i, k in enumerate(SHARED[:6]):  # each value's standard error, from that of its parametrisation
-        out[f"{k}_se"] = float(se[i] * (p[k] if i < 5 else p[k] * (1 - p[k])))
-    out["length_se"] = se[6:] * p["length"]
+        jac = p[k] if i < 5 else p[k] * (1 - p[k])
+        out[f"{k}_se"], out[f"{k}_se_robust"] = float(se[i] * jac), float(se_r[i] * jac)
+    out["length_se"], out["length_se_robust"] = se[6:] * p["length"], se_r[6:] * p["length"]
     out["knots"] = knot_omega
     out["groups"] = []
     for gr, g, u, sp, lam in zip(groups, data, uses, sps, lams):
@@ -381,11 +458,11 @@ def fit_spots(groups: list, crystal: dict, geom: dict, row: dict, det_shape: tup
         full = np.asarray(lam).reshape(-1, *g["window"])[: g["n"]].copy()
         full[~u] = np.nan
         out["groups"].append({"spots": per, "lam": full})
-    out.update({"correlation": corr, "nll": nll, "n_spots": int(sum(u.sum() for u in uses)), "converged": converged,
-                "iterations": it})  # fmt: skip
+    out.update({"correlation": corr, "correlation_robust": corr_r, "nll": nll,
+                "n_spots": int(sum(u.sum() for u in uses)), "converged": converged, "iterations": it})  # fmt: skip
     log(f"{out['n_spots']} spots: " + ", ".join(f"{k} {out[k]:.4g} ({out[k + '_se']:.2g})" for k in SHARED[:6])
-        + f", length {np.round(out['length'], 1)} um; {'converged' if converged else 'not converged'} after {it} "
-        "iterations")  # fmt: skip
+        + f", length {np.round(out['length'], 1)} um" + (f" ({', '.join(hold)} held)" if hold else "")
+        + f"; {'converged' if converged else 'not converged'} after {it} iterations")  # fmt: skip
     return out
 
 

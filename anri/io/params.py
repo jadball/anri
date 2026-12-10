@@ -898,6 +898,7 @@ _UNITS = {
     "number": {"1": 1.0},
     "energy": {"keV": 1.0, "eV": 1e-3},
     "rate": {"1/s": 1.0},
+    "signal": {"ADU": 1.0},
 }
 
 
@@ -1101,8 +1102,9 @@ def response(tables: dict, name: str | None = None) -> dict:
         "polarisation" (the degree of horizontal polarisation), "optics" (the optics table's name, the convergence's),
         "shape" ((slow, fast) pixels), "sensor" ((absorption length, thickness), um, from the detector's ``sensor``
         table), "threshold" and "upper_threshold" (the detector's counting thresholds, keV),
-        "psf" (the core's sd, px), "psf_wing" ((fraction, sd px), or None for a core alone) and "max_rate" (the
-        counter's linear range, counts / s per pixel)
+        "psf" (the core's sd, px), "psf_wing" ((fraction, sd px), or None for a core alone), "max_rate" (the
+        counter's linear range, counts / s per pixel) and "max_value" (an integrating detector's, ADU per pixel and
+        frame)
     """
     beam = tables.get("beam") or {}
     det = detector(tables, name)[1] if tables.get("detector") else {}
@@ -1133,7 +1135,7 @@ def response(tables: dict, name: str | None = None) -> dict:
             "shape": None if "shape" not in det else tuple(int(x) for x in det["shape"]),
             "sensor": sensor_um, "threshold": get(det, "threshold", "keV"),
             "upper_threshold": get(det, "upper_threshold", "keV"), "psf": get(psf, "core", "px"),
-            "psf_wing": wing, "max_rate": get(det, "max_rate", "1/s")}  # fmt: skip
+            "psf_wing": wing, "max_rate": get(det, "max_rate", "1/s"), "max_value": get(det, "max_value", "ADU")}  # fmt: skip
 
 
 def given(name: str, option: T | None, file: dict, log: Callable | None = None) -> T:

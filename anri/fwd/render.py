@@ -373,9 +373,8 @@ def _window_cells(
 
     # omega over each frame: mass, and the mean and variance of omega within the frame. Conditioning on the
     # within-frame mean (not the frame centre) keeps peaks much narrower than a frame at their true position.
-    p_o, m_o, v_o = truncated_moments(
-        row["omega_edges"][fclip], row["omega_edges"][fclip + 1], mu_o, jnp.sqrt(oo)
-    )  # [wo]
+    p_o, m_o, v_o = truncated_moments(row["omega_lo"][fclip], row["omega_hi"][fclip], mu_o, jnp.sqrt(oo))  # [wo]
+    # over each frame's own range (ps-frame-range): its cell where the frames tile the scan
     # the barriers below keep each stage's small arrays ([wo], [wo, ws]) as arrays: without them XLA:GPU's priority
     # fusion copied their ndtr chains into every consumer's kernel and re-costed those kernels after each merge, ~25 s
     # a step, which took the detector fit's compile past 20 minutes. They change no value, and save recomputing the
@@ -427,7 +426,7 @@ def _window_cells(
     )  # fmt: skip
 
     sd_o = jnp.sqrt(oo)
-    in_range = ndtr((row["omega_edges"][-1] - mu_o) / sd_o) - ndtr((row["omega_edges"][0] - mu_o) / sd_o)
+    in_range = ndtr((row["omega_above"][-1] - mu_o) / sd_o) - ndtr((row["omega_below"][0] - mu_o) / sd_o)
     faces = _faces(jo, i0, j0, mu_o, sd_o, p_o, mu_s_o, sd_s_o, p_s, mu_f_so, sd_f_so, row, window)
     out = (frac, inside, fclip, rows, cols, omega_peak + d_o, in_range, (jo, i0, j0), faces)
     if not moments:
@@ -458,13 +457,13 @@ def _faces(
     Returns
     -------
     tuple
-        omega [2] (frames below, above), per_frame [wo, 4] (rows below, above, columns below, above; 0 in window frames
+        omega [2] (frames below, above: bounds, exact where the frames tile the scan), per_frame [wo, 4] (rows below, above, columns below, above; 0 in window frames
         beyond the scan's ends), and decay [6]: per face, the largest ratio over its Gaussians of the light beyond the
         face moved one cell further out to the light beyond it (ps-face-reach), 0 where a face has no light
     """
     wo, ws, wf = window
-    e = row["omega_edges"]
-    nfr = e.shape[0] - 1
+    below, above, m = row["omega_below"], row["omega_above"], row["omega_cover"]  # B_k, A_k, m (ps-faces)
+    nfr = below.shape[0] - 1
     frames = jo + jnp.arange(wo)
     real = (frames >= 0) & (frames < nfr)
     out = jnp.arange(2.0)  # the face, and one cell further out
@@ -474,10 +473,11 @@ def _faces(
         ok = (w > 0) & (t[..., 0] > 0)
         return jnp.max(jnp.where(ok, t[..., 1] / jnp.where(ok, t[..., 0], 1.0), 0.0))
 
-    # omega: the scan's frames below the window's first frame (to the scan's first edge), and above its last
+    # omega: the scan's frames below the window's first frame, and above its last; bounds on the light they record,
+    # m times the light over the range they span (equal where the frames tile the scan)
     lo, hi = jnp.clip(jo, 0, nfr), jnp.clip(jo + wo, 0, nfr)
-    t_lo = bin_fractions(e[0], e[jnp.maximum(lo - out.astype(int), 0)], mu_o, sd_o)  # [2]
-    t_hi = bin_fractions(e[jnp.minimum(hi + out.astype(int), nfr)], e[nfr], mu_o, sd_o)
+    t_lo = m * bin_fractions(below[0], below[jnp.maximum(lo - out.astype(int), 0)], mu_o, sd_o)  # [2]
+    t_hi = m * bin_fractions(above[jnp.minimum(hi + out.astype(int), nfr)], above[nfr], mu_o, sd_o)
     # slow given the frame: every row below i0 and above i0 + ws - 1 (tails by ndtr, accurate far out, no infinities)
     t_s_lo = ndtr(((i0 - 0.5)[:, None] - out - mu_s[:, None]) / sd_s[:, None])  # [wo, 2]
     t_s_hi = ndtr((mu_s[:, None] - (i0 + ws - 0.5)[:, None] - out) / sd_s[:, None])
@@ -922,7 +922,9 @@ def _merge_host(
     return frame.astype(np.int32), pixel.astype(np.int32), np.add.reduceat(value, starts)
 
 
-def make_row(omega: np.ndarray, dty: np.ndarray, transmission: np.ndarray | None = None) -> dict:
+def make_row(
+    omega: np.ndarray, dty: np.ndarray, transmission: np.ndarray | None = None, omega_range: np.ndarray | None = None
+) -> dict:  # fmt: skip
     """Build the row dict for :func:`render_row` from one scan's per-frame motor positions.
 
     Parameters
@@ -931,6 +933,10 @@ def make_row(omega: np.ndarray, dty: np.ndarray, transmission: np.ndarray | None
         [nframes] omega (degrees, frame centres) and dty for each frame, in file order
     transmission
         [nframes] optional transmission factor per frame (default 1)
+    omega_range
+        [nframes, 2] optional omega at each frame's start and stop, in file order, either way round (theory page,
+        peak shape: ps-frame-range): what each frame recorded, gaps and overlaps included (a CCD's readout, an
+        interlaced scan). Default: the frames tile the scan (ps-edges)
 
     Returns
     -------
@@ -940,7 +946,11 @@ def make_row(omega: np.ndarray, dty: np.ndarray, transmission: np.ndarray | None
         ("omega_min", "omega_max", "omega_mid", "dty_min", "dty_max", "dty_mid"). "dty_rate_sorted" is dty's rate
         of change with omega within each frame, from the readings' differences between frames (theory page,
         intensity: int-dty-rate): each reading is taken as the frame's centre, dty and omega moving uniformly in time;
-        0 where dty is constant over the row
+        0 where dty is constant over the row. "omega_edges" [nframes + 1] are the cells that place windows
+        (ps-edges); what each frame recorded is "omega_lo", "omega_hi" [nframes] (sorted order), with, for the
+        window's faces (ps-faces), "omega_below" [nframes + 1] (B_k, the furthest the frames before k reach),
+        "omega_above" [nframes + 1] (A_k, the earliest the frames from k on start) and "omega_cover" (m, the most
+        frames holding one omega)
     """
     omega = np.asarray(omega, dtype=float)
     dty = np.asarray(dty, dtype=float)
@@ -950,6 +960,17 @@ def make_row(omega: np.ndarray, dty: np.ndarray, transmission: np.ndarray | None
     om = omega[order]
     mids = 0.5 * (om[1:] + om[:-1])
     edges = np.concatenate([[om[0] - (mids[0] - om[0])], mids, [om[-1] + (om[-1] - mids[-1])]])
+    if omega_range is None:
+        lo, hi = edges[:-1], edges[1:]
+    else:
+        rng_ = np.asarray(omega_range, dtype=float)[order]
+        lo, hi = rng_.min(1), rng_.max(1)
+    below = np.concatenate([[lo.min()], np.maximum.accumulate(hi)])  # B_k = max_{j < k} b_j, B_0 = A_0
+    above = np.concatenate([np.minimum.accumulate(lo[::-1])[::-1], [hi.max()]])  # A_k = min_{j >= k} a_j, A_n = B_n
+    # m: sweep the ends, a frame ending where another starts not overlapping it (ends first at a tie)
+    ev = np.concatenate([np.stack([lo, np.ones_like(lo)], 1), np.stack([hi, -np.ones_like(hi)], 1)])
+    ev = ev[np.lexsort((ev[:, 1], ev[:, 0]))]
+    cover = float(np.max(np.cumsum(ev[:, 1])))
     rate = np.zeros_like(om)
     h = np.diff(om)
     if om.size > 1 and np.all(h > 0):  # central differences of the readings (theory page: int-dty-rate)
@@ -964,9 +985,14 @@ def make_row(omega: np.ndarray, dty: np.ndarray, transmission: np.ndarray | None
         "dty_rate_sorted": jnp.asarray(rate),
         "transmission_sorted": jnp.asarray(np.asarray(transmission, dtype=float)[order]),
         "order": jnp.asarray(order.astype(np.int32)),
-        "omega_min": float(edges[0]),
-        "omega_max": float(edges[-1]),
-        "omega_mid": float(0.5 * (edges[0] + edges[-1])),
+        "omega_lo": jnp.asarray(lo),
+        "omega_hi": jnp.asarray(hi),
+        "omega_below": jnp.asarray(below),
+        "omega_above": jnp.asarray(above),
+        "omega_cover": cover,
+        "omega_min": float(min(edges[0], below[0])),
+        "omega_max": float(max(edges[-1], above[-1])),
+        "omega_mid": float(0.5 * (min(edges[0], below[0]) + max(edges[-1], above[-1]))),
         "dty_min": float(dty.min()),
         "dty_max": float(dty.max()),
         "dty_mid": float(0.5 * (dty.min() + dty.max())),
@@ -2395,7 +2421,7 @@ def check_render(
         [psf2 + _VAR_FLOOR[0], psf2 + _VAR_FLOOR[1], float(geom.get("sig_omega", 0.0)) ** 2 + _VAR_FLOOR[2]]
     )
     sorted_index = np.argsort(np.asarray(row["order"]))  # file-order frame -> sorted-omega frame
-    edges_all = np.asarray(row["omega_edges"])
+    lo_all, hi_all = np.asarray(row["omega_lo"]), np.asarray(row["omega_hi"])
     omega_mid = row["omega_mid"]
     keep, err, cap_mc = [], [], []
     for i in np.flatnonzero(whole):
@@ -2415,12 +2441,14 @@ def check_render(
         x += rng.standard_normal((n_samples, 3)) * sd_extra
         x[:, 2] = nearest_omega(x[:, 2], omega_mid)
         jo = sorted_index[frame[i, 0, 0, 0]]
-        in_frame = np.searchsorted(edges_all[jo : jo + wo + 1], x[:, 2]) - 1  # which window frame each sample is in
         mc = np.zeros((wo, ws, wf))
-        for j in range(wo):  # each frame has its own pixel window
+        for j in range(wo):  # each frame has its own pixel window, and records its own omega range (ps-frame-range)
+            if not 0 <= jo + j < lo_all.size:
+                continue
+            in_frame = (x[:, 2] >= lo_all[jo + j]) & (x[:, 2] < hi_all[jo + j])
             s0, f0 = divmod(int(pixel[i, j, 0, 0]), det_shape[1])
             cells = [s0 - 0.5 + np.arange(ws + 1), f0 - 0.5 + np.arange(wf + 1)]
-            mc[j] = np.histogram2d(x[in_frame == j, 0], x[in_frame == j, 1], bins=cells)[0] / n_samples
+            mc[j] = np.histogram2d(x[in_frame, 0], x[in_frame, 1], bins=cells)[0] / n_samples
         rendered = value[i] / total[i] * captured[i]
         keep.append(i)
         err.append(np.abs(rendered - mc).max())
