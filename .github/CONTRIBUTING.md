@@ -128,7 +128,7 @@ When you're ready to contribute code to address an open issue, please follow the
         ty check .
 
     Tests are run with [`pytest`](https://docs.pytest.org/en/latest/), one file per process while you work (the
-    whole suite also runs in one process, or on every core as CI runs it: `pytest -n auto --dist loadfile tests/unit
+    whole suite also runs in one process, or on every logical CPU as CI runs it: `pytest -n logical --dist loadfile tests/unit
     tests/theory tests/reference`):
 
         pytest tests/theory/test_intensity.py
