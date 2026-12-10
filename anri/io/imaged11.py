@@ -715,15 +715,34 @@ def read_monitor(sparsefile: str, groups: list, name: str, masterfile: str | Non
     return out
 
 
-# the detectors ImageD11 knows in a pyFAI detector file, by the start of the DataSet's "detector"
+_PYFAI_ENTRY = "entry_0000/pyFAI"  # where ImageD11 reads a detector file
+# the detectors ImageD11 knows in a pyFAI detector file, by a part of the DataSet's "detector": these choose a group
+# where the entry holds several
 _PYFAI_DETECTORS = {"pilatus": "Pilatus_CdTe_2M", "p3": "Pilatus_CdTe_2M", "eiger": "Eiger2_CdTe_4M"}
+
+
+def _detectorh5_group(path: str, detector: str) -> str:
+    """Return the detector's group in a pyFAI file, in ImageD11's entry: the one with pixel corners, else the one named."""
+    with h5py.File(path, "r") as h:
+        top = h.get(_PYFAI_ENTRY)
+        groups = top.values() if isinstance(top, h5py.Group) else []
+        found = [g.name.rsplit("/", 1)[1] for g in groups if isinstance(g, h5py.Group) and "pixel_corners" in g]
+    if len(found) > 1:
+        det = detector.lower()
+        found = [v for k, v in _PYFAI_DETECTORS.items() if k in det and v in found][:1] or found
+    if len(found) != 1:
+        msg = f"{path}: expected one group with pixel_corners in {_PYFAI_ENTRY} for detector {detector!r}, found {found}"
+        raise ValueError(msg)
+    return f"{_PYFAI_ENTRY}/{found[0]}"
 
 
 def read_spatial(ds: dict) -> tuple[np.ndarray, np.ndarray] | None:
     """Read a DataSet's detector distortion maps, as ImageD11 corrects its peaks with them (:eq:`par-spatial`).
 
     ImageD11's order: a pyFAI detector file ("detectorh5"), else EDF maps ("e2dxfile", "e2dyfile"), else a Fit2D
-    spline ("splinefile"), each read by :func:`anri.io.spatial.read`. ImageD11 reads every corner file with its pixel
+    spline ("splinefile"), each read by :func:`anri.io.spatial.read`. A detector file is read in ImageD11's entry,
+    ``entry_0000/pyFAI``, from its one group with pixel corners, whatever its name (pyFAI's ``Detector`` for the
+    Frelon); ImageD11 knows only its Eiger's and Pilatus's names, which choose among several groups. ImageD11 reads every corner file with its pixel
     centres at the integers (``centre_offset`` 0: ID11's files; half a pixel large for a file in pyFAI's convention,
     with which a centre fitted in ImageD11 is consistent), so this does too, without the cross-check. A spline is
     read as Fit2D and pyFAI read it, at the pixels' centres, not half a pixel off as ImageD11 does. A pixel at (row,
@@ -742,12 +761,8 @@ def read_spatial(ds: dict) -> tuple[np.ndarray, np.ndarray] | None:
     from anri.io import spatial
 
     if ds.get("detectorh5"):
-        det = str(ds.get("detector", "")).lower()
-        key = next((v for k, v in _PYFAI_DETECTORS.items() if k in det), None)
-        if key is None:
-            msg = f"{ds['detectorh5']}: unknown detector {ds.get('detector')!r} (known: {list(_PYFAI_DETECTORS)})"
-            raise ValueError(msg)
-        table = {"kind": "nexus", "file": ds["detectorh5"], "centre_offset": 0.0, "group": f"entry_0000/pyFAI/{key}"}
+        table = {"kind": "nexus", "file": ds["detectorh5"], "centre_offset": 0.0,
+                 "group": _detectorh5_group(ds["detectorh5"], str(ds.get("detector", "")))}  # fmt: skip
         return spatial.read(table, check=False)
     if ds.get("e2dxfile") and ds.get("e2dyfile"):
         return spatial.read({"kind": "edf", "file": [ds["e2dxfile"], ds["e2dyfile"]]})

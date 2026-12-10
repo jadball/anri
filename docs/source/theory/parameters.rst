@@ -905,7 +905,11 @@ measured.
 - ImageD11 reads every corner file with :math:`o = 0` (``get_e2dx_from_h5``): right for ID11's files, half a pixel
   large for pyFAI's. :func:`anri.io.imaged11.read_spatial`, which reads a DataSet's files as ImageD11 does, reads
   ``detectorh5`` the same way, without the cross-check: a centre ImageD11 fitted with such a file is consistent with
-  it either way.
+  it either way. ImageD11 finds the detector in ``entry_0000/pyFAI`` by a name it knows (its Eiger's or Pilatus's)
+  and fails on any other; anri reads that entry's one group with pixel corners, whatever its name (pyFAI's
+  ``Detector`` for the Frelon 36, whose file holds a second entry of the same corners), the names choosing only
+  among several. The Frelon 36 file is in pyFAI's convention: so read, its maps are those of its EDF corners plus
+  half a pixel, to :math:`1.3 \times 10^{-4}` pixels.
 - ImageD11 looks an EDF map up at the rounded pixel, :math:`(\mathrm{round}(s), \mathrm{round}(f))`
   (``detector_spatial``), whatever its shape: a map of corners gives each pixel its first corner's displacement, not
   the mean of its four, wrong by about half the map's gradient along each axis summed: on the Frelon 36 maps,

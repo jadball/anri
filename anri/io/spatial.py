@@ -106,8 +106,8 @@ def _corners(path: str, offset: float, group: str | None, check: bool) -> tuple[
         for name, c in (("slow", cy), ("fast", cx)):
             mean = float(np.nanmean(c))
             if abs(mean - offset) > _CHECK and (other is None or abs(mean - other) <= _CHECK):
-                near = f"near the other convention's {other}" if other is not None else "far"
-                msg = f"{path}: the corners' mean offset along {name} is {mean:.3f} pixels, {near} from the stated {offset}"
+                why = f", near the other convention's {other}" if other is not None else ""
+                msg = f"{path}: the corners' mean offset along {name} is {mean:.3f} pixels{why}, not near the stated {offset}"
                 raise ValueError(msg)
     return (cx - offset).astype(np.float32), (cy - offset).astype(np.float32)
 
