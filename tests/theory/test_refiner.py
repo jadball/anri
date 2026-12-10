@@ -8,8 +8,9 @@ import itertools
 import mpmath
 import numpy as np
 import sympy as sp
+from sympy.polys.matrices import DomainMatrix
 
-from tests.theory.common import cayley, is_zero, rounds_to, rz, skew, vec
+from tests.theory.common import cayley, gauss_integral, is_zero, rounds_to, rz, skew, vec
 
 
 def _mat(name: str) -> sp.Matrix:
@@ -2323,7 +2324,7 @@ def test_box_weights():
     dens = sp.exp(-(x**2) / (2 * s**2)) / sp.sqrt(2 * sp.pi * s**2)
 
     def integral(f):
-        return sp.simplify(sp.integrate(sp.expand(f * dens), (x, -sp.oo, sp.oo)))
+        return sp.simplify(gauss_integral(f * dens, x))
 
     S = sp.Matrix(3, 3, lambda a, b: V * integral(g[a] * g[b]))
     G = sp.Matrix(3, 2, lambda a, u: g[a].subs(x, 0) if u == 0 else V * sp.diff(g[a], x).subs(x, 0))
@@ -2376,7 +2377,7 @@ def test_window_pull():
     dens = sp.exp(-((x - m) ** 2) / (2 * s**2)) / sp.sqrt(2 * sp.pi * s**2)
 
     def integral(f):
-        return sp.simplify(sp.integrate(sp.expand(f * dens), (x, -sp.oo, sp.oo)), conds="none")
+        return sp.simplify(gauss_integral(f * dens, x))
 
     T0, T1 = V * integral(phi), V * integral(phi * x)
     assert is_zero(sp.simplify(T1 / T0 - m + m * s**2 / (W**2 + s**2)))
@@ -2451,7 +2452,7 @@ def test_kernel():
     dens = sp.exp(-((x - m) ** 2) / (2 * s**2)) / sp.sqrt(2 * sp.pi * s**2)
 
     def integral(f):
-        return sp.simplify(sp.integrate(sp.expand(f * dens), (x, -sp.oo, sp.oo)), conds="none")
+        return sp.simplify(gauss_integral(f * dens, x))
 
     def at(f):
         return f.subs(x, m)
@@ -2834,10 +2835,17 @@ def test_cg_tail():
     for j in range(4):
         assert is_zero(sp.expand(S * (M * A) ** j - B**j * S))
     c = sp.symbols("p0:4", real=True)
-    pMA = sum((c[j] * (M * A) ** j for j in range(4)), sp.zeros(2, 2))
-    pB = sum((c[j] * B**j for j in range(4)), sp.zeros(2, 2))
     e = sp.Matrix(sp.symbols("e0:2", real=True))
-    assert is_zero(sp.expand((e.T * pMA.T * A * pMA * e)[0] - ((S * e).T * pB * pB * (S * e))[0]))
+    # the quadratic form as matrices over the polynomial ring QQ[s, n, p, e]: equal polynomials, compared exactly
+    # (sympy's expand of the same products took 90 s)
+    ring = sp.QQ[(*s_, *m_, *c, *e)]
+    S_, M_, e_ = (DomainMatrix.from_Matrix(X).convert_to(ring) for X in (S, M, e))
+    A_, B_ = S_ * S_, S_ * M_ * S_
+    cI = [DomainMatrix.from_Matrix(c[j] * sp.eye(2)).convert_to(ring) for j in range(4)]
+    pMA = sum((cI[j] * (M_ * A_) ** j for j in range(1, 4)), cI[0])
+    pB = sum((cI[j] * B_**j for j in range(1, 4)), cI[0])
+    Se = S_ * e_
+    assert e_.transpose() * pMA.transpose() * A_ * pMA * e_ == Se.transpose() * pB * pB * Se
     # (2) Chebyshev on [1, oo)
     t = sp.Symbol("t", positive=True)
     for k in range(2):  # the bases; then both sides obey f_(k+1) = 2 cosh(t) f_k - f_(k-1), so equal for every k
@@ -3038,7 +3046,7 @@ def test_features():
     dens = sp.exp(-((x - mt) ** 2) / (2 * s**2)) / sp.sqrt(2 * sp.pi * s**2)
 
     def integral(g, dd=dens):
-        return sp.simplify(sp.integrate(sp.expand(g * dd), (x, -sp.oo, sp.oo)), conds="none")
+        return sp.simplify(gauss_integral(g * dd, x))
 
     expected = {
         sp.Integer(1): -sp.sqrt(V) * s**2 / (2 * W**2),

@@ -632,8 +632,10 @@ class TestEndToEnd(unittest.TestCase):
         nr = nk + pad
         vox = np.asarray(anri.geom.scan.recon_positions(nr, 1.0), np.float32)
         scan = {"y0": 0.0, "dty0": float(ds["ybincens"][0]), "frame": nscope_frame(), "ystep": 1.0, "n_rows": nk, "om0": om0}
+        # blocks of ~128 voxels (block_bytes 1e9 / 16): the default 1 GB padded these ~120 to 1024 or 2048
         f, cand = ix.occupancy.fit_occupancy(
-            H, pred, rings["ring_j"], vox, scan, (1.0, 1.0, 360, 180), k=16, n_iter=2, log=lambda m: None
+            H, pred, rings["ring_j"], vox, scan, (1.0, 1.0, 360, 180), k=16, n_iter=2, block_bytes=1e9 / 16,
+            log=lambda m: None,
         )
         frac, U_pop, _, _ = ix.populations.group(f, cand, U_kept, ops, 1.8 * 5.0)
         # voxels well inside each grain find it as their main population, to within the grid's spacing
@@ -650,7 +652,7 @@ class TestEndToEnd(unittest.TestCase):
             U_l, step = ix.local.children(U_l[use], step), step / 3
             pred = ix.search.predictions(U_l, B, rings, geom, 0.2)
             f_l, c_l = ix.occupancy.fit_occupancy(H, pred, rings["ring_j"], vox, scan, (1.0, 1.0, 360, 180), n_iter=2,
-                                                  log=lambda m: None, given=given)  # fmt: skip
+                                                  block_bytes=1e9 / 16, log=lambda m: None, given=given)  # fmt: skip
         _, U_pop_l, _, _ = ix.populations.group(f_l, c_l, U_l, ops, 1.8 * 5.0)
         for g, sel in ((0, (vox[:, 0] < -0.9) & (vox[:, 0] > -2.6)), (1, (vox[:, 0] > 0.9) & (vox[:, 0] < 2.6))):
             sel &= np.abs(vox[:, 1]) < 2.6
@@ -754,7 +756,8 @@ class TestFitStage(unittest.TestCase):
             # fewer to fit than all above chance; rtol 1e-3, which the refinement inherits: at the default 1e-6 its
             # orientation MLEM took 17 and 33 iterations, 290 s of this test's 550
             filt = ix.stages.stage_filter(search, min_comp=0.3, rtol=1e-3, log=quiet)
-            fit = ix.stages.stage_fit(filt, cand=32, max_iter=3, log=quiet)  # level 1 and plain: one shape, one compile
+            # blocks of 128 voxels (block_gb 1/16) for the 97 fitted: the default 1 GB padded them to 2048, 20 x the work
+            fit = ix.stages.stage_fit(filt, cand=32, max_iter=3, block_gb=1 / 16, log=quiet)  # level 1 and plain: one shape, one compile
             res = anri.io.provenance.read_provenance(fit)["resolved"]
             self.assertAlmostEqual(res["worst_case_deg"], 2.6 / 27, delta=0.01)  # refined 2.6 -> 0.29, then a level
             pop = ix.stages.stage_populations(fit, log=quiet)
@@ -764,12 +767,12 @@ class TestFitStage(unittest.TestCase):
                 U_pop, frac = h["U_pop"][:, 0], h["frac"][:, 0]
             # the grid's own orientations, as a calibration needs: not refined, one level
             plain = ix.stages.stage_fit(filt, os.path.join(tmp, "plain.h5"), cand=32, max_iter=3, refine_to=0, levels=0,
-                                        log=quiet)  # fmt: skip
+                                        block_gb=1 / 16, log=quiet)  # fmt: skip
             self.assertEqual(anri.io.provenance.read_provenance(plain)["resolved"]["orientation_step"], 3.0)
             # a beam profile, read from a table rebuilt for each level (idx-chord-table)
             lines = []
             beam = ix.stages.stage_fit(filt, os.path.join(tmp, "beam.h5"), cand=32, max_iter=3, refine_to=0, beam=1.0,
-                                       log=lines.append)  # fmt: skip
+                                       block_gb=1 / 16, log=lines.append)  # fmt: skip
             self.assertTrue(any("weights read a " in s and " table" in s for s in lines), msg="\n".join(lines))
             with h5py.File(beam, "r") as h:
                 self.assertTrue(np.isfinite(h["f"][()]).all() and h["f"][()].sum() > 0)

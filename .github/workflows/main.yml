@@ -35,8 +35,22 @@ jobs:
         python-version: ["3.9", "3.14"]
         task:
           - name: Test
+            # Coverage on 3.14 only, through sys.monitoring (COVERAGE_CORE=sysmon, Python 3.12+): 3.9's sys.settrace slows
+            # Python-heavy tests, the sympy proofs above all. The 30 slowest tests are listed in every run, so a new slow
+            # one shows. One worker per logical CPU (pytest-xdist; "auto" counts physical cores, 2 of the runners' 4
+            # vCPUs), each given whole files (--dist loadfile), so a file's tests share the programs it compiles; xdist
+            # chooses the files' order.
             run: |
-              pytest --cov --cov-branch --cov-report=xml -v --color=yes tests/unit tests/theory tests/reference
+              cov=""
+              if [ "$PYTHON_VERSION" = "3.14" ]; then
+                cov="--cov --cov-branch --cov-report=xml"
+                export COVERAGE_CORE=sysmon
+              fi
+              # the runner's memory every 15 s (Linux): a runner out of memory is shut down without a message of its own
+              if command -v free > /dev/null; then
+                (while sleep 15; do free -m | awk -v t="$(date +%T)" '/^Mem/ {m=$3} /^Swap/ {s=$3} END {print "memory " t ": used " m " MB, swap " s " MB"}'; done) &
+              fi
+              pytest -n logical --dist loadfile $cov --durations=30 -v --color=yes tests/unit tests/theory tests/reference
         
         # exclude:
         #   - os: windows-latest
@@ -123,21 +137,56 @@ jobs:
           conda info
           conda list
 
-      # Compiled XLA programs, kept between runs: most of the tests' time is compiling (see conftest.py). Each run
+      # Compiled XLA programs, kept between runs: much of the tests' time is compiling (see conftest.py). Each run
       # saves the cache it ends with, also when the tests fail or run out of time, so that a re-run of a change to
-      # compiled code starts warm; bump CACHE_PREFIX to start from an empty one.
-      - name: Restore compiled JAX programs
+      # compiled code starts warm; bump CACHE_PREFIX to start from an empty one. Keys name the branch (a PR's head
+      # branch). main's latest cache is restored first and the branch's own on top, into one folder, so a branch
+      # whose last run stopped part way still has every program main compiled.
+      # A program compiled on one CPU does not run on another: XLA:CPU compiles for the host's features, and the runners
+      # vary (Intel Xeon 6975P, AMD EPYC 9V74 and 7763 in one PR). Current XLA records the features and recompiles a
+      # program whose features the host lacks; JAX 0.4.30 (Python 3.9) does not check, so it could run one and fail on
+      # an illegal instruction. --xla_cpu_max_isa=AVX2 does not make them portable: Intel's AVX-VNNI, GFNI etc. stay.
+      # So each CPU model keeps its own caches, and its first run is cold.
+      - name: CPU model for the cache key
+        if: matrix.task.name == 'Test'
+        run: |
+          python - >> "$GITHUB_ENV" <<'PY'
+          import hashlib, os, platform
+          model = platform.processor() or platform.machine()
+          if os.path.exists("/proc/cpuinfo"):
+              model = next((l.split(":", 1)[1].strip() for l in open("/proc/cpuinfo") if l.startswith("model name")), model)
+          print(f"CPU_KEY={hashlib.sha1(model.encode()).hexdigest()[:8]}")
+          print(f"CPU_MODEL={model}")
+          PY
+          tail -2 "$GITHUB_ENV"
+
+      - name: Restore compiled JAX programs (main)
         if: matrix.task.name == 'Test'
         uses: actions/cache/restore@v6
         with:
           path: ${{ runner.temp }}/jax-cache
-          key: jax-${{ env.CACHE_PREFIX }}-${{ runner.os }}-py${{ matrix.python-version }}-${{ github.sha }}
-          restore-keys: jax-${{ env.CACHE_PREFIX }}-${{ runner.os }}-py${{ matrix.python-version }}-
+          key: jax-${{ env.CACHE_PREFIX }}-${{ runner.os }}-py${{ matrix.python-version }}-${{ env.CPU_KEY }}-main-${{ github.sha }}
+          restore-keys: jax-${{ env.CACHE_PREFIX }}-${{ runner.os }}-py${{ matrix.python-version }}-${{ env.CPU_KEY }}-main-
+
+      - name: Restore compiled JAX programs (branch)
+        if: matrix.task.name == 'Test'
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ runner.temp }}/jax-cache
+          key: jax-${{ env.CACHE_PREFIX }}-${{ runner.os }}-py${{ matrix.python-version }}-${{ env.CPU_KEY }}-${{ github.head_ref || github.ref_name }}-${{ github.sha }}
+          restore-keys: jax-${{ env.CACHE_PREFIX }}-${{ runner.os }}-py${{ matrix.python-version }}-${{ env.CPU_KEY }}-${{ github.head_ref || github.ref_name }}-
+
+      # one file a program (newer JAX also writes an -atime file beside each)
+      - name: Count cached JAX programs (before)
+        if: matrix.task.name == 'Test'
+        run: |
+          echo "JAX cache before the tests: $(find '${{ runner.temp }}/jax-cache' -type f ! -name '*-atime' 2>/dev/null | wc -l) programs"
 
       - name: ${{ matrix.task.name }}
         timeout-minutes: 60
         env:
           JAX_COMPILATION_CACHE_DIR: ${{ runner.temp }}/jax-cache
+          PYTHON_VERSION: ${{ matrix.python-version }}  # read by the Test task's command
         run: |
           ${{ matrix.task.run }}
 
@@ -146,19 +195,27 @@ jobs:
       - name: Stop the tests
         if: always() && matrix.task.name == 'Test'
         run: |
+          # pytest-xdist's workers run as python -c "import sys;exec(eval(sys.stdin.readline()))", without "pytest"
           pkill -INT -f pytest || true
+          pkill -INT -f 'exec\(eval\(sys.stdin' || true
           sleep 10
           pkill -KILL -f pytest || true
+          pkill -KILL -f 'exec\(eval\(sys.stdin' || true
+
+      - name: Count cached JAX programs (after)
+        if: always() && matrix.task.name == 'Test'
+        run: |
+          echo "JAX cache after the tests: $(find '${{ runner.temp }}/jax-cache' -type f ! -name '*-atime' 2>/dev/null | wc -l) programs"
 
       - name: Save compiled JAX programs
         if: always() && matrix.task.name == 'Test'
         uses: actions/cache/save@v6
         with:
           path: ${{ runner.temp }}/jax-cache
-          key: jax-${{ env.CACHE_PREFIX }}-${{ runner.os }}-py${{ matrix.python-version }}-${{ github.sha }}-${{ github.run_attempt }}
+          key: jax-${{ env.CACHE_PREFIX }}-${{ runner.os }}-py${{ matrix.python-version }}-${{ env.CPU_KEY }}-${{ github.head_ref || github.ref_name }}-${{ github.sha }}-${{ github.run_attempt }}
       
       - name: Upload coverage reports to Codecov
-        if: matrix.task.name == 'Test'
+        if: matrix.task.name == 'Test' && matrix.python-version == '3.14'
         uses: codecov/codecov-action@v7
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
