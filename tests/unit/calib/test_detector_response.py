@@ -177,6 +177,35 @@ class TestSolve(unittest.TestCase):
         g = rng.normal(size=(3, 8))
         dt, ds, _ = detector._solve(g, F, 3, 10.0)
         self.assertLess(g[:, :3].sum(0) @ dt + np.sum(g[:, 3:] * ds), 0.0)
+        dt, ds, _ = detector._solve(g, F, 3, 10.0, np.r_[np.ones(7), 25.0])
+        self.assertLess(g[:, :3].sum(0) @ dt + np.sum(g[:, 3:] * ds), 0.0)
+
+    def test_floor_bounds_a_weak_parameter(self):
+        """det-damping: a spot parameter whose cells change by eps (score ~ eps, information ~ eps^2) steps by ~1 / eps
+        damped by its diagonal alone, by at most |g| s^2 / mu with the floor, whatever eps; undamped, the floor changes
+        nothing."""
+        rng = np.random.default_rng(2)
+        ns, n_spots, n_cells = 2, 3, 40
+        floor = np.r_[np.ones(ns + 4), 1.0 / 0.2**2]  # the omega offset's scale: a frame of 0.2 deg
+        steps = []
+        for eps in (1e-2, 1e-4, 1e-6):
+            J = rng.normal(size=(n_spots, n_cells, ns + 5))
+            J[:, :, -1] *= eps  # the omega offset: its cells barely change
+            r = rng.normal(size=(n_spots, n_cells))
+            g, F = np.einsum("jc,jck->jk", r, J), np.einsum("jck,jcl->jkl", J, J)
+            mu = 1.0
+            _, plain, _ = detector._solve(g, F, ns, mu, np.zeros(ns + 5))  # the diagonal alone: the old damping
+            _, ds, _ = detector._solve(g, F, ns, mu, floor)
+            steps.append((np.abs(plain[:, -1]).max(), np.abs(ds[:, -1]).max()))
+            # the weak parameter alone: |g| s^2 / mu bounds it (its coupling, of order eps, only lowers it further)
+            self.assertLessEqual(np.abs(ds[:, -1]).max(), 2 * np.abs(g[:, -1]).max() / (mu * floor[-1]) + 1e-12)
+            a0, b0, _ = detector._solve(g, F, ns, 0.0, floor)
+            a1, b1, _ = detector._solve(g, F, ns, 0.0)
+            np.testing.assert_array_equal(a0, a1)  # undamped: the floor is multiplied by mu = 0
+            np.testing.assert_array_equal(b0, b1)
+        plain = [p for p, _ in steps]
+        self.assertGreater(plain[-1], 1e3 * plain[0])  # without the floor the step grows as 1 / eps
+        self.assertLess(max(f for _, f in steps), 1.0)  # with it, bounded
 
 if __name__ == "__main__":
     unittest.main()

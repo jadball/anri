@@ -797,3 +797,57 @@ def test_sandwich_code():
     S = F[:, :ns, :ns].sum(0) - np.einsum("jki,jkl->il", F[:, ns:, :ns], np.linalg.inv(Ds) @ F[:, ns:, :ns])
     cond = np.linalg.cond(S) * max(np.linalg.cond(d) for d in Ds)
     agree(want, sandwich, g, F, ns, **tol(float(np.abs(want).max()) * cond, 16))
+
+
+def test_deviance():
+    """det-stop: the half deviance's two forms are equal, and the Newton decrement is the quadratic model's gain at its
+    maximum and half the step's squared length in the Fisher metric."""
+    lam, n = sp.symbols("lambda n", positive=True)
+    x = (lam - n) / n
+    assert is_zero(sp.expand_log(lam - n + n * sp.log(n / lam) - n * (x - sp.log(1 + x)), force=True))
+    g = vec("g")
+    a, b, c = sp.symbols("a b c", real=True)
+    F = sp.Matrix([[a, b, 0], [b, c, b], [0, b, a + c]])  # symmetric, generic
+    step = F.inv() * g
+    q = (g.T * step - step.T * F * step / 2)[0]  # the log-likelihood's quadratic model's gain at its maximum
+    assert is_zero(q - (g.T * F.inv() * g)[0] / 2)
+    assert is_zero((step.T * F * step)[0] / 2 - (g.T * F.inv() * g)[0] / 2)
+    assert is_zero(F * step - g)  # the step is the model's maximum: its gradient g - F step vanishes
+
+
+def _deviance_exact(lam: float, n: float) -> mpmath.mpf:
+    """det-stop's term at 30 digits; for n <= 0 the saturated term is 0."""
+    with mpmath.workdps(30):
+        L, N = mpmath.mpf(lam), mpmath.mpf(n)
+        return L - N + (N * mpmath.log(N / L) if N > 0 else -N * mpmath.log(L))
+
+
+def test_deviance_code():
+    """det-stop's term: the code against mpmath, in float64 to ulps of its scale s = |lam - n| + d (+ |n log lam| for
+    n <= 0), and in float32, the code's own precision, within the page's measured 1.3 eps32 s (the old form
+    lam - n + n log n - n log lam errs by orders of magnitude more)."""
+    from anri.calib.detector import _deviance
+
+    ns = np.r_[10.0 ** np.arange(-2, 6.5, 0.25), -50.0, -3.0, 0.0]
+    near = 10.0 ** -np.arange(1.0, 6.5, 0.5)
+    ratios = np.r_[10.0 ** np.arange(-3, 3.01, 0.125), 1 + near, 1 - near]  # and close to the minimum, where it cancels
+    n = np.repeat(ns, ratios.size)
+    lam = np.where(n > 0, n, 20.0) * np.tile(ratios, ns.size)
+    exact = np.array([float(_deviance_exact(a, b)) for a, b in zip(lam, n)])
+    s = np.abs(lam - n) + np.abs(exact) + np.where(n > 0, 0.0, np.abs(n * np.log(lam)))
+    with float64():
+        got = np.asarray(_deviance(jnp.asarray(lam), jnp.asarray(n)), dtype=np.float64)
+    assert np.all(np.abs(got - exact) <= 16 * EPS * s)
+    l32, n32 = lam.astype(np.float32), n.astype(np.float32)  # the inputs as the code sees them
+    exact32 = np.array([float(_deviance_exact(float(a), float(b))) for a, b in zip(l32, n32)])
+    s32 = np.abs(l32.astype(np.float64) - n32) + np.abs(exact32) + np.where(n32 > 0, 0.0, np.abs(n32 * np.log(l32.astype(np.float64))))
+    got32 = np.asarray(_deviance(jnp.asarray(l32), jnp.asarray(n32)), dtype=np.float64)
+    eps32 = float(np.finfo(np.float32).eps)
+    worst = np.max(np.abs(got32 - exact32)[s32 > 0] / (eps32 * s32[s32 > 0]))  # s = 0: lam = n, both exactly 0
+    assert np.all(got32[s32 == 0] == 0)
+    old = np.asarray(l32 - n32 + n32 * np.log(np.maximum(n32, 1e-30)) - n32 * np.log(l32), dtype=np.float64)
+    pos = (n32 > 0) & (l32 != n32)
+    old_worst = np.max(np.abs(old[pos] - exact32[pos]) / (eps32 * np.maximum(np.abs(l32 - n32)[pos], 1e-30)))
+    print(f"float32: worst {worst:.3g} eps32 s; old form {old_worst:.3g} eps32 |lam - n|")
+    assert worst <= 1.3
+    assert old_worst > 1e5

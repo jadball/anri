@@ -827,8 +827,71 @@ The fit is Fisher scoring: the Poisson information :math:`\sum_c \partial_p\lamb
 spot's own parameters eliminated by the Schur complement (a spot's cells depend on the shared parameters and its own
 only). The step is invariant to each parameter's scale, which matters here: a spot's intensity and offsets have
 curvatures from :math:`10^3` to :math:`10^9`, and a quasi-Newton fit (L-BFGS) of a simulation stopped with the wing at an
-infinite width, where its gradient vanishes. It stops when a step gains less than :math:`10^{-3}` in log-likelihood. It
-starts with each spot's own parameters alone, the shared ones held (their starts are rough, and a joint step from
+infinite width, where its gradient vanishes.
+
+The damping has a floor in each parameter's own scale :math:`s_p`. A parameter whose cells change little has a score
+:math:`g \propto \epsilon` and an information :math:`D \propto \epsilon^2` (its Jacobian :math:`\epsilon` times a fixed
+vector), so a damping of the diagonal alone, :math:`D(1 + \mu)`, steps by :math:`g / (D(1 + \mu)) \propto 1/\epsilon`:
+without bound at any :math:`\mu`. A spot that crosses well inside one frame is such a parameter: its omega offset
+moves its light within the frame, a plateau of the likelihood, and only the rocking curve's tails beyond the faces
+curve it. On ID11's Frelon (0.2° frames, spots of ~0.05°) most spots are; the step sent their offsets to
+:math:`10^6` and the shared parameters with them, and every step was refused. Each block is damped instead as
+
+.. math::
+    :label: det-damping
+
+    \matr{D}' = \matr{D} + \mu\left(\operatorname{diag}\matr{D} + \operatorname{diag}(s_p^{-2})\right),
+
+with :math:`s_p` 1 for a logarithm or the logit, a pixel for a shift across the detector and the frames' omega width
+for a shift in omega. A parameter with no information then steps by at most :math:`|g|\,s_p^2 / \mu`, and
+:math:`\matr{D}'` is positive definite for :math:`\mu > 0` (a damped step descends). The floor vanishes with
+:math:`\mu`: the undamped step, a stationary point and the covariance (:math:`\mu = 0`) are unchanged, so it is not a
+filter.
+
+**Definition:** the fit's damping. **Code:** :func:`anri.calib.detector.fit_spots` (its ``_solve``); checked at level 3
+(``tests/unit/calib/test_detector_response.py::TestSolve``).
+
+Each cell's term of :eq:`det-fit` is summed as its half deviance, the same minimum less its saturated value, and the
+fit stops at its Newton decrement:
+
+.. math::
+    :label: det-stop
+
+    d_c = \lambda_c - n_c + n_c\log\frac{n_c}{\lambda_c} = n_c\left(x_c - \log(1 + x_c)\right),
+    \quad x_c = \frac{\lambda_c - n_c}{n_c},
+    \qquad
+    \delta = \tfrac{1}{2}\,\vec{g}^{\mathsf{T}}\matr{F}^{-1}\vec{g},
+
+with :math:`\vec{g}` the score and :math:`\matr{F}` the Fisher information of all parameters (spots' and shared), so
+:math:`\delta` is the half deviance the undamped step would still gain on the quadratic model, and half that step's
+squared length in standard errors (:math:`\tfrac12\Delta^{\mathsf{T}}\matr{F}\Delta` at :math:`\Delta =
+\matr{F}^{-1}\vec{g}`). Written as :math:`\lambda - n + n\log n - n\log\lambda`, a cell of :math:`10^4`
+photon-equivalent counts cancels terms of :math:`10^5` to a result of order 1, and in float32 the sum over
+:math:`10^6` cells rounds by more than the :math:`10^{-3}` the fit stops at: a fit near its minimum then gains or loses
+by its rounding alone, and stopped "not converged" (or after every iteration). So each cell takes the second form for
+:math:`n_c > 0` and :math:`\lambda_c \ge n_c/2` (``log1p``, no cancellation), the first for :math:`\lambda_c < n_c/2`
+(where :math:`1 + x_c` would cancel and the term is large), and :math:`\lambda_c - n_c - n_c\log\lambda_c` for
+:math:`n_c \le 0` (photon-equivalent ADU below zero, :eq:`det-quasi`, the saturated term taken as 0); the cells are
+summed on the host in float64. The fit stops when a step gains less than :math:`10^{-3}`, or :math:`\delta < 10^{-3}`
+(every remaining step below 0.045 standard errors), and reports which: ``gain``, ``decrement``, ``damping`` (no
+damped step gains, at :math:`\mu > 10^8`) or ``iterations``. It has converged if it stopped by gain or decrement, or by
+damping with :math:`\delta < 10^{-3}`: there every damped step is refused because the gain is below the sum's rounding,
+and the decrement says the minimum is reached. It reports :math:`\delta` and the sum's rounding scale,
+:math:`\epsilon_{32}\,(\sum_c s_c^2)^{1/2}`.
+
+**Proof:** ``tests/theory/test_detector.py::test_deviance`` (the two forms equal; :math:`\delta` the quadratic model's
+gain and half the step's squared length), ``tests/theory/test_detector.py::test_deviance_code``.
+
+**Code:** :func:`anri.calib.detector.fit_spots` (its ``_deviance``).
+
+**Measured:** in float32, against mpmath at 30 digits over :math:`n` from :math:`10^{-2}` to :math:`10^6` and
+:math:`\lambda/n` from :math:`10^{-3}` to :math:`10^3` and within :math:`10^{-6}` of 1, each cell's term errs by less
+than :math:`1.3\,\epsilon_{32}\,s_c`,
+:math:`s_c = |\lambda_c - n_c| + d_c` (plus :math:`|n_c\log\lambda_c|` for :math:`n_c \le 0`); the old form erred by
+up to :math:`10^7\,\epsilon_{32}\,|\lambda_c - n_c|`
+(``tests/theory/test_detector.py::test_deviance_code``).
+
+It starts with each spot's own parameters alone, the shared ones held (their starts are rough, and a joint step from
 there moves the shared ones to make up for the spots'); that warm start stops at a gain below 1 or after 30 steps, as
 the joint fit moves every spot's parameters too.
 
