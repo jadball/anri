@@ -548,10 +548,10 @@ def load_prepare(path: str) -> dict:
     -------
     dict
         "phases" [(entries, hkls, F2), ...], "names", "cells" (ImageD11 lattice parameters per phase), "geom"
-        (:func:`anri.io.imaged11.geom_from_pars`), "gonio" (the goniometer: :func:`anri.io.imaged11.gonio_from_pars`),
-        "omega", "dty", "det_shape", "pars" (as read), "prov"
+        (:func:`anri.io.imaged11.geom_from_pars`), "gonio" (the goniometer, as prepare read it from the parameter
+        file: :func:`anri.io.params.scan_gonio`), "omega", "dty", "det_shape", "pars" (as read), "prov"
     """
-    from anri.io.imaged11 import cell_from_lattice, geom_from_pars, gonio_from_pars
+    from anri.io.imaged11 import cell_from_lattice, geom_from_pars
 
     prov = read_provenance(path)
     o, r = prov["options"], prov["resolved"]
@@ -573,12 +573,13 @@ def load_prepare(path: str) -> dict:
         mus = dict(v.split("=", 1) for v in r.get("mu") or [])
         mu = np.array([float(mus[n]) for n in r["phases"]]) if mus else None
         phases = add_absorption(phases, r["voxel_size"], mu, mu_map)
-    gonio = read_gonio(path)
-    _, pars_g = gonio_from_pars(pars, gonio["instrument"], gonio["omega"], gonio["dty"])  # the detector turned by chi
+    gonio = read_gonio(path)  # the parameter file's goniometer, as prepare read it: never rebuilt from ImageD11's keys
+    if pars.get("wedge", 0.0) != 0.0 or pars.get("chi", 0.0) != 0.0:
+        refuse_old(path, "prepare", "wedge or chi in its detector parameters, not in its goniometer")
     if "convergence" not in r:
         refuse_old(path, "prepare", "no resolved convergence, point spread or detector shape")
     sensor = r.get("sensor")
-    geom = geom_from_pars(pars_g, gonio, r["y0"], r["sig_wavelength"], *r["convergence"], r["sig_beam"],
+    geom = geom_from_pars(pars, gonio, r["y0"], r["sig_wavelength"], *r["convergence"], r["sig_beam"],
                           r["voxel_size"], pol_factor=r["polarisation"] if "polarisation" in r else o["pol_factor"], sig_psf=r["psf"], psf_mix=_psf_mix(r),
                           sensor=None if sensor is None else (1.0 / sensor[0], sensor[1]),
                           width_beam=r.get("width_beam", 0.0), sig_beam_v=r.get("sig_beam_v", 0.0),
