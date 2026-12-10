@@ -35,10 +35,11 @@ jobs:
         python-version: ["3.9", "3.14"]
         task:
           - name: Test
-            # Unit tests first, so they finish first. Coverage on 3.14 only, through sys.monitoring (COVERAGE_CORE=sysmon,
+            # Coverage on 3.14 only, through sys.monitoring (COVERAGE_CORE=sysmon,
             # Python 3.12+): 3.9's sys.settrace slows Python-heavy tests, the sympy proofs above all. The 30 slowest tests
             # are listed in every run, so a new slow one shows. One worker per core (pytest-xdist), each given whole files
-            # in order (--dist loadfile), so a file's tests share the programs it compiles: 7 min warm on 4 cores, not 17.
+            # (--dist loadfile), so a file's tests share the programs it compiles; xdist chooses the files' order. 12 min
+            # cold on CI's 4 cores, 36 min in one process.
             run: |
               cov=""
               if [ "$PYTHON_VERSION" = "3.14" ]; then
@@ -168,10 +169,11 @@ jobs:
           key: jax-${{ env.CACHE_PREFIX }}-${{ runner.os }}-py${{ matrix.python-version }}-${{ env.CPU_KEY }}-${{ github.head_ref || github.ref_name }}-${{ github.sha }}
           restore-keys: jax-${{ env.CACHE_PREFIX }}-${{ runner.os }}-py${{ matrix.python-version }}-${{ env.CPU_KEY }}-${{ github.head_ref || github.ref_name }}-
 
+      # one file a program (newer JAX also writes an -atime file beside each)
       - name: Count cached JAX programs (before)
         if: matrix.task.name == 'Test'
         run: |
-          echo "JAX cache before the tests: $(find '${{ runner.temp }}/jax-cache' -name '*-cache' 2>/dev/null | wc -l) programs"
+          echo "JAX cache before the tests: $(find '${{ runner.temp }}/jax-cache' -type f ! -name '*-atime' 2>/dev/null | wc -l) programs"
 
       - name: ${{ matrix.task.name }}
         timeout-minutes: 60
@@ -196,7 +198,7 @@ jobs:
       - name: Count cached JAX programs (after)
         if: always() && matrix.task.name == 'Test'
         run: |
-          echo "JAX cache after the tests: $(find '${{ runner.temp }}/jax-cache' -name '*-cache' 2>/dev/null | wc -l) programs"
+          echo "JAX cache after the tests: $(find '${{ runner.temp }}/jax-cache' -type f ! -name '*-atime' 2>/dev/null | wc -l) programs"
 
       - name: Save compiled JAX programs
         if: always() && matrix.task.name == 'Test'
