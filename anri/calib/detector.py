@@ -337,8 +337,10 @@ def fit_spots(groups: list, crystal: dict, geom: dict, row: dict, det_shape: tup
         (``<name>_se_robust``, "correlation_robust": :func:`sandwich`, :eq:`det-sandwich`); per group "spots" [n, 5]
         (:data:`PER_SPOT`, NaN where not used) and "lam" [n, F, S, W] (the model); "nll" (the half deviance: the
         negative log-likelihood less its saturated value), "n_spots", "converged", "iterations", "stop" (what ended
-        the joint fit: "gain", "decrement", "damping" or "iterations"), "decrement" (the Newton decrement at the end)
-        and "rounding" (the half deviance's rounding scale, :eq:`det-stop`)
+        the joint fit: "gain", "decrement", "damping" or "iterations"), "decrement" (the shared parameters' Newton
+        decrement at the end, the spots' profiled out: converged below TOL), "decrement_all" (with the spots' too),
+        "step_left" (each shared parameter's undamped step left, in its standard errors) and "rounding" (the half
+        deviance's rounding scale, :eq:`det-stop`)
     """
     log = log or (lambda m: None)
     om = np.asarray(row["omega_sorted"])
@@ -431,10 +433,16 @@ def fit_spots(groups: list, crystal: dict, geom: dict, row: dict, det_shape: tup
     # the damping's floor (det-damping): 1 / s^2, s one unit of a log, the logit or a pixel, the frames' width in omega
     frame = float(np.median(np.asarray(row["omega_hi"]) - np.asarray(row["omega_lo"])))
     floor = np.r_[np.ones(n_fit + 4), 1.0 / frame**2]
-    def decrement(g: np.ndarray, F: np.ndarray) -> float:
-        """Return the Newton decrement g' F^-1 g / 2 (det-stop): the half deviance the undamped step would still gain."""
+    def decrement(g: np.ndarray, F: np.ndarray) -> tuple:
+        """Return the Newton decrement g' F^-1 g / 2 (det-stop) of the shared parameters, and of all.
+
+        The shared parameters' has the spots' profiled out; each is the half deviance the undamped step would gain.
+        """
         dt, ds, _ = _solve(g, F, n_fit, 0.0)
-        return float(-0.5 * (g[:, :n_fit].sum(0) @ dt + np.sum(g[:, n_fit:] * ds)))
+        whole = -0.5 * (g[:, :n_fit].sum(0) @ dt + np.sum(g[:, n_fit:] * ds))
+        Dinv = np.linalg.pinv(F[:, n_fit:, n_fit:], hermitian=True)
+        own = 0.5 * np.einsum("jk,jkl,jl->", g[:, n_fit:], Dinv, g[:, n_fit:])  # each spot's alone, the shared held
+        return float(whole - own), float(whole)
 
     theta = theta0.copy()
     nll, g, F, lams = evaluate(theta, sps)
@@ -476,14 +484,17 @@ def fit_spots(groups: list, crystal: dict, geom: dict, row: dict, det_shape: tup
             if gain < (TOL if joint else WARM_TOL):
                 stop = "gain"
                 break
-            if joint and decrement(g, F) < TOL:
+            if joint and decrement(g, F)[0] < TOL:
                 stop = "decrement"
                 break
-    dec = decrement(g, F)
-    # converged: a step gained less than TOL, or the undamped step would gain less (at the half deviance's rounding,
-    # where every damped step is refused, the decrement says the fit is at its minimum; a damping stop above it is not)
-    converged = stop in ("gain", "decrement") or (stop == "damping" and dec < TOL)
-    _, _, S = _solve(g, F, n_fit, 0.0)
+    dec, dec_all = decrement(g, F)
+    # converged: the shared parameters' decrement below TOL, whatever ended the fit (a gain below TOL from a damped
+    # step, or every damped step refused at the half deviance's rounding, is not by itself a minimum)
+    converged = dec < TOL
+    dt_left, _, S = _solve(g, F, n_fit, 0.0)
+    # the undamped step left, in standard errors, by parameter (of theta: a fitted one moves its columns' entries)
+    z_left = np.abs(P @ (dt_left / np.sqrt(np.abs(np.diag(np.linalg.pinv(S, hermitian=True))))))
+    names = [*SHARED[:6], *(f"length[{k}]" for k in range(knots))]
     try:
         cov = P @ np.linalg.inv(S) @ P.T
     except np.linalg.LinAlgError:
@@ -515,11 +526,14 @@ def fit_spots(groups: list, crystal: dict, geom: dict, row: dict, det_shape: tup
         out["groups"].append({"spots": per, "lam": full})
     out.update({"correlation": corr, "correlation_robust": corr_r, "nll": nll,
                 "n_spots": int(sum(u.sum() for u in uses)), "converged": converged, "iterations": it,
-                "stop": stop, "decrement": dec, "rounding": noise[0]})  # fmt: skip
+                "stop": stop, "decrement": dec, "decrement_all": dec_all, "rounding": noise[0],
+                "step_left": {k: float(v) for k, v in zip(names, z_left)}})  # fmt: skip
     log(f"{out['n_spots']} spots: " + ", ".join(f"{k} {out[k]:.4g} ({out[k + '_se']:.2g})" for k in SHARED[:6])
         + f", length {np.round(out['length'], 1)} um" + (f" ({', '.join(hold)} held)" if hold else "")
         + f"; {'converged' if converged else 'not converged'} after {it} iterations (stopped by {stop}; Newton "
-        f"decrement {dec:.2g}, half deviance rounding {noise[0]:.2g})")  # fmt: skip
+        f"decrement {dec:.2g} shared, {dec_all:.2g} with the spots', half deviance rounding {noise[0]:.2g})"
+        + ("" if converged else "; the step left, in standard errors: " + ", ".join(
+            f"{names[i]} {z_left[i]:.2g}" for i in np.argsort(-z_left)[:3])))  # fmt: skip
     return out
 
 

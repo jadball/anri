@@ -875,15 +875,20 @@ by its rounding alone, and stopped "not converged" (or after every iteration). S
 :math:`n_c > 0` and :math:`\lambda_c \ge n_c/2` (``log1p``, no cancellation), the first for :math:`\lambda_c < n_c/2`
 (where :math:`1 + x_c` would cancel and the term is large), and :math:`\lambda_c - n_c - n_c\log\lambda_c` for
 :math:`n_c \le 0` (photon-equivalent ADU below zero, :eq:`det-quasi`, the saturated term taken as 0); the cells are
-summed on the host in float64. The fit stops when a step gains less than :math:`10^{-3}`, or :math:`\delta < 10^{-3}`
-(every remaining step below 0.045 standard errors), and reports which: ``gain``, ``decrement``, ``damping`` (no
-damped step gains, at :math:`\mu > 10^8`) or ``iterations``. It has converged if it stopped by gain or decrement, or by
-damping with :math:`\delta < 10^{-3}`: there every damped step is refused because the gain is below the sum's rounding,
-and the decrement says the minimum is reached. It reports :math:`\delta` and the sum's rounding scale,
+summed on the host in float64. :math:`\delta` splits exactly into each spot's own parameters' part, the shared ones
+held, and the shared parameters' with the spots' profiled out, :math:`\tfrac12\tilde{\vec{g}}^{\mathsf{T}}
+\matr{S}^{-1}\tilde{\vec{g}}` (:eq:`det-sandwich`'s :math:`\matr{S}`, :math:`\tilde{\vec{g}}` the shared score less
+:math:`\sum_j \matr{B}_j^{\mathsf{T}}\matr{D}_j^{-1}\vec{g}_{js}`); the result is the shared parameters, so that part
+decides. The fit has converged when it is below :math:`10^{-3}` (every shared parameter's remaining step below 0.045
+standard errors), whatever ended it: it stops when a step gains less than :math:`10^{-3}`, when the shared decrement
+is below it, when no damped step gains (:math:`\mu > 10^8`) or after its iterations, and reports which (``gain``,
+``decrement``, ``damping``, ``iterations``). A small gain alone is not a minimum: a heavily damped step gains little
+far from one, and at the sum's rounding every damped step is refused. It reports both decrements, each shared
+parameter's undamped step left in its standard errors, and the sum's rounding scale,
 :math:`\epsilon_{32}\,(\sum_c s_c^2)^{1/2}`.
 
 **Proof:** ``tests/theory/test_detector.py::test_deviance`` (the two forms equal; :math:`\delta` the quadratic model's
-gain and half the step's squared length), ``tests/theory/test_detector.py::test_deviance_code``.
+gain and half the step's squared length; its split over the spots' and the shared parameters), ``tests/theory/test_detector.py::test_deviance_code``.
 
 **Code:** :func:`anri.calib.detector.fit_spots` (its ``_deviance``).
 

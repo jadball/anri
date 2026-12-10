@@ -813,6 +813,13 @@ def test_deviance():
     assert is_zero(q - (g.T * F.inv() * g)[0] / 2)
     assert is_zero((step.T * F * step)[0] / 2 - (g.T * F.inv() * g)[0] / 2)
     assert is_zero(F * step - g)  # the step is the model's maximum: its gradient g - F step vanishes
+    # the split: the first parameter shared, the last two a spot's own; the whole = the spot's alone, the shared held,
+    # plus the shared one's with the spot's profiled out (the Schur complement S, the score g~)
+    A, B, D = F[:1, :1], F[1:, :1], F[1:, 1:]
+    gt, gs = g[:1, :], g[1:, :]
+    S = A - B.T * D.inv() * B
+    g_tilde = gt - B.T * D.inv() * gs
+    assert is_zero((g.T * F.inv() * g)[0] - (gs.T * D.inv() * gs)[0] - (g_tilde.T * S.inv() * g_tilde)[0])
 
 
 def _deviance_exact(lam: float, n: float) -> mpmath.mpf:
