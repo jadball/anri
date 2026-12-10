@@ -14,6 +14,8 @@ jax.config.update("jax_enable_x64", True)
 TRUE = {"y_center": 1030.0, "y_size": 75.0, "tilt_y": -0.0015, "z_center": 1110.0, "z_size": 75.0, "tilt_z": 0.002,
         "tilt_x": -0.0019, "distance": 151000.0, "o11": -1.0, "o12": 0.0, "o21": 0.0, "o22": -1.0,
         "wavelength": 0.19, "wedge": 0.0, "chi": 0.0}  # fmt: skip
+NOISE = 0.05  # centroid noise, pixels
+EPS = np.finfo(float).eps
 FREE = ("distance", "y_center", "z_center", "tilt_x", "tilt_y", "tilt_z", "wavelength")
 
 
@@ -33,7 +35,7 @@ def _crystal(t: tuple = (0.0, 0.0)) -> tuple:
     c = np.asarray(c).reshape(-1, 3)[np.repeat(np.asarray(ok), 2)]
     c = c[(c[:, 0] > 0) & (c[:, 0] < 2000) & (c[:, 1] > 0) & (c[:, 1] < 2000)]
     rng = np.random.default_rng(4)
-    c = c + rng.normal(size=c.shape) * (0.05, 0.05, 0.002)  # centroid noise: pixels, pixels, degrees
+    c = c + rng.normal(size=c.shape) * (NOISE, NOISE, 0.002)  # centroid noise: pixels, pixels, degrees
     peaks = {"sc": c[:, 0], "fc": c[:, 1], "omega": c[:, 2], "dty": np.zeros(len(c)), "row": np.zeros(len(c), int)}
     return B, U, ubi, peaks, pars
 
@@ -54,9 +56,16 @@ def _grains(t: np.ndarray, seed: int = 5) -> tuple:
         c = np.asarray(c).reshape(-1, 3)[np.repeat(np.asarray(ok), 2)]
         cs.append(c[(c[:, 0] > 0) & (c[:, 0] < 2000) & (c[:, 1] > 0) & (c[:, 1] < 2000)])
     c = np.concatenate(cs)
-    c = c + np.random.default_rng(seed + 1).normal(size=c.shape) * (0.05, 0.05, 0.002)
+    c = c + np.random.default_rng(seed + 1).normal(size=c.shape) * (NOISE, NOISE, 0.002)
     peaks = {"sc": c[:, 0], "fc": c[:, 1], "omega": c[:, 2], "dty": np.zeros(len(c)), "row": np.zeros(len(c), int)}
     return ubi, peaks, pars
+
+
+def _centre_tol(orient: np.ndarray, n_grains: int) -> float:
+    """Five standard errors of a grain's centre (um): a centre moves each of its peaks on the detector at most
+    one-to-one in each coordinate, so from n peaks of NOISE px noise its error is about NOISE x pixel / sqrt(n)."""
+    n = np.bincount(orient, minlength=n_grains).min()
+    return 5 * NOISE * TRUE["y_size"] / np.sqrt(n)
 
 
 class TestCalibrateGrains(unittest.TestCase):
@@ -71,8 +80,9 @@ class TestCalibrateGrains(unittest.TestCase):
         err = np.sqrt(np.diag(res["cov"]))
         for k, e in zip(FREE, err):
             self.assertLess(abs(res["pars"][k] - true[k]), 5 * e, k)
-        np.testing.assert_allclose(res["t"], t_true, atol=1.0)  # um: centres from 10^3 peaks, ~0.1 px noise
-        self.assertAlmostEqual(float(res["t"][:, 2].mean()), 0.0, places=9)  # the convention, exactly
+        np.testing.assert_allclose(res["t"], t_true, atol=_centre_tol(res["matched"]["orient"], 4))
+        # the convention: the last height is minus the others' sum, so the mean is zero to the sum's rounding
+        self.assertLessEqual(abs(float(res["t"][:, 2].mean())), len(t_true) * EPS * np.abs(res["t"][:, 2]).max())
         self.assertGreater(len(res["matched"]["index"]), 0.9 * len(peaks["sc"]))
 
     def test_one_crystal_held_height(self):
@@ -84,7 +94,7 @@ class TestCalibrateGrains(unittest.TestCase):
         err = np.sqrt(np.diag(res["cov"]))
         for k, e in zip(FREE, err):
             self.assertLess(abs(res["pars"][k] - true[k]), 5 * e, k)
-        np.testing.assert_allclose(res["t"][0, :2], t_true[0, :2], atol=1.0)
+        np.testing.assert_allclose(res["t"][0, :2], t_true[0, :2], atol=_centre_tol(res["matched"]["orient"], 1))
         self.assertEqual(float(res["t"][0, 2]), 0.0)
 
 
@@ -104,12 +114,16 @@ class TestCalibrate(unittest.TestCase):
                             tols=(0.1, 0.05, 0.025), log=lambda _: None)  # fmt: skip
         self.assertGreater(len(res["matched"]["index"]), 0.9 * len(peaks["sc"]))
         err = np.sqrt(np.diag(res["cov"]))
-        for k, e in zip(FREE, err):
+        for k, e in zip(FREE, err):  # the wavelength among them
             self.assertLess(abs(res["pars"][k] - true[k]), 5 * e, k)
-        self.assertLess(abs(res["pars"]["wavelength"] / true["wavelength"] - 1), 1e-4)
 
         st = fit.strain_left(peaks, res["matched"], res["ubi"], B, res["pars"], res["sig"], log=lambda _: None)
-        self.assertLess(np.abs(st["strain"][0]).max(), 1e-4)
+        # a peak measures strain along its g to d(2theta) / (2 tan theta), with d(2theta) = NOISE x pixel / distance;
+        # its six components share the peaks' information: five standard errors of sqrt(6 / sum((2 tan / d)^2))
+        d_star = np.linalg.norm(res["matched"]["hkl"] @ np.linalg.inv(ubi).T, axis=1)
+        tan = np.tan(np.arcsin(d_star * true["wavelength"] / 2))
+        d2t = NOISE * TRUE["y_size"] / TRUE["distance"]
+        self.assertLess(np.abs(st["strain"][0]).max(), 5 * np.sqrt(6 / np.sum((2 * tan / d2t) ** 2)))
 
     def test_recovers_translation(self):
         """A crystal 8 um off the axis: with t_x, t_y free (cal-translation) the fit finds them and the geometry within
@@ -124,7 +138,7 @@ class TestCalibrate(unittest.TestCase):
         truth = dict(true, t_x=t[0], t_y=t[1])
         for k, e in zip(free, err):
             self.assertLess(abs(res["pars"][k] - truth[k]), 5 * e, k)
-        self.assertLess(max(err[-2:]), 1.0)  # determined to well under the offset
+        self.assertLess(5 * max(err[-2:]), min(abs(t[0]), abs(t[1])))  # determined: the offset is beyond 5 sigma
 
     def test_translation_not_written(self):
         """The calibrant's translation is not instrument geometry: imaged11_pars leaves it out."""
@@ -172,8 +186,11 @@ class TestDiagnostics(unittest.TestCase):
                               "geometry": {"z_center": 1000.0, "y_center": 1000.0}}, n_bins=4)  # fmt: skip
         np.testing.assert_allclose(tr["r"][:, 0], 2.0)
         np.testing.assert_allclose(tr["against"]["azimuth"], 90.0)
-        # a residual of 0.4 * omega / 180 over sig 0.2: omega / 90
-        np.testing.assert_allclose(tr["medians"]["omega"][:, 1], tr["centres"]["omega"] / 90, atol=1e-2)
+        # a residual of 0.4 * omega / 180 over sig 0.2: omega / 90. A bin's points are evenly spaced (step s) and
+        # reach to within s of each edge, so their median is within s / 2 of the bin's centre
+        s = omega[1] - omega[0]
+        np.testing.assert_allclose(tr["medians"]["omega"][:, 1], tr["centres"]["omega"] / 90,
+                                   atol=s / 2 / 90 + 8 * EPS)  # fmt: skip
 
 
 class TestRunCommand(unittest.TestCase):
