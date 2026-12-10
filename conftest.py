@@ -9,6 +9,7 @@ import os
 import sys
 import tempfile
 
+import jax.monitoring
 import pytest
 
 # tests run on CPU, as in CI: on a GPU they mostly wait for XLA:GPU to compile small one-off shapes. Set JAX_PLATFORMS
@@ -36,6 +37,75 @@ anri.utils.setup()
 
 # suppress JAX debug spam when there are test failures
 logging.getLogger("jax").setLevel(logging.WARNING)
+
+# what each test file spends compiling, printed at the end of the run, so a run shows whether the persistent cache
+# served it (issue #88): cache hits and misses, the seconds getting programs (compiling a miss or loading a hit: what
+# JAX's "Finished XLA compilation" log times, loads included), of which loading hits, and tracing and lowering (which
+# the cache does not save)
+_EVENTS = {"/jax/compilation_cache/cache_hits": "hits", "/jax/compilation_cache/cache_misses": "misses"}
+_DURATIONS = {
+    "/jax/compilation_cache/cache_retrieval_time_sec": "load_s",
+    "/jax/core/compile/backend_compile_duration": "get_s",
+    "/jax/core/compile/jaxpr_trace_duration": "trace_s",
+    "/jax/core/compile/jaxpr_to_mlir_module_duration": "lower_s",
+}
+_compiles: dict[str, dict[str, float]] = {}  # per test file
+_file = ["(collection)"]
+
+
+def _count(key: str, value: float) -> None:
+    c = _compiles.setdefault(_file[0], dict.fromkeys([*_EVENTS.values(), *_DURATIONS.values()], 0.0))
+    c[key] += value
+
+
+def _on_event(event: str, **_: object) -> None:
+    if event in _EVENTS:
+        _count(_EVENTS[event], 1)
+
+
+def _on_duration(event: str, duration_secs: float, **_: object) -> None:
+    if event in _DURATIONS:
+        _count(_DURATIONS[event], duration_secs)
+
+
+jax.monitoring.register_event_listener(_on_event)
+jax.monitoring.register_event_duration_secs_listener(_on_duration)
+
+
+def pytest_runtest_setup(item: pytest.Item) -> None:
+    """Count what the test compiles against its file."""
+    _file[0] = item.nodeid.split("::")[0]
+
+
+def pytest_sessionfinish(session: pytest.Session) -> None:
+    """Send a pytest-xdist worker's counts to the controller."""
+    out = getattr(session.config, "workeroutput", None)
+    if out is not None:
+        out["anri_compiles"] = _compiles
+
+
+@pytest.hookimpl(optionalhook=True)
+def pytest_testnodedown(node: object, error: object) -> None:
+    """Add a finished pytest-xdist worker's counts."""
+    for f, c in getattr(node, "workeroutput", {}).get("anri_compiles", {}).items():
+        for k, v in c.items():
+            _compiles.setdefault(f, dict.fromkeys(c, 0.0))[k] += v
+
+
+def pytest_terminal_summary(terminalreporter: pytest.TerminalReporter) -> None:
+    """Print the compile counts: the total, and the 15 files that spent longest getting programs."""
+    if not _compiles:
+        return
+    w = terminalreporter
+    w.section("JAX compiles (persistent cache)")
+    total = {k: sum(c[k] for c in _compiles.values()) for k in next(iter(_compiles.values()))}
+    rows = [("total", total)] + sorted(_compiles.items(), key=lambda fc: -fc[1]["get_s"])[:15]
+    w.write_line(f"{'':52} {'hits':>6} {'misses':>6} {'get s':>7} {'load s':>7} {'trace s':>7} {'lower s':>7}")
+    for f, c in rows:
+        w.write_line(
+            f"{f[-52:]:52} {c['hits']:6.0f} {c['misses']:6.0f} {c['get_s']:7.1f} {c['load_s']:7.1f} "
+            f"{c['trace_s']:7.1f} {c['lower_s']:7.1f}"
+        )
 
 
 # one process keeps every program it compiles, each with its own memory mappings: over tests/unit from an empty cache,
