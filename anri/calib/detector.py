@@ -359,6 +359,14 @@ def fit_spots(groups: list, crystal: dict, geom: dict, row: dict, det_shape: tup
     uses = [np.ones(len(gr["hkl"]), bool) if gr.get("use") is None else np.asarray(gr["use"], bool) for gr in groups]
     data = tuple(_group(gr["counts"], np.asarray(gr["good"], bool) & u[:, None, None, None], gr,
                         np.arange(len(gr["hkl"]))) for gr, u in zip(groups, uses))  # fmt: skip
+    if knots > 1:  # a knot with no spot between its neighbours has no information: the system is singular
+        om_used = np.concatenate([np.asarray(gr["omega"])[u] for gr, u in zip(groups, uses)])
+        edges = np.r_[knot_omega[0] - 1, knot_omega, knot_omega[-1] + 1]
+        empty = [k for k in range(knots) if not np.any((om_used > edges[k]) & (om_used < edges[k + 2]))]
+        if empty:
+            msg = (f"{len(empty)} of {knots} knots have no spot within a knot's spacing (at omega "
+                   f"{np.round(knot_omega[empty], 1).tolist()} deg): give fewer knots")
+            raise ValueError(msg)
     theta0 = np.array([np.log(start["bandwidth"]), np.log(start["ky"]), np.log(start["kz"]), np.log(start["core"]),
                        np.log(start["wing"]), np.log(start["fraction"] / (1 - start["fraction"])),
                        *np.log(np.broadcast_to(start["length"], (knots,)))])  # fmt: skip

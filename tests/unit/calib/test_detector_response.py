@@ -207,5 +207,20 @@ class TestSolve(unittest.TestCase):
         self.assertGreater(plain[-1], 1e3 * plain[0])  # without the floor the step grows as 1 / eps
         self.assertLess(max(f for _, f in steps), 1.0)  # with it, bounded
 
+class TestKnots(unittest.TestCase):
+    def test_refuses_a_knot_without_spots(self):
+        """A knot of the path length with no spot within its neighbours' spacing has no information: fit_spots refuses
+        before it renders, naming the knot."""
+        n, w = 4, (3, 5, 5)
+        gr = {"counts": np.ones((n, *w)), "good": np.ones((n, *w), bool), "hkl": np.ones((n, 3), int),
+              "branch": np.ones(n), "omega": np.array([1.0, 2.0, 3.0, 4.0]),
+              "origin": (np.zeros(n, int), np.zeros(n, int), np.zeros(n, int))}  # fmt: skip
+        row = {"omega_sorted": np.linspace(0.0, 180.0, 900)}
+        start = {"bandwidth": 1e-3, "ky": 6e-5, "kz": 6e-5, "core": 1.0, "wing": 3.0, "fraction": 0.2, "length": 100.0}
+        crystal = {"ubi": np.eye(3), "centre": np.zeros(3), "dty": 0.0}
+        with self.assertRaisesRegex(ValueError, "knots have no spot"):
+            detector.fit_spots([gr], crystal, {}, row, (64, 64), start, knots=5)
+
+
 if __name__ == "__main__":
     unittest.main()
