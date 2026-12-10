@@ -2,10 +2,13 @@
 detector files' pixel corners (docs/source/theory/parameters.rst, par-pyfai and par-pyfai-spatial).
 
 Not proofs (tests/theory) nor software tests (tests/unit): evidence that anri reads pyFAI's conventions (lab axes,
-orientations, the half pixel) as pyFAI means them. Skipped without pyFAI, which anri does not need.
+orientations, the half pixel) as pyFAI means them. pyFAI is a dev dependency (requirements.yaml) everywhere but on
+macOS Intel, which has no wheel for Python 3.14: skipped there only, so a missing pyFAI fails elsewhere.
 """
 
 import os
+import platform
+import sys
 import tempfile
 import unittest
 
@@ -17,13 +20,10 @@ from anri.io import imaged11, params, pyfai
 
 jax.config.update("jax_enable_x64", True)
 
-try:
+MAC_INTEL = sys.platform == "darwin" and platform.machine() == "x86_64"
+if not MAC_INTEL:
     import pyFAI.detectors
     import pyFAI.geometry
-
-    HAVE_PYFAI = True
-except ImportError:  # pragma: no cover
-    HAVE_PYFAI = False
 
 _KEYS = ("y_center", "y_size", "tilt_y", "z_center", "z_size", "tilt_z", "tilt_x", "distance", "o11", "o12", "o21", "o22")
 
@@ -33,7 +33,7 @@ def _lab(pars: dict, s: np.ndarray, f: np.ndarray) -> np.ndarray:
     return np.array([np.asarray(detector.det_to_lab(a, b, *tr)) for a, b in zip(s, f)])
 
 
-@unittest.skipIf(not HAVE_PYFAI, "pyFAI is not installed")
+@unittest.skipIf(MAC_INTEL, "pyFAI is not a dependency on macOS Intel (no wheel for Python 3.14)")
 class TestPyFAI(unittest.TestCase):
     def test_geometry(self):
         """Every orientation: anri's imported pixels are pyFAI's calc_pos_zyx (t_3, -t_2, t_1), and pyFAI's own

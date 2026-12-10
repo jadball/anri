@@ -688,7 +688,10 @@ def _dty_at(omega: jax.Array, row: dict) -> jax.Array:
     uniformly in time (theory page, intensity: int-dty-motion).
     """
     om = nearest_omega(omega, row["omega_mid"])
-    f = jnp.clip(jnp.searchsorted(row["omega_edges"], om) - 1, 0, row["omega_sorted"].shape[0] - 1)
+    # scan_unrolled, not the default while loop: the beam fold calls this inside its Newton loop under vmap, and XLA
+    # in JAX 0.4.30 (Python 3.9) segfaults compiling that nested loop. Same index, so the same result.
+    i = jnp.searchsorted(row["omega_edges"], om, method="scan_unrolled")
+    f = jnp.clip(i - 1, 0, row["omega_sorted"].shape[0] - 1)
     return row["dty_sorted"][f] + row["dty_rate_sorted"][f] * (om - row["omega_sorted"][f])
 
 
