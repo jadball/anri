@@ -216,7 +216,7 @@ def stage_prepare(
     y0: float | None = None, omega_range: tuple = (0.0, 180.0), omega_step: float = 0.05,
     dty_step: float | None = None, margin: float = 3.0, density: float = 1.0, det_shape: tuple | None = None,
     tth_max: float | None = None, absorption: bool = True, mu: float | dict | None = None, mu_map: str | None = None,
-    mask: bool = True, distortion: bool = True, command: str | None = None, log: Callable = print,
+    command: str | None = None, log: Callable = print,
 ) -> str:  # fmt: skip
     """Turn a map and an instrument into everything the renderer needs, without rendering.
 
@@ -313,14 +313,6 @@ def stage_prepare(
         A ``.npy`` file of the sample's attenuation coefficients instead, e.g. from an absorption tomography: [n, n]
         (1 / the units of the map's positions), voxels of the map's voxel size, reconstruction order, centred on the
         rotation axis (:func:`anri.geom.scan.recon_positions`)
-    mask
-        Record nothing on the pixels the detector's ``mask`` masks (module gaps, beamstop, bad pixels), after the
-        point spread and before the cut and the group rule (theory page "What the detector records", "Simulated
-        data"). False: every pixel is measured, and the assemble stage writes the parameter file without the mask
-    distortion
-        Render on the raw pixels through the detector's distortion (``spatial``), as a measured detector records
-        them (:ref:`theory_detector_spatial`). False: on ideal pixels, and the assemble stage writes the parameter
-        file without the distortion
     command, log
         The command line, if run from one, and where progress goes
 
@@ -387,14 +379,13 @@ def stage_prepare(
         log("detector: a Gaussian point spread, no wing (give psf_wing, or the detector's psf wing)")
     if sensor is None:
         log("detector: a thin sensor, no depth kernel (give sensor, or the detector's sensor)")
-    good, spatial, geometry_text, det_resolved = _detector(geometry, pars_file, det_shape, mask, distortion, log)
+    good, spatial, det_resolved = _detector(geometry, det_shape, log)
     options = {"map_file": os.path.abspath(map_file), "pars_file": os.path.abspath(pars_file), "instrument": instrument,
                "omega": omega, "dty": dty, **asked, "beam_z": beam_z, "layer": layer,
                "pol_factor": pol_factor, "omega_range": list(omega_range), "omega_step": omega_step,
                "dty_step": dty_step, "margin": margin, "density": density, "tth_max": tth_max,
                "scan_dataset": None if scan_dataset is None else os.path.abspath(scan_dataset),
                "absorption": absorption, "mu": [f"{k}={v}" for k, v in mu.items()] if isinstance(mu, dict) else mu,
-               "mask": mask, "distortion": distortion,
                "mu_map": None if mu_map is None else os.path.abspath(mu_map),
                "remap": None if not remap else [f"{k}={v}" for k, v in remap.items()]}  # fmt: skip
     table = io_phases.parse(phases)
@@ -518,8 +509,8 @@ def stage_prepare(
     os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
     with h5py.File(out, "w") as h:
         write_provenance(h, "prepare", None, options, resolved, command)
-        if geometry_text is not None:  # the geometry's parameter file, merged (without what is not rendered)
-            h["provenance"].attrs["geometry_file"] = geometry_text
+        if geometry["text"] is not None:  # the geometry's parameter file, merged
+            h["provenance"].attrs["geometry_file"] = geometry["text"]
         io_phases.write(h, loaded)
         write_attrs(h.create_group("pars"), pars)
         write_gonio(h, gonio)
@@ -553,36 +544,31 @@ def stage_prepare(
     return out
 
 
-def _detector(
-    geometry: dict, pars_file: str, det_shape: tuple[int, int], mask: bool, distortion: bool, log: Callable
-) -> tuple[np.ndarray | None, tuple | None, str | None, dict]:
-    """Return the detector as prepare renders it: its measured pixels, its distortion, and its parameter file.
+def _detector(geometry: dict, det_shape: tuple[int, int], log: Callable) -> tuple[np.ndarray | None, tuple | None, dict]:
+    """Return the parameter file's detector as prepare renders it: its measured pixels and its distortion.
 
-    The mask and the distortion are the parameter file's (:func:`anri.io.params.detector_files`), each left out
-    when its option is False; the merged parameter file's text is then written without it, so that it describes the
-    frames. What the parameter file gives that is not modelled (thresholds, ``max_rate``) is logged.
+    Both are the parameter file's (:func:`anri.io.params.detector_files`): a detector without a ``mask`` measures
+    every pixel, one without a distortion (``spatial``) has ideal pixels. What the file gives that is not modelled
+    (thresholds, ``max_rate``) is logged.
 
     Returns
     -------
-    good, spatial, text, resolved
+    good, spatial, resolved
         [n_slow, n_fast] bool, True where a pixel is measured (None: every pixel); (dx, dy) [n_slow, n_fast] float32
-        (None: ideal pixels); the merged parameter file; and what prepare records of them
+        (None: ideal pixels); and what prepare records of them
     """
     import anri.io.params as io_params
     from anri.io.imaged11 import read_mask
 
-    files = io_params.detector_files({**geometry, "spatial": geometry["spatial"] if distortion else None,
-                                      "mask": geometry["mask"] if mask else None})  # fmt: skip
-    good, spatial, dropped = None, None, []
+    files = io_params.detector_files(geometry)
+    good, spatial = None, None
     if files["mask"]:
         good = read_mask(files["mask"])
         if good.shape != det_shape:
             msg = f"the detector's mask {files['mask']} has shape {good.shape}, the detector {det_shape}"
             raise ValueError(msg)
-        log(f"detector: mask {files['mask']}, {1 - good.mean():.1%} of the pixels masked record nothing")
-    elif geometry["mask"]:
-        dropped.append("mask")
-        log(f"detector: its mask {geometry['mask']} is not applied (mask off): every pixel is measured")
+        log(f"detector: mask {files['mask']}, {np.count_nonzero(~good) / good.size:.1%} of the pixels masked record "
+            "nothing")  # fmt: skip
     else:
         log("detector: no mask in the parameter file: every pixel is measured")
     if files["spatial"] is not None:
@@ -591,9 +577,6 @@ def _detector(
             msg = f"the detector's distortion ({files['spatial_source']}) has shape {spatial[0].shape}, the detector {det_shape}"
             raise ValueError(msg)
         log(f"detector: rendered on the raw pixels through its distortion ({files['spatial_source']})")
-    elif geometry["spatial"] is not None:
-        dropped.append("spatial")
-        log("detector: rendered on ideal pixels (distortion off), not through its distortion")
     else:
         log("detector: no distortion in the parameter file: ideal pixels")
     resp = geometry["response"]
@@ -601,18 +584,9 @@ def _detector(
     if unmodelled:
         log(f"detector: {', '.join(unmodelled)} not modelled (thresholds only through the point spread; no counting "
             "losses, no saturation)")  # fmt: skip
-    text = geometry["text"]
-    if dropped:  # the parameter file the frames follow: without what was not rendered
-        loaded = io_params.load(pars_file)
-        name = geometry["detector"]
-        for k in dropped:
-            del loaded["tables"]["detector"][name][k]
-        prefixes = tuple(f"detector.{name}.{k}" for k in dropped)
-        loaded["origins"] = {k: v for k, v in loaded["origins"].items() if not k.startswith(prefixes)}
-        text = io_params.merged_text(loaded)
-    resolved = {"mask_file": files["mask"] or "", "masked_fraction": 0.0 if good is None else float(1 - good.mean()),
+    resolved = {"mask_file": files["mask"], "masked_fraction": 0.0 if good is None else np.count_nonzero(~good) / good.size,
                 "spatial_source": files["spatial_source"]}  # fmt: skip
-    return good, spatial, text, resolved
+    return good, spatial, resolved
 
 
 def load_prepare(path: str) -> dict:
@@ -772,8 +746,7 @@ def stage_assemble(
 
     Writes ``{analysisroot}/{sample}/{sample}_{dataset}/{sample}_{dataset}_sparse.h5`` and ``_dataset.h5`` (refusing
     to overwrite a sparse file), and ``{analysisroot}/pars/``: ``geometry.toml``, the anri parameter file it was
-    rendered with (what anri's stages read; without the mask or distortion if prepare left them out), and, for
-    ImageD11's tools, its geometry, one ``.par`` per phase and ``pars.json``. The DataSet names the detector's mask
+    rendered with (what anri's stages read), and, for ImageD11's tools, its geometry, one ``.par`` per phase and ``pars.json``. The DataSet names the detector's mask
     and, as ``e2dx.edf`` and ``e2dy.edf``, the distortion maps the frames were rendered through.
 
     Parameters

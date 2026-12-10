@@ -448,9 +448,8 @@ nothing. The mask acts after the point spread (light spread onto a masked pixel 
 the group rule: a masked pixel is never kept (:eq:`rec-recorded`), so a spot cut by a module gap loses its pixels
 there, and the groups on either side are judged without them, as :math:`a_q = 0` on masked pixels in
 :eq:`rec-animal`. :func:`anri.simulate.stages.write_rendered_rows` drops the masked cells before the draws; each
-count is drawn from its own cell's key, so dropping a cell changes no other count. The prepare stage's ``mask`` and
-``distortion`` options render an ideal detector instead (no mask, ideal pixels), and the assemble stage then writes
-the parameter file without them, so that every reader of the dataset sees the detector its frames follow.
+count is drawn from its own cell's key, so dropping a cell changes no other count. A parameter file without a mask
+or a distortion simulates a detector without them: the frames always follow the file the dataset is assembled with.
 
 For tests that need a fixed file, ``noise="round"`` writes :math:`\operatorname{round}(\lambda_p)` through the same
 cut and group rule. That is neither a realisation nor :math:`\operatorname{E}[r_p]`: a cell of :math:`\lambda = 1.4`
