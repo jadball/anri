@@ -55,9 +55,12 @@ which); its distortion files may be corner maps one larger each way than the det
 corners' mean); an interlaced fly scan's frames are read over their own omega ranges, from the scan's
 `<motor>_trig` and `_delta` counters; and a box beam's single rotation fits the grains' heights (`--heights`). Run
 the rotation twice (the second from the first's parameter file: its indexing at the better geometry), and the
-detector stage with `--likelihood quasi`. A box beam's shadow along the beam is not in the detector model: its spots
-are wider across the beam than the model can be, the point spread and path length absorb it, and the fit is only a
-check there, not a measurement of the point spread.
+detector stage with `--likelihood quasi`. In a box beam, give the block's `[beam] profile = "box"` and `size` (the
+slits that cut it: on TDXRD slit 7's gaps `s7hg`, `s7vg` in the scan's positioners, slit 8 a little wider; ask the
+human which defined it): the crystal is then fitted as a box, wholly lit (its edges and orientation in place of the
+path length), the convergence held. Check the log's line on how far the crystal reaches against the beam's flat top:
+a crystal cut by the slits is outside the model. Without `profile = "box"`, a box beam's spots are wider across the
+beam than a chord can make them, and the fit cannot converge.
 
 ## Parameter files by tier
 

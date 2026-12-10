@@ -652,7 +652,10 @@ def stage_detector(
     window of raw frames and pixels and rendered there (:func:`anri.fwd.render.render_peaks`), and all are fitted
     together (:func:`anri.calib.detector.fit_spots`): the bandwidth, both convergences, the point spread (a core, a
     wing and its fraction) and the crystal's path length along the beam at each omega (any shape: the sd of the
-    sources along the beam, at ``knots`` omegas). The sensor's kernel is given (the detector's
+    sources along the beam, at ``knots`` omegas). In a box beam (the parameter file's ``[beam] profile = "box"``, with
+    its ``size``) the whole crystal is lit: it is a box of fitted edges and orientation instead, the convergence is
+    held (the source's angular size, which moves no spot measurably), and the stage checks that the fitted crystal
+    stays inside the beam's flat top (theory page, detector: :eq:`det-box`). The sensor's kernel is given (the detector's
     ``sensor``), the crystal's orientation spread taken as zero. The spots are fitted twice: all of them, then those
     whose predicted instantaneous peak rate (:func:`anri.calib.detector.peak_rate`) is inside the counter's linear
     range (``max_rate``), or, for an integrating detector, whose predicted brightest cell is below ``max_value``; the
@@ -670,9 +673,11 @@ def stage_detector(
         An anri parameter file (``.toml``): the detector's distortion, mask, sensor and ``max_rate``, and the start
         of the beam's spreads and point spread. Required
     size
-        The crystal's rough size along the beam, um: the start of its path length (fitted). Required
+        The crystal's rough size along the beam, um: the start of its path length (fitted), or in a box beam of each
+        of its edges. Required
     knots
-        Omegas, evenly over the scan, at which the path length is fitted (linear in its log between them)
+        Omegas, evenly over the scan, at which the path length is fitted (linear in its log between them); not in a
+        box beam
     likelihood
         The pixels' noise: "poisson", a photon counter's counts; "quasi", an integrating detector's ADU (e.g. a
         Frelon), by the quasi-likelihood of a variance linear in the mean (theory page, detector: "An integrating
@@ -762,6 +767,20 @@ def stage_detector(
         if h in held and resp.get(key) is None:
             msg = f"hold {h}: the parameter file has no {key} to hold"
             raise ValueError(msg)
+    # a box beam lights the whole crystal: a box of fitted edges, not a chord (det-box); its convergence, the source's
+    # angular size, moves no spot measurably, so it is held (the optics table's, else detector.BOX_CONVERGENCE)
+    box = resp.get("profile") == "box"
+    if box and one_convergence:
+        msg = "a box beam holds the convergence (det-box): one_convergence does not apply"
+        raise ValueError(msg)
+    if box and resp.get("size") is None:
+        msg = "a box beam needs its size ([beam] size, (h, v) um): the stage checks the crystal is wholly inside it"
+        raise ValueError(msg)
+    if box and "convergence" not in held:
+        held = (*held, "convergence")
+        log("a box beam: the crystal a box of fitted edges (det-box), the convergence held at "
+            + (f"the optics table's {resp['convergence']}" if resp.get("convergence") else
+               f"{detector.BOX_CONVERGENCE:g} rad, the source's angular size"))  # fmt: skip
     files = io_params.detector_files(g)
     with h5py.File(source, "r") as h:
         pars = {k: float(v) for k, v in h["geometry"].attrs.items() if k != "lattice_scale"}
@@ -798,9 +817,9 @@ def stage_detector(
         raise ValueError(msg)
     for key, default in (("bandwidth", "1e-3 FWHM"), ("convergence", "(6e-5, 6e-5) rad"), ("psf", "0.15 px"),
                          ("psf_wing", "(0.1, 1.3 px)")):  # fmt: skip
-        if not resp.get(key):
+        if not resp.get(key) and not (box and key == "convergence"):  # a box beam's: logged above
             log(f"start: no {key} in the parameter file, {default}")
-    conv = resp.get("convergence") or (6e-5, 6e-5)
+    conv = resp.get("convergence") or ((detector.BOX_CONVERGENCE,) * 2 if box else (6e-5, 6e-5))
     psf_w = resp.get("psf_wing") or (0.1, 1.3)
     start = {"bandwidth": (resp.get("bandwidth") or 1e-3) / 2.3548, "ky": conv[0], "kz": conv[1],
              "core": resp.get("psf") or 0.15, "wing": psf_w[1], "fraction": psf_w[0],
@@ -858,7 +877,8 @@ def stage_detector(
         gr = [{**x, "use": None if use is None else u, "counts": detector.quasi_counts(x["counts"], *ab)}
               for x, u in zip(groups, use or [None] * len(groups))]  # fmt: skip
         log(label + (f" (variance {ab[0]:.4g} mu + {ab[1]:.4g} ADU^2)" if quasi else ""))
-        r = detector.fit_spots(gr, crystal, geom, row, det_shape, start, knots, max_iter, one_convergence, held, log)
+        r = detector.fit_spots(gr, crystal, geom, row, det_shape, start, knots, max_iter, one_convergence, held, log,
+                               box=box)  # fmt: skip
         r["variance"], r["variance_se"] = ab, (0.0, 0.0)
         if quasi:  # back to ADU: the model, each spot's intensity (per unit of the rendered shape) and background
             for x in r["groups"]:
@@ -893,25 +913,38 @@ def stage_detector(
             f"misfits them): the second fit keeps {ab[0]:.4g} mu + {ab[1]:.4g}")  # fmt: skip
         ab2 = ab
     res = fit(use, "below max_value" if quasi else "below max_rate", ab2)
+    reach = None
+    if box:  # the model holds while the beam's flat top holds the whole crystal at every spot's omega (det-box)
+        om_all = np.concatenate([np.asarray(x["omega"]) for x in groups])
+        reach = detector.box_reach(centre, res["axes"] * res["size"][None, :], om_all, geom["frame"], dty).max(0)
+        top = (np.asarray(resp["size"]) - (resp.get("fwhm") or 0.0)) / 2
+        log(f"the crystal reaches {reach[0]:.1f} um across the beam horizontally and {reach[1]:.1f} um vertically, "
+            f"the beam's flat top {top[0]:.1f} and {top[1]:.1f} um"
+            + ("" if np.all(reach <= top) else ": WARNING: beyond it, the model (a crystal wholly lit) does not hold"))
     resolved = {"dataset_file": prov["resolved"]["dataset_file"], "masterfile": ds["masterfile"], "scan": scan,
                 "parfile": parfile, "detector": g["detector"], "detector_mask": files["mask"],
                 "spatial_correction": files["spatial_source"], "sensor": list(resp["sensor"]),
                 ("max_value" if quasi else "max_rate"): limit,
                 "exposure": exposure, "step": step, "swept": swept, "frame_ranges": ranges is not None, "dty": dty,
-                "start": start, "hold": list(held), "optics": resp.get("optics")}  # fmt: skip
+                "start": start, "hold": list(held), "optics": resp.get("optics"), "box": box,
+                **({"box_reach": [float(x) for x in reach], "beam_size": list(resp["size"])} if box else {})}  # fmt: skip
+    shared = (*detector.SHARED[:6], *(("rod", "size") if box else ("length",)))
     with h5py.File(out, "w") as hf:
         write_provenance(hf, "detector", source, options, resolved, command)
         for name, r in (("fit", res), ("fit_all", all_fit)):
             gg = hf.create_group(name)
-            for k in detector.SHARED:
+            for k in shared:
                 gg.attrs[k], gg.attrs[k + "_se"], gg.attrs[k + "_se_robust"] = r[k], r[k + "_se"], r[k + "_se_robust"]
-            gg.attrs["knots"] = r["knots"]
+            if box:
+                gg.attrs["axes"] = r["axes"]
+            else:
+                gg.attrs["knots"] = r["knots"]
             if quasi:
                 gg.attrs["variance"], gg.attrs["variance_se"] = r["variance"], r["variance_se"]
             gg.attrs["nll"], gg.attrs["n_spots"], gg.attrs["converged"] = r["nll"], r["n_spots"], r["converged"]
             gg.attrs["stop"], gg.attrs["decrement"], gg.attrs["rounding"] = r["stop"], r["decrement"], r["rounding"]
             gg.attrs["decrement_all"] = r["decrement_all"]
-            gg.attrs["step_left"] = np.array(list(r["step_left"].values()))  # standard errors: the first six of SHARED, then each knot
+            gg.attrs["step_left"] = np.array(list(r["step_left"].values()))  # standard errors: SHARED[:6], then knots or rod, size
             gg["correlation"], gg["correlation_robust"] = r["correlation"], r["correlation_robust"]
         for name, gr, a, b, rate, u in zip(names, groups, all_fit["groups"], res["groups"], rates, use):
             sg = hf.create_group(f"spots/{name}")
@@ -922,8 +955,8 @@ def stage_detector(
             wg["counts"] = gr["counts"].astype(np.float32)
             wg["good"] = gr["good"]
             wg["lam"] = np.where(np.isfinite(b["lam"]), b["lam"], a["lam"]).astype(np.float32)
-    write_results(out, {**{k: res[k] for k in detector.SHARED}, **{f"{k}_se": res[f"{k}_se"] for k in detector.SHARED},
-                        **{f"{k}_se_robust": res[f"{k}_se_robust"] for k in detector.SHARED},
+    write_results(out, {**{k: res[k] for k in shared}, **{f"{k}_se": res[f"{k}_se"] for k in shared},
+                        **{f"{k}_se_robust": res[f"{k}_se_robust"] for k in shared},
                         "bandwidth_fwhm": 2.3548 * res["bandwidth"], "n_spots": res["n_spots"],
                         "n_spots_all": all_fit["n_spots"],
                         **({"variance": list(res["variance"]), "variance_se": list(res["variance_se"])} if quasi else {})})  # fmt: skip
@@ -1240,7 +1273,8 @@ def _response_groups(detector_file: str, prov: dict, start: dict, detector: str 
                 ["core", "wing", "fraction"]),
     }  # fmt: skip
     groups = [{"name": t, "quantities": qs, "correlation": sub(c)} for f, (t, qs, c) in families.items() if f not in hold]
-    held = [f"{families[f][0]}.{q}" for f in hold for q in families[f][1]]
+    # a box beam without optics held its convergence at a constant (detector.BOX_CONVERGENCE), not a file's value
+    held = [f"{families[f][0]}.{q}" for f in hold for q in families[f][1] if not (f == "convergence" and optics is None)]
     held += [f"{det}.sensor.absorption", f"{det}.sensor.thickness"]
     # the rotation's geometry, which the fit used: in the parameter file, from that rotation
     rotation = prov["source"]

@@ -22,6 +22,7 @@ from tests.theory.common import (
     agree,
     evaluate,
     is_zero,
+    skew,
     tol,
     vec,
 )
@@ -858,3 +859,63 @@ def test_deviance_code():
     print(f"float32: worst {worst:.3g} eps32 s; old form {old_worst:.3g} eps32 |lam - n|")
     assert worst <= 1.3
     assert old_worst > 1e5
+
+
+def test_box_moments():
+    """det-box: the box crystal's covariance Q diag(a)^2 Q^T / 12 and fourth cumulant -sum a_i^4 (q_i . d)^4 / 120,
+    from the uniform density on [-1/2, 1/2]^3; on a detector normal to the beam, M M^T = (I + t t^T) / p^2; and 4
+    Gauss-Legendre points per edge integrate every power up to 7 exactly."""
+    u = sp.Symbol("u", real=True)
+    m = [sp.integrate(u**k, (u, -sp.Rational(1, 2), sp.Rational(1, 2))) for k in range(9)]  # the uniform's moments
+    a = sp.symbols("a1:4", positive=True)
+    r = vec("r")
+    Q = sp.eye(3) + 2 / (1 + (r.T * r)[0]) * (skew(r) + r * r.T - (r.T * r)[0] * sp.eye(3))  # any rotation (rod_to_mat)
+    E = Q * sp.diag(*a)
+    cov = E * sp.diag(m[2], m[2], m[2]) * E.T  # independent edges' coordinates, mean m[1] = 0
+    assert m[1] == 0 and m[2] == sp.Rational(1, 12)
+    assert is_zero(cov - Q * sp.diag(*[x**2 for x in a]) * Q.T / 12)
+    # the fourth cumulant: from the cumulant generating function log E exp(s c u) of each edge's term, which add
+    s, c = sp.symbols("s c", real=True)
+    K = sp.series(sp.log(sp.sinh(s * c / 2) / (s * c / 2)), s, 0, 6).removeO()
+    assert is_zero(K.coeff(s, 4) * sp.factorial(4) + c**4 / 120)
+    assert is_zero(m[4] - 3 * m[2] ** 2 + sp.Rational(1, 120))  # the same from the moments
+    # M M^T: m(d) of det-spot-move with A = p [y, z], n = x, k = (kx, ky, kz)
+    p, kx, ky, kz = sp.symbols("p k_x k_y k_z", positive=True)
+    A = p * sp.Matrix([[0, 0], [1, 0], [0, 1]])
+    n, k = sp.Matrix([1, 0, 0]), sp.Matrix([kx, ky, kz])
+    Ap = (A.T * A).inv() * A.T
+    M = sp.Matrix.hstack(*[Ap * (d - k * (n.T * d)[0] / (n.T * k)[0]) for d in sp.eye(3).columnspace()])
+    t = sp.Matrix([ky / kx, kz / kx])
+    assert is_zero(M * M.T - (sp.eye(2) + t * t.T) / p**2)
+    # Gauss-Legendre, 4 points on [-1/2, 1/2]: exact to degree 7, not 8
+    x = sp.Symbol("x")
+    nodes = sp.solve(sp.legendre(4, x), x)
+    w = [2 / ((1 - z**2) * sp.diff(sp.legendre(4, x), x).subs(x, z) ** 2) for z in nodes]
+    for kk in range(9):
+        quad = sum(wi / 2 * (zi / 2) ** kk for wi, zi in zip(w, nodes))
+        assert is_zero(quad - m[kk]) == (kk <= 7)
+
+
+def test_box_nodes_code():
+    """det-box's code: the nodes' weighted mean, covariance and fourth cumulant along a direction against the box's
+    (the 4-point rule is exact for them: test_box_moments), in float64."""
+    from anri.calib.detector import box_nodes
+    from anri.maths.rotation import rod_to_mat
+
+    centre, rod, size = np.array([3.0, -11.0, 2.0]), np.array([0.2, -0.4, 0.3]), np.array([100.0, 80.0, 120.0])
+    axes = np.asarray(rod_to_mat(np.array([0.1, 0.0, -0.2])))
+    with float64():
+        pos, w = (np.asarray(x, np.float64) for x in box_nodes(jnp.asarray(centre), jnp.asarray(rod),
+                                                               jnp.asarray(np.log(size)), jnp.asarray(axes)))
+        Q = np.asarray(rod_to_mat(jnp.asarray(rod))) @ axes
+    E = Q * size[None, :]
+    scale = (np.abs(centre).max() + size.sum()) ** 2  # the largest product on the path
+    n = 3 * 64  # each sum of 64 terms of a few products (Higham's gamma_k)
+    np.testing.assert_allclose(w.sum(), 1.0, rtol=0, atol=64 * EPS)
+    d = pos - centre
+    np.testing.assert_allclose(w @ pos, centre, **tol(np.sqrt(scale), n))
+    np.testing.assert_allclose((w[:, None] * d).T @ d, E @ E.T / 12, **tol(scale, n))
+    v = np.array([0.3, -0.5, 0.81]) / np.linalg.norm([0.3, -0.5, 0.81])
+    y = d @ v
+    k4 = w @ y**4 - 3 * (w @ y**2) ** 2
+    np.testing.assert_allclose(k4, -np.sum((size * (Q.T @ v)) ** 4) / 120, **tol(scale**2, n))

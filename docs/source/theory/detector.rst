@@ -825,6 +825,55 @@ pixel² at 75 µm pixels, 0.6% of a core of 0.1 pixel's variance. The nodes carr
 order :math:`2Q - 1` (Gauss-Legendre's exactness for polynomials of that degree): with Q = 4 the box's mean,
 variance :math:`L^2/12` and fourth moment (``tests/theory/test_detector.py::test_spot_move``).
 
+**A crystal in a box beam.** A box beam (``[beam] profile = "box"``: slits of ``size`` (h, v) and no focusing optics,
+on ID11's TDXRD slit 7, with slit 8 a little wider) wider than the crystal lights all of it at every omega, so the
+width across the beam is the crystal's, not the beam's: a 100 µm crystal spreads its light over :math:`100/46.2 =
+2.2` pixels of the Frelon in every direction. The sources are uniform over the crystal, a rectangular box fixed in
+the sample frame:
+
+.. math::
+    :label: det-box
+
+    \vec{x}(\vec{u}) = \vec{c} + \matr{Q}\operatorname{diag}(\vec{a})\,\vec{u}, \quad \vec{u} \in [-\tfrac12, \tfrac12]^3,
+    \qquad
+    \operatorname{Cov}(\vec{x}) = \tfrac{1}{12}\,\matr{Q}\operatorname{diag}(\vec{a})^2\matr{Q}^{\mathsf{T}},
+    \qquad
+    \matr{M}\matr{M}^{\mathsf{T}} = \frac{\matr{I} + \vec{t}\vec{t}^{\mathsf{T}}}{p^2},
+    \qquad
+    \kappa_4(\vec{d} \cdot \vec{x}) = -\frac{1}{120}\sum_i a_i^4 (\vec{q}_i \cdot \vec{d})^4,
+
+**Definition:** :math:`\vec{c}` is the crystal's centre (the rotation's fit), :math:`\matr{Q}` its edges' directions
+:math:`\vec{q}_i` (a Rodrigues vector, fitted, times the start's), :math:`\vec{a}` its edges' lengths (fitted, by
+their logarithms); :math:`\matr{M} = [\vec{m}(\hat{x}), \vec{m}(\hat{y}), \vec{m}(\hat{z})]` how far a spot moves
+per unit a source moves (:eq:`det-spot-move`), on a detector normal to the beam with pixels of side :math:`p` and the
+ray's direction :math:`\hat{k}`, :math:`\vec{t} = (k_y, k_z)/k_x` (:math:`|\vec{t}| = \tan 2\theta`). These replace
+the chord's nodes in :eq:`det-fit`; the rest of it is unchanged.
+
+So a cube of edge :math:`a` spreads every spot by :math:`a^2/12p^2` (0.39 px² for 100 µm on the Frelon) in every
+direction on the detector, whatever its orientation, and by :math:`a^2\tan^2 2\theta/12p^2` more along the radius. A
+chord has only the radial term, :math:`(L^2/12)(\tan 2\theta/p)^2`. Fitted to a box beam's spots, it puts the rest in
+the point spread's core and in the chord: on the Frelon Si rotation (2θ of 4-19°) the core came out 1.18 pixels, the
+chord 250-900 µm, the bandwidth fell to :math:`10^{-8}` and the convergences ran to zero, none converging, the
+convergences ~300 standard errors from where the fit wanted them. The orientation :math:`\matr{Q}` of a cube is not
+in its covariance, only in its fourth cumulants (:math:`-a^4/120` along an edge, :math:`-a^4/360` along a body
+diagonal), so it is weakly determined, the edges well. Its nodes are the product of :math:`4` Gauss-Legendre points
+on each edge, 64 per spot: exact for every moment up to order 7 in each edge.
+
+The model holds while the beam's flat top holds the whole crystal: at every spot's omega, every corner within
+:math:`(\mathrm{size} - \mathrm{fwhm})/2` of the beam's centre across it (the lab's :math:`y` and :math:`z` at the
+spot's dty). The stage checks the fitted box and warns where it does not; a crystal cut by the slits is outside the
+model. Without focusing optics, the convergence is the source's angular size seen from the sample: a source of tens of
+µm at ~96 m, ~1 µrad or less. That moves a spot by < 0.2 µm on a detector 183 mm away (< 0.005 pixel of 46 µm)
+and widens it in omega by < 1 % of the bandwidth's term, which no fit measures: the stage holds it at the optics
+table's value, or at :math:`10^{-6}` rad without one (any value below ~5 µrad gives the same spots to 0.02 pixel).
+Fitted as a logarithm, it would run to zero without converging. Absorption across the crystal is left out: 100 µm
+of Si at 54 keV absorbs ~1 % (an attenuation length of ~1 cm).
+
+**Proof:** ``tests/theory/test_detector.py::test_box_moments`` (the box's covariance and fourth cumulant, and
+:math:`\matr{M}\matr{M}^{\mathsf{T}}`), ``tests/theory/test_detector.py::test_box_nodes_code``.
+
+**Code:** :func:`anri.calib.detector.box_nodes`.
+
 The fit is Fisher scoring: the Poisson information :math:`\sum_c \partial_p\lambda_c\,\partial_q\lambda_c /
 \lambda_c` from one forward Jacobian of every window, a Levenberg-Marquardt damping of each block's diagonal, and each
 spot's own parameters eliminated by the Schur complement (a spot's cells depend on the shared parameters and its own
@@ -899,7 +948,7 @@ than :math:`1.3\,\epsilon_{32}\,s_c`,
 up to :math:`10^7\,\epsilon_{32}\,|\lambda_c - n_c|`
 (``tests/theory/test_detector.py::test_deviance_code``).
 
-It starts with each spot's own parameters alone, the shared ones held (their starts are rough, and a joint step from
+Each spot's omega offset starts in the frame holding most of its light where its prediction falls outside that frame: a spot crossing within one frame lights that frame alone, and while the model's light is in another frame (or a gap between an interlaced scan's frames) the offset has no gradient. It starts with each spot's own parameters alone, the shared ones held (their starts are rough, and a joint step from
 there moves the shared ones to make up for the spots'); that warm start stops at a gain below 1 or after 30 steps, as
 the joint fit moves every spot's parameters too.
 
