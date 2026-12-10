@@ -911,6 +911,7 @@ def stage_detector(
             gg.attrs["nll"], gg.attrs["n_spots"], gg.attrs["converged"] = r["nll"], r["n_spots"], r["converged"]
             gg.attrs["stop"], gg.attrs["decrement"], gg.attrs["rounding"] = r["stop"], r["decrement"], r["rounding"]
             gg.attrs["decrement_all"] = r["decrement_all"]
+            gg.attrs["step_left"] = np.array(list(r["step_left"].values()))  # standard errors: the first six of SHARED, then each knot
             gg["correlation"], gg["correlation_robust"] = r["correlation"], r["correlation_robust"]
         for name, gr, a, b, rate, u in zip(names, groups, all_fit["groups"], res["groups"], rates, use):
             sg = hf.create_group(f"spots/{name}")
