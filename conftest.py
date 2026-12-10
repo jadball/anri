@@ -21,6 +21,11 @@ os.environ.setdefault("JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS", "0")  # the 
 # no size limit: with one, every write lists the whole cache (~13 us a file), and the tests write thousands of small
 # programs; with a CI cache of tens of thousands of files that made some tests 10-100x slower
 os.environ.setdefault("JAX_COMPILATION_CACHE_MAX_SIZE", "-1")
+# pytest-xdist: one numba cache per worker. ImageD11's numba functions cache their machine code beside the package, and
+# workers reading it while another writes it abort in LLVM (CI, issue #88); numba reads this when it is imported
+_worker = os.environ.get("PYTEST_XDIST_WORKER")
+if _worker:
+    os.environ.setdefault("NUMBA_CACHE_DIR", os.path.join(tempfile.gettempdir(), f"anri-numba-cache-{_user}-{_worker}"))
 
 import anri.utils
 
