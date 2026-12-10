@@ -138,8 +138,11 @@ jobs:
       # compiled code starts warm; bump CACHE_PREFIX to start from an empty one. Keys name the branch (a PR's head
       # branch). main's latest cache is restored first and the branch's own on top, into one folder, so a branch
       # whose last run stopped part way still has every program main compiled.
-      # XLA:CPU may key its programs by the host CPU, and the runners vary (Intel and AMD seen): a cache from another
-      # CPU model would miss. Each model keeps its own caches.
+      # A program compiled on one CPU does not run on another: XLA:CPU compiles for the host's features, and the runners
+      # vary (Intel Xeon 6975P, AMD EPYC 9V74 and 7763 in one PR). Current XLA records the features and recompiles a
+      # program whose features the host lacks; JAX 0.4.30 (Python 3.9) does not check, so it could run one and fail on
+      # an illegal instruction. --xla_cpu_max_isa=AVX2 does not make them portable: Intel's AVX-VNNI, GFNI etc. stay.
+      # So each CPU model keeps its own caches, and its first run is cold.
       - name: CPU model for the cache key
         if: matrix.task.name == 'Test'
         run: |
