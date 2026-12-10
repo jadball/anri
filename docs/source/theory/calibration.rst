@@ -334,6 +334,22 @@ detector across the beam), and a sample at the beam's height is then predicted :
 narrower than it (the silicon cube in a focused beam) scatters at the beam's height: its height is held at 0, and only
 its position across the axis is free.
 
+**Where the axis is.** dty moves the axis, and every origin with it, across the beam: with dty fixed, its offset
+from y0 is a constant lab shift of every origin, which only the beam centre takes up (:eq:`cal-origin-gauge`), so
+a single rotation cannot fix y0 either. Anri's choice puts the axis on the beam, at the scan's own dty reading
+:math:`d`, unless the parameter file gives y0:
+
+.. math::
+    :label: cal-rot-y0
+
+    y_0 = d \quad \text{(the parameter file's } y_0 \text{ where it gives one)}.
+
+**Definition:** anri's gauge for a single rotation. It must be chosen, not left at 0: the gauge is exact for a
+shift the beam centre can take up, but a stage's reading is often far from its zero. ID11's TDXRD ``diffty`` reads
+14.3039 mm with the axis in the beam; with y0 = 0 every origin would be 14 mm off the beam, the start would match no
+peak, and the beam centre would move some 310 pixels of 46.2 µm to take it up. At NSCOPE ``dty`` reads 0 and the two
+choices agree. The rotation's file stores the y0 used as the ``dty`` stage's offset, which the detector stage reads.
+
 **The fit.** Each grain's rotation and position across the axis (five numbers) are its own block, eliminated as in
 :eq:`cal-schur`. The heights are coupled by the choice above, so they are free numbers of the shared system (one per
 grain but the last, whose height is minus their sum), with the geometry. A calibrant frees the wavelength, any other
@@ -355,7 +371,8 @@ What is left out
 ----------------
 
 - **Wedge, chi and y0** stay as they were indexed. A trend of the residuals against :math:`\omega` or dty points to
-  them. For a single rotation y0 is part of the gauge (:eq:`cal-origin-gauge`): it moves only the beam centre.
+  them. For a single rotation y0 is part of the gauge (:eq:`cal-origin-gauge`): it moves only the beam centre, and
+  is the scan's dty reading where the parameter file gives none (:eq:`cal-rot-y0`).
 - **Detector distortion** is not fitted: the pixels and peaks are corrected by ImageD11's spatial correction first.
 - **Parallax in the rings**: each pixel's :math:`2\theta` is seen from the lab origin. A large sample widens the
   rings, and the scan's fit, which models where each peak scatters from, then corrects what is left.

@@ -669,6 +669,11 @@ def _select(peaks: dict, m: dict, ubi: np.ndarray, pars: dict, tol: float, clip:
     """
     ok = (m["err"] < tol) & (m["weight"] > 0)
     sel = np.flatnonzero(ok)
+    if not len(sel):
+        msg = (f"no peak within {tol:g} of a reflection of a grain (median {np.median(m['err']):.2f}): the starting "
+               "geometry is too far off (the beam centre, the detector's orientation, y0), or the peaks are not this "
+               "map's")  # fmt: skip
+        raise ValueError(msg)
     d, valid = residuals({k: v[sel] for k, v in peaks.items()}, {k: v[sel] for k, v in m.items()}, ubi, pars)
     branch = np.argmin(np.abs(d[..., 2]), 1)  # each reflection diffracts at two omegas: the nearer one
     key = np.stack([m["orient"][sel], *m["hkl"][sel].T.astype(int), branch, peaks["row"][sel]], 1)

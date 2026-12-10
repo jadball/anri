@@ -263,7 +263,8 @@ def stage_rotation(
     the strongest of each ring (``ImageD11.peakselect.select_ring_peaks_by_intensity``) by ``ImageD11.indexing.do_index``
     (needs ImageD11). Each grain, at the reference lattice, then has its rotation and centre fitted with the geometry
     (:func:`anri.calib.fit.calibrate_grains`), and its lattice freed with the geometry fixed for the strain left.
-    Wedge and chi stay the parameter file's.
+    Wedge and chi stay the parameter file's; y0 too, or, where it gives none, the scan's dty reading (:eq:`cal-rot-y0`:
+    the axis on the beam, a gauge that moves only the beam centre).
 
     Parameters
     ----------
@@ -388,7 +389,16 @@ def stage_rotation(
     ubi = np.linalg.inv(U @ B)
     log(f"indexed {len(found)} grains from {strong.nrows} strong peaks")
 
-    pars0 = fit.base_pars(g["pars"], g["gonio"], 0.0)
+    dty_read = np.unique(np.asarray(ds["dty"], float))
+    if g["y0"] is not None:
+        y0, why = float(g["y0"]), f"the parameter file's ({dty} offset)"
+    elif len(dty_read) == 1:  # a gauge (cal-rot-y0): the axis on the beam at the scan's dty
+        y0, why = float(dty_read[0]), f"the scan's {dty} reading: the axis taken on the beam"
+    else:
+        msg = f"{source} reads {len(dty_read)} values of {dty} and {parfile} gives no y0: give its {dty} offset"
+        raise ValueError(msg)
+    log(f"y0 {y0:.6g} um, {why}")
+    pars0 = fit.base_pars(g["pars"], g["gonio"], y0)
     t0 = np.zeros((len(ubi), 3))
     log("start (" + parfile + "): " + ", ".join(f"{k} {pars0[k]:.7g}" for k in free))
     res = fit.calibrate_grains(pk, ubi, t0, pars0, tuple(free), tuple(tols), n_iter, clip, extra_rounds, heights,
@@ -411,7 +421,7 @@ def stage_rotation(
 
     resolved = {"dataset_file": os.path.abspath(source), "peaks_file": pks_file, "parfile": parfile,
                 "phase": phase, "phase_file": loaded[phase]["file"], "space_group": sg, "lattice": lpars.tolist(),
-                "instrument": instrument, "omega": omega, "dty": dty, "n_grains": len(ubi),
+                "instrument": instrument, "omega": omega, "dty": dty, "y0": y0, "n_grains": len(ubi),
                 "n_strong": int(strong.nrows), **{f"start_{k}": pars0[k] for k in fit.GEOMETRY}}  # fmt: skip
     m = res["matched"]
     with h5py.File(out, "w") as h:
@@ -421,7 +431,7 @@ def stage_rotation(
         for k, v in fit.imaged11_pars(res["pars"], wedge, 0.0).items():
             gg.attrs[k] = v
         gg.attrs["lattice_scale"] = res["pars"]["lattice"]
-        write_gonio(h, g["gonio"])
+        write_gonio(h, {**g["gonio"], "offsets": {**g["gonio"]["offsets"], dty: -y0}})  # the y0 used, as dty's offset
         h["free"] = np.array(free, dtype="S")
         h["cov"], h["sig"], h["ubi"], h["t"] = res["cov"], res["sig"], res["ubi"], res["t"]
         h["strain"], h["n_peaks"] = E, st["n_peaks"]
@@ -737,7 +747,8 @@ def stage_detector(
     gonio = read_gonio(source)
     dty = float(np.median(m["dty"]))
     ell, thick = resp["sensor"]
-    geom = io.geom_from_pars(pars, gonio, 0.0, 0.0, 0.0, 0.0, 1e4, 1.0, sensor=(1 / ell, thick))
+    y0 = float(prov["resolved"].get("y0", 0.0))  # the rotation's (0 in a file from before it was recorded)
+    geom = io.geom_from_pars(pars, gonio, y0, 0.0, 0.0, 0.0, 1e4, 1.0, sensor=(1 / ell, thick))
     if files["spatial"] is not None:
         geom["spatial"] = files["spatial"]
     scan = ds["scans"][0]

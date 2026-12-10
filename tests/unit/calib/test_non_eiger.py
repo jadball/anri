@@ -1,0 +1,177 @@
+"""The rings and rotation stages on a detector that is not ID11's Eiger (issue #85): ID11's Frelon at TDXRD.
+
+A small Frelon-like detector: 46.2 um pixels, the orientation (1, 0, 0, -1), a distortion of pixels given as EDF maps
+of its corners (one larger each way than the detector, as ID11 writes the Frelon's spline), and TDXRD's goniometer,
+whose ``diffty`` reads 14.3039 mm with the axis in the beam. The rings stage fits a powder image, the rotation stage a
+crystal's peaks in an interlaced scan (a forward pass, then a return pass between its frames). The detector's ADU
+offset and noise are the segmentation's (not built here: issue #85, item 2), so the image is offset-free and the
+peaks are centroids.
+"""
+
+from __future__ import annotations
+
+import os
+import tempfile
+import unittest
+
+import fabio
+import h5py
+import jax
+import jax.numpy as jnp
+import numpy as np
+
+from anri.calib import fit, rings
+from anri.io import params
+from anri.io import phases as io_phases
+
+jax.config.update("jax_enable_x64", True)
+
+CIF = os.path.join(os.path.dirname(__file__), "..", "..", "data", "cif")
+N = 512  # pixels each way
+TRUE = {"distance": 80000.0, "y_center": 251.3, "z_center": 262.7, "tilt_x": -0.004, "tilt_y": 0.0025,
+        "tilt_z": 0.001, "wavelength": 0.22928}  # fmt: skip
+DTY = 14303.9  # um: TDXRD's diffty with the axis in the beam
+SHIFT = (-3.04, 1.30)  # the corners' mean displacement, pixels (slow, fast): the Frelon 36's
+
+
+def _corner_maps() -> tuple[np.ndarray, np.ndarray]:
+    """(C_f, C_s) [N + 1, N + 1]: a taper's corners, displaced by SHIFT plus a gentle gradient."""
+    i, j = np.mgrid[0 : N + 1, 0 : N + 1].astype(np.float64)
+    return SHIFT[1] + 2e-3 * (i - N / 2), SHIFT[0] + 1.5e-3 * (j - N / 2)
+
+
+def _write_files(d: str, start: dict) -> str:
+    """The distortion's EDF corner maps and a parameter file for TDXRD's Frelon at the geometry ``start``."""
+    cf, cs = _corner_maps()
+    fabio.edfimage.edfimage(cf).write(os.path.join(d, "dx.edf"))
+    fabio.edfimage.edfimage(cs).write(os.path.join(d, "dy.edf"))
+    path = os.path.join(d, "start.toml")
+    with open(path, "w") as f:
+        f.write(f'''[gonio]
+instrument = "ESRF_ID11_TDXRD"
+omega = "diffrz"
+dty = "diffty"
+
+[beam]
+wavelength = {{ value = {start["wavelength"]}, unit = "angstrom", source = "set" }}
+
+[detector.frelon3]
+shape = [{N}, {N}]
+orientation = [1, 0, 0, -1]
+pixel_size = {{ value = [46.2, 46.2], unit = "um", source = "nominal" }}
+
+[detector.frelon3.pose]
+distance = {{ value = {start["distance"]}, unit = "um", source = "nominal" }}
+centre = {{ value = [{start["z_center"]}, {start["y_center"]}], unit = "px", source = "set" }}
+tilts = {{ value = [{start["tilt_x"]}, {start["tilt_y"]}, {start["tilt_z"]}], unit = "rad", source = "set" }}
+
+[detector.frelon3.spatial]
+kind = "edf"
+file = ["dx.edf", "dy.edf"]
+
+[phases]
+CeO2 = "{os.path.join(CIF, "CeO2.cif")}"
+Si = "{os.path.join(CIF, "Si.cif")}"
+''')
+    return path
+
+
+def _pars(g: dict, values: dict, y0: float | None = None) -> dict:
+    """The fit's parameters at ``values`` (and the goniometer at y0, for a rotation)."""
+    pars = {**g["pars"], **values}
+    return fit.base_pars(pars) if y0 is None else fit.base_pars(pars, g["gonio"], y0)
+
+
+def _raw(sc: np.ndarray, fc: np.ndarray, dx: np.ndarray, dy: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Raw centroids whose corrected position (the nearest pixel's map, as read_peaks corrects) is (sc, fc)."""
+    s, f = sc.copy(), fc.copy()
+    for _ in range(20):
+        i = np.clip(np.round(s).astype(int), 0, N - 1)
+        j = np.clip(np.round(f).astype(int), 0, N - 1)
+        s, f = sc - dy[i, j], fc - dx[i, j]
+    return s, f
+
+
+class TestFrelon(unittest.TestCase):
+    def test_rings(self):
+        """A CeO2 powder image on the Frelon (its rings at the distorted pixels): from a start 3% off in distance and
+        6 pixels off in centre, the rings stage returns to the geometry."""
+        from anri.calib.stages import stage_rings
+
+        start = dict(TRUE, distance=TRUE["distance"] * 1.03, y_center=TRUE["y_center"] + 6.0,
+                     z_center=TRUE["z_center"] - 4.0, tilt_x=0.0, tilt_y=0.0, tilt_z=0.0)  # fmt: skip
+        with tempfile.TemporaryDirectory() as d:
+            parfile = _write_files(d, start)
+            g = params.load_geometry(parfile)
+            dx, dy = params.detector_files(g)["spatial"]
+            s, f = np.mgrid[0:N, 0:N].astype(np.float64)
+            p = {k: jnp.float64(v) for k, v in _pars(g, TRUE).items()}
+            tth = np.asarray(rings.pixel_tth_eta(jnp.asarray((s + dy).ravel()), jnp.asarray((f + dx).ravel()), p)[0])
+            lat = io_phases.load({"CeO2": os.path.join(CIF, "CeO2.cif")}, lambda _: None)["CeO2"]
+            ds = rings.ring_ds(np.asarray(lat["lattice"]), int(lat["space_group"]), TRUE["wavelength"], 20.0)
+            ring_tth = np.degrees(2 * np.arcsin(ds * TRUE["wavelength"] / 2))
+            image = sum(1000.0 * np.exp(-0.5 * ((tth - t) / 0.01) ** 2) for t in ring_tth).reshape(N, N)
+            image += np.random.default_rng(0).normal(0.0, 5.0, image.shape)
+            fabio.edfimage.edfimage(image.astype(np.float32)).write(os.path.join(d, "ceo2.edf"))
+            out = stage_rings(os.path.join(d, "ceo2.edf"), os.path.join(d, "r.h5"), parfile=parfile, phase="CeO2",
+                              threshold=20.0, max_shift=20.0, log=lambda _: None)  # fmt: skip
+            with h5py.File(out, "r") as h:
+                got = dict(h["geometry"].attrs)
+        self.assertLess(abs(got["distance"] / TRUE["distance"] - 1), 1e-4)
+        self.assertLess(abs(got["y_center"] - TRUE["y_center"]), 0.05)  # pixels
+        self.assertLess(abs(got["z_center"] - TRUE["z_center"]), 0.05)
+        for k in ("tilt_y", "tilt_z"):  # tilt_x moves no ring
+            self.assertLess(abs(got[k] - TRUE[k]), 2e-4, k)
+
+    def test_rotation(self):
+        """A Si crystal turned once at TDXRD (diffty 14.3039 mm), its frames interlaced, on the Frelon: from a start a
+        little off, the rotation stage returns to the geometry, y0 taken as the scan's diffty (cal-rot-y0)."""
+        from anri.calib.stages import stage_rotation
+        from anri.crystal.lattice import lpars_to_B
+        from anri.maths.rotation import random_rotations
+
+        start = dict(TRUE, distance=TRUE["distance"] * 1.001, y_center=TRUE["y_center"] + 0.3, tilt_x=0.0)
+        with tempfile.TemporaryDirectory() as d:
+            parfile = _write_files(d, start)
+            g = params.load_geometry(parfile, "ESRF_ID11_TDXRD", "diffrz", "diffty")
+            dx, dy = params.detector_files(g)["spatial"]
+            lat = io_phases.load({"Si": os.path.join(CIF, "Si.cif")}, lambda _: None)["Si"]
+            ubi = np.linalg.inv(random_rotations(1, np.random.default_rng(3))[0] @ lpars_to_B(np.asarray(lat["lattice"])))
+            h = np.stack(np.meshgrid(*[np.arange(-7, 8)] * 3, indexing="ij"), -1).reshape(-1, 3)
+            fcc = np.all(h % 2 == h[:, :1] % 2, 1) & np.any(h != 0, 1) & ((h.sum(1) % 4 != 2) | (h % 2 == 1).all(1))
+            h = h[fcc & (np.linalg.norm(h @ np.linalg.inv(ubi).T, axis=1) < 1.3)].astype(float)
+            pars = jax.tree_util.tree_map(jnp.float64, _pars(g, TRUE, DTY))
+            c, ok = fit._predict(jnp.asarray(np.repeat(ubi[None], len(h), 0)), jnp.zeros((len(h), 3)),
+                                 jnp.asarray(h), jnp.full(len(h), DTY), pars)  # fmt: skip
+            c = np.asarray(c).reshape(-1, 3)[np.repeat(np.asarray(ok), 2)]
+            c = c[(c[:, 0] > 5) & (c[:, 0] < N - 5) & (c[:, 1] > 5) & (c[:, 1] < N - 5)]
+            # interlaced frames of 0.1 degree: the forward pass at 0.05, 0.25, ..., the return pass back between them
+            fwd = np.arange(1800) * 0.2 + 0.05
+            omega = np.concatenate([fwd, (fwd + 0.1)[::-1]])
+            frm = np.argmin(np.abs(((c[:, 2:3] - omega[None]) + 180) % 360 - 180), 1)
+            s_raw, f_raw = _raw(c[:, 0], c[:, 1], dx, dy)
+            sI = np.full(len(c), 10**6)  # int64 as ImageD11 writes: the centroids rounded to 1e-6 pixels
+            pks = os.path.join(d, "pks.h5")
+            with h5py.File(pks, "w") as hf:
+                hf["pks2d/glabel"] = np.arange(len(c))
+                hf["pks2d/pk_props"] = np.stack([np.full(len(c), 20), sI, np.round(s_raw * sI), np.round(f_raw * sI), frm]).astype(np.int64)
+            dset = os.path.join(d, "si_rot_dataset.h5")
+            with h5py.File(dset, "w") as hf:
+                hf.attrs.update({"dtymotor": "diffty", "omegamotor": "diffrz", "pksfile": pks, "detector": "frelon3"})
+                hf["ybincens"], hf["ybinedges"], hf["obinedges"] = [DTY / 1e3], [DTY / 1e3 - 0.01, DTY / 1e3 + 0.01], [0.0, 360.0]
+                hf["dty"], hf["omega"] = np.full((1, len(omega)), DTY / 1e3), omega[None]
+            logged: list = []
+            out = stage_rotation(dset, os.path.join(d, "rot.h5"), parfile=parfile, phase="Si", heights=False,
+                                 log=logged.append)  # fmt: skip
+            with h5py.File(out, "r") as hf:
+                got, free = dict(hf["geometry"].attrs), [x.decode() for x in hf["free"][()]]
+                err = dict(zip(free, np.sqrt(np.diag(hf["cov"][()]))))
+                offset = float(hf["gonio/offsets"].attrs["diffty"])
+        self.assertIn(f"y0 {DTY:.6g} um", "\n".join(logged))
+        self.assertEqual(offset, -DTY)  # the y0 used, stored for the detector stage
+        for k in ("distance", "y_center", "z_center", "tilt_x", "tilt_y", "tilt_z", "wavelength"):
+            self.assertLess(abs(got[k] - TRUE[k]), 5 * err[k], k)
+
+
+if __name__ == "__main__":
+    unittest.main()
