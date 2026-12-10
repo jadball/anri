@@ -253,7 +253,7 @@ def stage_prepare(
         and no attenuation (warned)
     convergence
         (horizontal, vertical) standard deviation of the beam's direction, rad, set by the focusing optics
-        (default: the parameter file's ``[beam] convergence``; one of the two is needed)
+        (default: the lens's ``[optics.<name>] convergence`` in the parameter file; one of the two is needed)
     bandwidth
         FWHM of d(lambda) / lambda (default: ``[beam] bandwidth``; one is needed)
     profile
@@ -284,7 +284,7 @@ def stage_prepare(
     sensor
         (absorption length, thickness) of the detector's sensor, um: each spot is smeared outward by where its
         photons stop (``geom["sensor"]``), e.g. (111, 750) for 750 um of CdTe at 43.6 keV. Default: the detector's
-        ``sensor``, else none (logged)
+        ``sensor`` table (``absorption``, ``thickness``), else none (logged)
     pol_factor
         Degree of horizontal polarisation (default: the parameter file's ``[beam] polarisation``; one is needed)
     y0

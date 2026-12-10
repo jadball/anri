@@ -72,34 +72,6 @@ class TestLength(unittest.TestCase):
             np.testing.assert_allclose((w[0] * (d @ u) ** 2).sum(), L**2 / 12, rtol=1e-12)
 
 
-class TestParameterMap(unittest.TestCase):
-    def test_fixed_and_tied(self):
-        """_parameter_map: a fixed parameter starts at its value and has no column; one convergence ties ky to kz;
-        a bad name, a value out of range, or one of a tied pair fixed, is refused."""
-        theta0 = np.log(np.array([1e-4, 1e-5, 4e-5, 0.2, 1.0, 0.25, 10.0, 20.0]))
-        theta0[5] = np.log(0.25 / 0.75)
-        t, P = detector._parameter_map(theta0, False, {})
-        np.testing.assert_array_equal(P, np.eye(8))
-        t, P = detector._parameter_map(theta0, False, {"bandwidth": 3e-4, "fraction": 0.5})
-        self.assertEqual(P.shape, (8, 6))
-        np.testing.assert_array_equal(P[[0, 5]], 0.0)
-        self.assertAlmostEqual(t[0], np.log(3e-4))
-        self.assertAlmostEqual(t[5], 0.0)
-        t, P = detector._parameter_map(theta0, True, {})
-        self.assertEqual(P.shape, (8, 7))
-        np.testing.assert_array_equal(P[1], P[2])
-        self.assertAlmostEqual(t[1], np.log(2e-5))  # the geometric mean
-        t, P = detector._parameter_map(theta0, True, {"ky": 1e-6, "kz": 2e-6})
-        self.assertEqual(P.shape, (8, 6))
-        np.testing.assert_array_equal(P[1:3], 0.0)
-        self.assertAlmostEqual(t[2], np.log(2e-6))  # each its own value, not their mean
-        for bad in ({"length": 10.0}, {"core": -1.0}, {"fraction": 1.0}):
-            with self.assertRaises(ValueError):
-                detector._parameter_map(theta0, False, bad)
-        with self.assertRaises(ValueError):
-            detector._parameter_map(theta0, True, {"ky": 1e-6})
-
-
 class TestPhotonTransfer(unittest.TestCase):
     def test_recovers_slope_and_intercept(self):
         """photon_transfer: residuals of variance a mu + b over a range of means give (a, b) back within their stated
@@ -138,6 +110,25 @@ class TestOmegaSpread(unittest.TestCase):
         ok = np.isfinite(a)
         np.testing.assert_allclose(zero[ok], 0.0, atol=1e-12)
         np.testing.assert_allclose(b[ok], 2 * a[ok], rtol=1e-9)
+
+
+class TestHold(unittest.TestCase):
+    def test_parametrisation(self):
+        """theta = theta0 + P dphi: a held value has no fitted parameter (its row of P is zero, so a step leaves it at
+        its start), every other one has its own; one convergence ties ky and kz to one."""
+        n = len(detector.SHARED) - 1 + 3  # the six spreads and three knots
+        P = detector.parametrisation(n)
+        np.testing.assert_array_equal(P, np.eye(n))
+        for hold, rows in (({"psf", "bandwidth"}, [0, 3, 4, 5]), ({"convergence"}, [1, 2])):
+            P = detector.parametrisation(n, hold=tuple(sorted(hold)))
+            self.assertEqual(P.shape, (n, n - len(rows)))
+            np.testing.assert_array_equal(P[rows], 0.0)
+            free = [i for i in range(n) if i not in rows]
+            np.testing.assert_array_equal(P[free], np.eye(len(free)))  # the rest fitted as before
+        P = detector.parametrisation(n, one_convergence=True, hold=("psf",))
+        np.testing.assert_array_equal(P[1], P[2])  # ky and kz one parameter
+        np.testing.assert_array_equal(P[3:6], 0.0)
+        self.assertEqual(P.shape, (n, n - 1 - 3))
 
 
 class TestSolve(unittest.TestCase):

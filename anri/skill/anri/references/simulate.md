@@ -24,7 +24,8 @@ that. It assumes no orientation spread and one strain per grain, so use it only 
 function's; `--params <file.toml>` gives them too, as with the indexer: its `[gonio]` instrument and roles, its
 `[phases]`, the file itself as `<pars>` if it has `[beam]` or `[detector]`, and each stage's table (`[prepare]`,
 `[render]`, `[assemble]`); the command line wins over it. The beam and the detector are never assumed: prepare takes
-`[beam]`'s `bandwidth`, `convergence`, `profile`, `size` and `fwhm` and the detector's `shape`, `psf` and `sensor`
+`[beam]`'s `bandwidth`, `profile`, `size` and `fwhm`, the lens's `[optics.<name>]` `convergence` and the detector's
+`shape`, `psf` and `sensor` (`thickness`, `absorption`)
 from the parameter file (theory page "Parameters", "The beam and the detector's response"), or the options below,
 and refuses to run without one it needs. An ImageD11 file holds none of them: give the options.
 
@@ -32,7 +33,7 @@ and refuses to run without one it needs. An ImageD11 file holds none of them: gi
 
 | Stage | Option | Look at | Function (`anri.simulate.diagnostics`; plot in `anri.simulate.plots`) |
 |---|---|---|---|
-| prepare | `--convergence`, `--bandwidth`, `--beam-fwhm` | the beamline's optics (`[beam]`): ask the human (see [physics](physics.md)). Convergence: Al CRLs ~8e-5 rad, Si nanolenses ~1.5e-4, both H and V; no focusing optics, the source's size seen from the sample (~6e-7, 2e-7 rad at ID11). The bandwidth depends on the monochromator's crystal section and the energy (at ID11 ~1.25e-3 FWHM at 72 keV, 0.7-0.9e-3 at 54 keV): ask the human for the experiment's value (no anri stage fits it yet; the omega moments of a Si rotation determine it, `det-split`); don't use the nominal 2e-3. The beam's FWHM across dty: measured per experiment | |
+| prepare | `--convergence`, `--bandwidth`, `--beam-fwhm` | the beamline's optics (`[optics.<name>]`, `[beam]`): ask the human (see [physics](physics.md)). Convergence: Al CRLs ~8e-5 rad, Si nanolenses ~1.5e-4, both H and V; no focusing optics, the source's size seen from the sample (~6e-7, 2e-7 rad at ID11). The bandwidth depends on the monochromator's crystal section and the energy (at ID11 ~1.25e-3 FWHM at 72 keV, 0.7-0.9e-3 at 54 keV): ask the human for the experiment's value (no anri stage fits it yet; the omega moments of a Si rotation determine it, `det-split`); don't use the nominal 2e-3. The beam's FWHM across dty: measured per experiment | |
 | prepare | `--psf`, `--psf-wing`, `--sensor` | the detector: a photon-counting CdTe is a sharp core plus a wing of ~1 px (fluorescence counted when the lower threshold, about half the photon energy, is below the Cd / Te K lines), and a thick sensor smears spots outward. Measured on isolated spots of an undeformed crystal (`python -m anri.calib detector`, written as the detector's `psf` by `python -m anri.calib params`); Eiger2 CdTe, 750 um, at 43.6 keV: `--psf 0.29 --psf-wing 0.32 1.28 --sensor 111 750`. Ask the human for the energy and detector | |
 | prepare | `--profile`, `--beam-size` | the experiment (`[beam]` `profile` and `size`): `gaussian` scans rows of dty (scanning 3DXRD); `box` lights the sample through slits, one rotation at y0, cubes for a 3D map (DCT), its edges blurred by `--beam-fwhm`. Ask the human for the slits | |
 | prepare | `--beam-z`, `--layer` | part of a 3D map: `--beam-z` centres a box beam lower than the map (with `--beam-size`) at that height, and only the layers it reaches are read; `--layer` renders one layer alone as a 2D map (e.g. a slice of a 3D phantom in a pencil beam). A 3D TensorMap whose grains each have one UBI renders grain by grain | `anri.simulate.stages.map_layers` |

@@ -328,6 +328,13 @@ class TestChain(unittest.TestCase):
             self.assertEqual(read_provenance(calib_file)["stage"], "calib")
 
 
+def _toml(path: str) -> dict:
+    from anri.io import params
+
+    with open(path, "rb") as f:
+        return params.tomllib.load(f)
+
+
 class TestWriteCif(unittest.TestCase):
     def test_pars_write_the_phase_cif(self):
         """pars writes the phase's CIF, from the text the stage recorded, with its lattice scaled by the fitted scale."""
@@ -365,8 +372,10 @@ class TestWriteCif(unittest.TestCase):
         self.assertTrue(parfile.endswith("pars.json"))
 
     def test_write_params(self):
-        """A ring fit as a parameter file: its pose and wavelength as groups (su, correlation, what it held), the whole
-        geometry from ImageD11's start, and only the groups, on a base, from an anri start; read back, its geometry."""
+        """Calibrations written by tier (stand-in calibration files, nothing fitted): each group in a new variant of its
+        tier's file, with its su, correlation, partners and held values (their fits); from ImageD11's start the whole
+        geometry; a detector fit's bandwidth, convergence and psf to the beam, optics and detector at the energy, and
+        with hold only the rest, holding the first's; read back, its geometry."""
         import os
         import tempfile
 
@@ -379,34 +388,44 @@ class TestWriteCif(unittest.TestCase):
 
         free = ["distance", "y_center", "z_center", "wavelength"]
         cov = np.diag([4.0, 1e-4, 4e-4, 1e-10])
-        cov[0, 3] = cov[3, 0] = 1.6e-5  # distance with wavelength: not written (two tables)
+        cov[0, 3] = cov[3, 0] = 1.6e-5  # distance with wavelength: not written (two tiers)
         cov[1, 2] = cov[2, 1] = 1e-4 * 0.5 * 2  # y and z centres, correlation 0.5
         pars = {**TRUE, "chi": 0.03}  # a ring fit keeps ImageD11's chi: anri's lab turns it into the tilt_x
         with tempfile.TemporaryDirectory() as tmp:
             start = io.write_pars(os.path.join(tmp, "start"), TRUE, {})
 
-            def rings_file(name: str, parfile: str) -> str:
+            def calib_file(name: str, parfile: str, stage: str = "rings", fit_free: list = free) -> str:
                 path = os.path.join(tmp, name)
                 with h5py.File(path, "w") as h:
-                    write_provenance(h, "rings", None, {}, {"parfile": parfile, "phase": "Si", "space_group": 227,
-                                                            "lattice": [5.43] * 3 + [90.0] * 3})  # fmt: skip
+                    write_provenance(h, stage, None, {}, {"parfile": parfile, "phase": "Si", "space_group": 227,
+                                                          "lattice": [5.43] * 3 + [90.0] * 3})  # fmt: skip
                     g = h.create_group("geometry")
                     for k, v in {**pars, "lattice_scale": 1.0}.items():
                         g.attrs[k] = v
-                    h["free"] = np.array(free, dtype="S")
-                    h["cov"] = cov
+                    h["free"] = np.array(fit_free, dtype="S")
+                    idx = [free.index(k) for k in fit_free]
+                    h["cov"] = cov[np.ix_(idx, idx)]
                 return path
 
-            first = rings_file("a_rings.h5", start)
+            def path(name: str) -> str:
+                return os.path.join(tmp, name)
+
+            first = calib_file("a_rings.h5", start)
             with self.assertRaises(ValueError):
-                write_params(first, os.path.join(tmp, "x.toml"))  # ImageD11's start: the detector is named
-            whole = write_params(first, os.path.join(tmp, "a.toml"), "eiger")
+                write_params(first, path("x.toml"))  # ImageD11's start: the detector is named
+            whole = write_params(first, path("a.toml"), "eiger")
+            fid = read_provenance(first)["id"]
+            # no tier files to start from: one per tier beside it, and a.toml the rest of ImageD11's geometry on them
+            self.assertEqual(sorted(_toml(path("a_setup.toml"))), ["detector"])
+            self.assertEqual(sorted(_toml(path("a_beam.toml"))), ["beam"])
+            self.assertEqual(_toml(whole)["base"], ["a_setup.toml", "a_beam.toml"])
             tables = params.load(whole)["tables"]
             pose = tables["detector"]["eiger"]["pose"]
-            self.assertEqual(pose["group"]["fitted"], os.path.abspath(first))
-            self.assertEqual(pose["group"]["id"], read_provenance(first)["id"])
-            self.assertEqual(pose["group"]["held"], ["detector.eiger.pose.tilts[0]", "detector.eiger.pose.tilts[1]",
-                                                     "detector.eiger.pose.tilts[2]"])  # fmt: skip
+            self.assertEqual((pose["group"]["fitted"], pose["group"]["id"]), (os.path.abspath(first), fid))
+            self.assertEqual(pose["group"]["partners"], ["beam.wavelength"])
+            self.assertEqual(tables["beam"]["group"]["partners"],
+                             ["detector.eiger.pose.distance", "detector.eiger.pose.centre", "detector.eiger.pose.tilts"])  # fmt: skip
+            self.assertEqual(pose["group"]["held"], {f"detector.eiger.pose.tilts[{i}]": fid for i in range(3)})
             self.assertEqual(pose["distance"]["su"], 2.0)
             self.assertEqual(pose["centre"]["su"], [0.02, 0.01])  # z, y
             self.assertNotIn("su", pose["tilts"])  # held whole
@@ -418,116 +437,99 @@ class TestWriteCif(unittest.TestCase):
             got = params.load_geometry(whole)["pars"]
             _, want = io.gonio_from_pars(pars, nscope(), "rot", "dty")  # chi turned into the tilt_x
             self.assertEqual({k: got[k] for k in TRUE if k not in ("wedge",)}, {k: want[k] for k in TRUE if k != "wedge"})
-            # from that file: only the groups, on it as the base
-            second = rings_file("b_rings.h5", whole)
-            on_top = write_params(second, os.path.join(tmp, "b.toml"))
-            with open(on_top) as f:
-                text = f.read()
-            self.assertIn('base = ["a.toml"]', text)
-            self.assertEqual(sorted(params.tomllib.loads(text)), ["base", "beam", "detector"])
-            self.assertEqual(params.load(on_top)["tables"]["detector"]["eiger"]["pose"]["group"]["fitted"],
-                             os.path.abspath(second))  # fmt: skip
+
+            # from that file: each group a variant of its tier's file, based on it; b.toml on a.toml and the variants
+            second = calib_file("b_rings.h5", whole)
+            on_top = write_params(second, path("b.toml"))
+            self.assertEqual(_toml(on_top)["base"],
+                             ["a.toml", "a_setup_b_rings.toml", "a_beam_b_rings.toml"])  # fmt: skip
+            self.assertEqual(_toml(path("a_setup_b_rings.toml"))["base"], ["a_setup.toml"])
+            loaded = params.load(on_top)
+            self.assertEqual(loaded["tables"]["detector"]["eiger"]["pose"]["group"]["fitted"], os.path.abspath(second))
+            self.assertEqual(len(loaded["files"]), 6)  # a_setup.toml and a_beam.toml read once
             with self.assertRaises(FileExistsError):
-                write_params(second, on_top)
+                write_params(second, path("b2.toml"))  # its variants exist: never overwritten
             from anri.index.stages import _pars_source
 
             self.assertEqual(_pars_source(on_top, print), os.path.abspath(second))  # the histogram's source
+            # the first fit's pose with the second's wavelength: partners from two fits, refused unless accepted
+            with open(path("mixed.toml"), "w") as f:
+                f.write('base = ["a.toml", "a_beam_b_rings.toml"]\n')
+            with self.assertRaisesRegex(ValueError, "detector.eiger.pose.distance was fitted with beam.wavelength"):
+                params.load(path("mixed.toml"))
+            with open(path("accepted.toml"), "w") as f:
+                f.write('base = ["a.toml", "a_beam_b_rings.toml"]\naccept = ["detector.eiger.pose.distance", '
+                        '"beam.wavelength"]\n')  # fmt: skip
+            self.assertEqual(len(params.load(path("accepted.toml"))["accepted"]), 2)
 
-            # a fit of the detector's response, on that file: its point spread as the detector's psf group, the
-            # bandwidth (a FWHM) and convergence as the beam's
-            resp = os.path.join(tmp, "c_detector.h5")
-            fit = {"core": 0.29, "wing": 1.28, "fraction": 0.32, "bandwidth": 3e-4, "ky": 6e-5, "kz": 7e-5}
-            with h5py.File(resp, "w") as h:
-                write_provenance(h, "detector", None, {}, {"parfile": whole, "detector": "eiger",
-                                                           "sensor": [111.0, 750.0]})  # fmt: skip
-                g = h.create_group("fit")
-                for k, v in fit.items():
-                    g.attrs[k], g.attrs[k + "_se"] = v, v / 100
-            psf_file = write_params(resp, os.path.join(tmp, "c.toml"))
-            loaded = params.load(psf_file)["tables"]
-            psf = loaded["detector"]["eiger"]["psf"]
-            self.assertEqual(psf["group"]["held"], ["detector.eiger.sensor"])
-            self.assertEqual({k: params.response(loaded)[k] for k in ("psf", "psf_wing")},
-                             {"psf": 0.29, "psf_wing": (0.32, 1.28)})  # fmt: skip
-            beam = params.response(loaded)
-            self.assertAlmostEqual(beam["bandwidth"], 2.3548 * 3e-4)
-            self.assertEqual(tuple(beam["convergence"]), (6e-5, 7e-5))
-            # the beam's spreads a group beside the calibration's wavelength, which keeps its own
-            fits = {g["fitted"]: sorted(g["quantities"]) for g in params.groups(loaded["beam"])}
-            self.assertEqual(fits[os.path.abspath(resp)], ["bandwidth", "convergence"])
-            self.assertTrue(any("wavelength" in q for q in fits.values()))
-            self.assertIn("pose", loaded["detector"]["eiger"])  # the base's
+            # a rotation on a block naming the sensor and the lens, its wavelength held (the Al rotation's: b's)
+            with open(path("eiger_72keV.toml"), "w") as f:
+                f.write('[detector.eiger.sensor]\nthickness = { value = 750.0, unit = "um", source = "nominal" }\n'
+                        'absorption = { value = 431.0, unit = "um", source = "nominal" }\n')  # fmt: skip
+            with open(path("al_crl.toml"), "w") as f:
+                f.write("[optics.al_crl]\nlenses = 275\n")
+            with open(path("blk.toml"), "w") as f:
+                f.write('base = ["b.toml", "eiger_72keV.toml", "al_crl.toml"]\n')
+            rot = calib_file("c_rotation.h5", path("blk.toml"), "rotation", free[:3])
+            rot_toml = write_params(rot, path("c.toml"))
+            rid, bid = read_provenance(rot)["id"], read_provenance(second)["id"]
+            pose = params.load(rot_toml)["tables"]["detector"]["eiger"]["pose"]
+            self.assertEqual(pose["group"]["partners"], [])
+            self.assertEqual(pose["group"]["held"]["beam.wavelength"], bid)
 
-    def test_write_params_held(self):
-        """A detector fit that held some shared parameters (--fix): they are named in every group's held, written
-        without su (held whole) or with su 0 (one number of a list), and left out of the correlation; a group held whole
-        is not written, and is refused if the start's values are not those the fit held."""
-        import os
-        import tempfile
+            # a detector fit on it: the bandwidth, convergence and psf to the beam, optics and detector at the energy
+            def detector_file(name: str, parfile: str, hold: list) -> str:
+                fit = {"core": 0.29, "wing": 1.28, "fraction": 0.32, "bandwidth": 3e-4, "ky": 6e-5, "kz": 7e-5}
+                with h5py.File(path(name), "w") as h:
+                    write_provenance(h, "detector", rot, {}, {"parfile": parfile, "detector": "eiger",
+                                                              "optics": "al_crl", "hold": hold})  # fmt: skip
+                    g = h.create_group("fit")
+                    for k, v in fit.items():
+                        g.attrs[k], g.attrs[k + "_se"] = v, (0.0 if k in hold else v / 100)
+                    corr = np.eye(7)
+                    corr[1, 3] = corr[3, 1] = -0.75  # ky with the core: not written (two tiers)
+                    corr[0, 1] = corr[1, 0] = 0.4
+                    g["correlation"] = corr
+                return path(name)
 
-        import h5py
+            with self.assertRaisesRegex(ValueError, "give the parameter file written from that rotation"):
+                write_params(detector_file("d0_detector.h5", path("blk.toml"), []), path("d0.toml"))
+            det = detector_file("d_detector.h5", rot_toml, [])
+            det_toml = write_params(det, path("d.toml"))
+            did = read_provenance(det)["id"]
+            self.assertEqual(_toml(det_toml)["base"],
+                             ["c.toml", "a_beam_b_rings_d_detector.toml", "al_crl_d_detector.toml",
+                              "eiger_72keV_d_detector.toml"])  # fmt: skip
+            loaded = params.load(det_toml)["tables"]
+            r = params.response(loaded)
+            self.assertEqual((r["psf"], r["psf_wing"], r["optics"]), (0.29, (0.32, 1.28), "al_crl"))
+            self.assertAlmostEqual(r["bandwidth"], 2.3548 * 3e-4)
+            self.assertEqual(tuple(r["convergence"]), (6e-5, 7e-5))
+            conv = loaded["optics"]["al_crl"]
+            self.assertEqual(conv["lenses"], 275)  # the lens's description, from the file it varies
+            self.assertEqual(conv["group"]["partners"], ["beam.bandwidth", "detector.eiger.psf.core",
+                                                         "detector.eiger.psf.wing", "detector.eiger.psf.fraction"])  # fmt: skip
+            held = conv["group"]["held"]
+            self.assertEqual(held["detector.eiger.sensor.absorption"], {"value": 431.0, "unit": "um", "source": "nominal"})
+            self.assertEqual((held["beam.wavelength"], held["detector.eiger.pose.distance"]), (bid, rid))
+            # the beam's bandwidth a group beside the wavelength, which keeps its own
+            fits = {g["id"]: sorted(g["quantities"]) for g in params.groups(loaded["beam"])}
+            self.assertEqual(fits, {bid: ["wavelength"], did: ["bandwidth"]})
+            names = params.load(det_toml)["origins"]
+            self.assertFalse([n for n in names if n.endswith(".length")])  # the crystal's: never written
 
-        from anri.calib.stages import write_params
-        from anri.io import params
-        from anri.io.provenance import write_provenance
+            # with the point spread and bandwidth held: the convergence alone, holding the first fit's
+            held_fit = detector_file("e_detector.h5", det_toml, ["psf", "bandwidth"])
+            e_toml = write_params(held_fit, path("e.toml"))
+            loaded = params.load(e_toml)["tables"]
+            conv = loaded["optics"]["al_crl"]
+            self.assertEqual(conv["group"]["id"], read_provenance(held_fit)["id"])
+            self.assertEqual(conv["group"]["partners"], [])
+            self.assertEqual({q: conv["group"]["held"][q] for q in ("beam.bandwidth", "detector.eiger.psf.core")},
+                             {"beam.bandwidth": did, "detector.eiger.psf.core": did})  # fmt: skip
+            self.assertEqual(loaded["detector"]["eiger"]["psf"]["group"]["id"], did)
+            self.assertIn(f"fit {did}", params.fits(e_toml))
 
-        base = """[beam]
-bandwidth = { value = 7e-4, unit = "1", source = "set" }
-convergence = { value = [2e-6, 3e-6], unit = "rad", source = "set" }
-[detector.frelon]
-pixel = { value = [46.2, 46.2], unit = "um", source = "nominal" }
-"""
-        fit = {"core": 0.6, "wing": 3.0, "fraction": 0.2, "bandwidth": 7e-4 / 2.3548, "ky": 2e-6, "kz": 3e-6}
-        corr = np.eye(6)
-        corr[3, 4] = corr[4, 3] = 0.4  # core with wing
-        corr[0, 1] = corr[1, 0] = 0.3  # bandwidth with ky
-
-        def detector_file(path: str, fixed: list, values: dict) -> str:
-            with h5py.File(path, "w") as h:
-                write_provenance(h, "detector", None, {}, {"parfile": start, "detector": "frelon",
-                                                           "sensor": [20.0, 40.0]})  # fmt: skip
-                g = h.create_group("fit")
-                for k, v in values.items():
-                    g.attrs[k], g.attrs[k + "_se"] = v, 0.0 if k in fixed else v / 100
-                g.attrs["fixed"] = ",".join(fixed)
-                c = corr.copy()
-                for k in fixed:
-                    i = ["bandwidth", "ky", "kz", "core", "wing", "fraction"].index(k)
-                    c[i, :], c[:, i] = np.nan, np.nan
-                g["correlation"] = c
-            return path
-
-        with tempfile.TemporaryDirectory() as tmp:
-            start = os.path.join(tmp, "start.toml")
-            with open(start, "w") as f:
-                f.write(base)
-            # the bandwidth and kz held: the convergence's ky fitted
-            part = write_params(detector_file(os.path.join(tmp, "a_detector.h5"), ["bandwidth", "kz"], fit),
-                                os.path.join(tmp, "a.toml"))  # fmt: skip
-            t = params.load(part)["tables"]
-            beam = next(g for g in params.groups(t["beam"]) if g["fitted"].endswith("a_detector.h5"))
-            self.assertEqual(beam["held"], ["beam.bandwidth", "beam.convergence[1]"])
-            with open(part) as f:
-                raw = params.tomllib.loads(f.read())
-            self.assertNotIn("su", raw["beam"]["bandwidth"])
-            self.assertEqual(raw["beam"]["convergence"]["su"], [2e-8, 0.0])
-            self.assertEqual(raw["beam"]["correlation"], [[1.0]])  # ky's alone
-            psf = raw["detector"]["frelon"]["psf"]
-            self.assertEqual(psf["group"]["held"], ["detector.frelon.sensor", "beam.bandwidth", "beam.convergence[1]"])
-            np.testing.assert_allclose(psf["correlation"], corr[3:, 3:])
-            # the beam held whole at the start's values: only the point spread written
-            whole = write_params(detector_file(os.path.join(tmp, "b_detector.h5"), ["bandwidth", "ky", "kz"], fit),
-                                 os.path.join(tmp, "b.toml"))  # fmt: skip
-            with open(whole) as f:
-                raw = params.tomllib.loads(f.read())
-            self.assertNotIn("beam", raw)
-            self.assertEqual(raw["detector"]["frelon"]["psf"]["group"]["held"],
-                             ["detector.frelon.sensor", "beam.bandwidth", "beam.convergence"])  # fmt: skip
-            # ... and at other values: refused
-            other = detector_file(os.path.join(tmp, "c_detector.h5"), ["bandwidth", "ky", "kz"],
-                                  {**fit, "bandwidth": 5e-4 / 2.3548})  # fmt: skip
-            with self.assertRaises(ValueError):
-                write_params(other, os.path.join(tmp, "c.toml"))
 
 if __name__ == "__main__":
     unittest.main()

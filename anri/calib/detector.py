@@ -244,38 +244,26 @@ def sandwich(g: np.ndarray, F: np.ndarray, n_shared: int) -> np.ndarray:
     return Sinv @ (u.T @ u) @ Sinv
 
 
-def _parameter_map(theta0: np.ndarray, one_convergence: bool, fixed: dict) -> tuple:
-    """Return the start of the shared parameters and the map P from the fitted ones (theta = theta0 + P dphi).
+# the shared values a fit may hold, by name, as rows of theta (SHARED's order)
+HOLD = {"bandwidth": (0,), "convergence": (1, 2), "psf": (3, 4, 5)}
 
-    One convergence ties ky's log to kz's (both start at their mean); a fixed parameter is set to its value and has no
-    column, so no step moves it.
+
+def parametrisation(n_shared: int, one_convergence: bool = False, hold: tuple = ()) -> np.ndarray:
+    """Return P, the shared parameters theta [n_shared] as P times those fitted: theta = theta0 + P dphi.
+
+    One convergence makes the logs of ky and kz one fitted parameter; each held value (:data:`HOLD`) has no fitted
+    parameter, so a step leaves it at its start.
     """
-    bad = set(fixed) - set(SHARED[:6])
-    if bad:
-        msg = f"cannot fix {sorted(bad)}: only {list(SHARED[:6])}"
-        raise ValueError(msg)
-    if one_convergence and len({"ky", "kz"} & set(fixed)) == 1:
-        msg = "one convergence ties ky to kz: fix both or neither"
-        raise ValueError(msg)
-    out = [k for k, v in fixed.items() if not (0 < v < 1 if k == "fraction" else v > 0)]
-    if out:
-        msg = f"fixed {out} out of range: spreads > 0, the fraction in (0, 1)"
-        raise ValueError(msg)
-    theta0 = np.array(theta0, float)
-    P = np.eye(len(theta0))
+    P = np.eye(n_shared)
     if one_convergence:
-        theta0[1] = theta0[2] = 0.5 * (theta0[1] + theta0[2])
         P[2, 1] = 1.0
         P = np.delete(P, 2, axis=1)
-    for k, v in fixed.items():
-        i = SHARED.index(k)
-        theta0[i] = np.log(v / (1 - v)) if k == "fraction" else np.log(v)
-    held = [SHARED.index(k) for k in fixed]
-    return theta0, (P[:, ~np.any(P[held] != 0, axis=0)] if held else P)
+    rows = [i for h in hold for i in HOLD[h]]
+    return P[:, ~np.any(P[rows] != 0, axis=0)] if rows else P
 
 
 def fit_spots(groups: list, crystal: dict, geom: dict, row: dict, det_shape: tuple, start: dict,
-              knots: int = 25, max_iter: int = 100, one_convergence: bool = False, fixed: dict | None = None,
+              knots: int = 25, max_iter: int = 100, one_convergence: bool = False, hold: tuple = (),
               log: Callable | None = None) -> dict:  # fmt: skip
     """Fit the beam's spreads, the point spread and the crystal's chord to spots in windows of raw frames.
 
@@ -306,11 +294,9 @@ def fit_spots(groups: list, crystal: dict, geom: dict, row: dict, det_shape: tup
         Fit one convergence for both directions (ky = kz, started at their starts' geometric mean): the optics'
         whole-beam spread when a round lens is filled alike in both (theory page, detector: "What the fit
         determines, and what it must be given")
-    fixed
-        Shared parameters held at given values, not fitted: names of :data:`SHARED` but "length", in the units of
-        ``start`` (e.g. the bandwidth and convergences carried over from another detector's fit of the same beam).
-        Their standard errors are 0 and their correlations NaN. With ``one_convergence``, ky and kz are fixed both
-        or neither
+    hold
+        Shared values held at their starts, of :data:`HOLD` ("bandwidth", "convergence", "psf"): fitted on another
+        rotation (theory page, parameters: "Partners and held values"); their standard errors are 0
     max_iter, log
         Fisher-scoring iterations of the joint fit (each one forward Jacobian of every window), after a warm start of
         each spot's own parameters (at most :data:`WARM_ITER`); progress messages
@@ -322,9 +308,9 @@ def fit_spots(groups: list, crystal: dict, geom: dict, row: dict, det_shape: tup
         each knot, at omega "knots" degrees); "correlation" [6 + knots, 6 + knots], of the shared parameters in the fit's
         own parametrisation (logs of the spreads and lengths, the fraction's logit), from the Fisher information at
         the optimum with each spot's parameters profiled out; the same from the sandwich over spots
-        (``<name>_se_robust``, "correlation_robust": :func:`sandwich`, :eq:`det-sandwich`); per group "spots" [n, 5] (:data:`PER_SPOT`, NaN where
-        not used) and "lam" [n, F, S, W] (the model); "nll" (the half deviance: the negative log-likelihood less its
-        saturated value), "n_spots", "converged", "iterations", "fixed" (the names held)
+        (``<name>_se_robust``, "correlation_robust": :func:`sandwich`, :eq:`det-sandwich`); per group "spots" [n, 5]
+        (:data:`PER_SPOT`, NaN where not used) and "lam" [n, F, S, W] (the model); "nll" (the half deviance: the
+        negative log-likelihood less its saturated value), "n_spots", "converged", "iterations"
     """
     log = log or (lambda m: None)
     om = np.asarray(row["omega_sorted"])
@@ -349,8 +335,14 @@ def fit_spots(groups: list, crystal: dict, geom: dict, row: dict, det_shape: tup
                        np.log(start["wing"]), np.log(start["fraction"] / (1 - start["fraction"])),
                        *np.log(np.broadcast_to(start["length"], (knots,)))])  # fmt: skip
     n_shared = len(theta0)
-    fixed = dict(fixed or {})
-    theta0, P = _parameter_map(theta0, one_convergence, fixed)
+    unknown = set(hold) - set(HOLD)
+    if unknown or (one_convergence and "convergence" in hold):
+        msg = f"hold: {sorted(unknown)} not of {sorted(HOLD)}" if unknown else "one_convergence with the convergence held"
+        raise ValueError(msg)
+    # the fitted parameters: theta = theta0 + P dphi; one convergence makes ky's and kz's logs one parameter
+    if one_convergence:
+        theta0[1] = theta0[2] = 0.5 * (theta0[1] + theta0[2])
+    P = parametrisation(n_shared, one_convergence, tuple(hold))
     n_fit = P.shape[1]
     T = np.zeros((n_shared + 5, n_fit + 5))
     T[:n_shared, :n_fit] = P
@@ -448,7 +440,7 @@ def fit_spots(groups: list, crystal: dict, geom: dict, row: dict, det_shape: tup
     se = np.sqrt(np.clip(np.diag(cov), 0, None))
     se_r = np.sqrt(np.clip(np.diag(cov_r), 0, None))
     with np.errstate(invalid="ignore", divide="ignore"):
-        corr = cov / np.outer(se, se)  # NaN for a fixed parameter (0 / 0)
+        corr = cov / np.outer(se, se)  # NaN in a held value's row and column
         corr_r = cov_r / np.outer(se_r, se_r)
     theta = jnp.asarray(theta)
     p = {k: np.asarray(v, np.float64) for k, v in _shared(theta).items()}
@@ -466,10 +458,10 @@ def fit_spots(groups: list, crystal: dict, geom: dict, row: dict, det_shape: tup
         full = np.asarray(lam).reshape(-1, *g["window"])[: g["n"]].copy()
         full[~u] = np.nan
         out["groups"].append({"spots": per, "lam": full})
-    out.update({"correlation": corr, "correlation_robust": corr_r, "nll": nll, "n_spots": int(sum(u.sum() for u in uses)), "converged": converged,
-                "iterations": it, "fixed": sorted(fixed, key=SHARED.index)})  # fmt: skip
+    out.update({"correlation": corr, "correlation_robust": corr_r, "nll": nll,
+                "n_spots": int(sum(u.sum() for u in uses)), "converged": converged, "iterations": it})  # fmt: skip
     log(f"{out['n_spots']} spots: " + ", ".join(f"{k} {out[k]:.4g} ({out[k + '_se']:.2g})" for k in SHARED[:6])
-        + f", length {np.round(out['length'], 1)} um" + (f" ({', '.join(out['fixed'])} fixed)" if fixed else "")
+        + f", length {np.round(out['length'], 1)} um" + (f" ({', '.join(hold)} held)" if hold else "")
         + f"; {'converged' if converged else 'not converged'} after {it} iterations")  # fmt: skip
     return out
 

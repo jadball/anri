@@ -59,6 +59,25 @@ class TestSetup(unittest.TestCase):
         finally:
             jax.config.update("jax_default_matmul_precision", before)
 
+    def test_cache_size_limit(self):
+        """The 2 GB cut of the compile cache, unless JAX_COMPILATION_CACHE_MAX_SIZE is set (each write then lists the
+        whole cache, which made the tests' many small writes slow)."""
+        if "jax_compilation_cache_max_size" not in jax.config.values:
+            self.skipTest("this JAX has no cache size limit")
+        names = ("jax_compilation_cache_dir", "jax_compilation_cache_max_size", "jax_default_matmul_precision")
+        before = {k: jax.config.values[k] for k in names}
+        filelock = mock.patch("importlib.util.find_spec", return_value=object())  # as if filelock were installed
+        try:
+            for env, want in (({}, 2 << 30), ({"JAX_COMPILATION_CACHE_MAX_SIZE": "-1"}, -1)):
+                jax.config.update("jax_compilation_cache_max_size", -1)
+                started = mock.patch("jax._src.xla_bridge.backends_are_initialized", return_value=False)
+                with mock.patch.dict(os.environ, env, clear=True), started, filelock:
+                    anri.utils.setup(cache_dir=before["jax_compilation_cache_dir"] or "unused")
+                self.assertEqual(jax.config.jax_compilation_cache_max_size, want)
+        finally:
+            for k, v in before.items():
+                jax.config.update(k, v)
+
 
 if __name__ == "__main__":
     unittest.main()

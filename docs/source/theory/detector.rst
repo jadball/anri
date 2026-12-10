@@ -655,7 +655,7 @@ model-based one is noise the model does not have (charge shared between pixels, 
 **Anri's rule:** an integrating detector's frames are fitted in ADU by the quasi-likelihood of :eq:`det-quasi`, never
 by Poisson in ADU, nor after dividing by a guessed gain. The fit reports both covariances. The robust one is the
 result's for a parameter many spots carry; where they differ by much more than the model-based one's factor for the
-others, few spots carry it, and neither is to be trusted: hold it (``fix``, :eq:`det-held`) or add the spots that
+others, few spots carry it, and neither is to be trusted: hold it (``hold``, :eq:`det-held`) or add the spots that
 measure it. Its linear range is per pixel and frame, ``max_value`` (ADU), not a rate: the
 first fit leaves out cells at or above it (censored: their information dropped, not their value used), the second
 fits the spots whose predicted brightest cell is below it.
@@ -875,10 +875,10 @@ fraction) and the crystal's path length along the beam at each omega (one conver
 zero. It reports the correlations of its fitted parameters (from the Fisher information of :eq:`det-fit` at the optimum) beside
 their values: a correlation near one means a systematic error in one term has moved the other.
 
-A shared term measured better elsewhere can be held instead (``fix``): the beam's bandwidth carried over from another
-detector's fit of the same beam, or the convergence of an unfocused beam, the source's few µrad, below what the spots
-resolve. **Anri's rule:** a held term is the human's, named with its value in the stage's options and in the parameter
-file's ``held``, and its error is not in the others' standard errors. Near the optimum of the fit with every term
+A shared term measured better elsewhere can be held instead (``hold``), at the parameter file's value: the bandwidth
+and point spread fitted on another rotation at the same energy, or the convergence of an unfocused beam, the source's
+few µrad, below what the spots resolve, set in the parameter file. **Anri's rule:** a held term is the human's, named in
+the stage's options and in the parameter file's ``held``, with the fit its value came from, and its error is not in the others' standard errors. Near the optimum of the fit with every term
 free, :math:`-\log L \approx \tfrac{1}{2}(\vec{\theta} - \hat{\vec{\theta}})^T \matr{\Sigma}^{-1} (\vec{\theta} -
 \hat{\vec{\theta}})` (:math:`\matr{\Sigma}` its covariance, in the fit's parametrisation: the logs of the spreads); holding
 the terms :math:`h` off their optimum by :math:`\vec{\delta}` moves the fitted ones :math:`f` by their regression on them:

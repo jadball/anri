@@ -161,24 +161,25 @@ class TestRawStage(unittest.TestCase):
                                             log=quiet)  # fmt: skip
             d = ix.stages.load_histogram(out)
             sc, n_r, n_k = d["scan"], d["n_rings"], d["scan"]["n_rows"]
-            # the sparse path's binning of the same counts, every pixel a "sparse" pixel
+            # the sparse path's binning of the same counts, every pixel a "sparse" pixel; 40 frames a call, summed on
+            # the device (sums of whole counts: exact in float32 in any order)
+            n_fr, chunk = frames.shape[1], 40
             s, f = np.divmod(np.arange(tth.size), SHAPE[1])
+            s_c, f_c = (jnp.asarray(np.tile(a, chunk), jnp.float32) for a in (s, f))
+            tol = jnp.asarray(d["rings"]["tth_tol"], jnp.float32)
+            rt = jnp.asarray(d["rings"]["tth"], jnp.float32)
             want, want_lit = 0, 0
             b_e, b_o, n_e, n_o = ix.data.scan_bins(sc)
             for k in range(n_k):
-                for j in range(frames.shape[1]):
-                    v = frames[k, j].ravel().astype(np.float32)
-                    om = np.full(tth.size, (j + 0.5) * 360.0 / frames.shape[1], np.float32)
-                    x = ix.data.pixel_angles(jnp.asarray(s, jnp.float32), jnp.asarray(f, jnp.float32),
-                                             jnp.asarray(om), d["geom"])  # fmt: skip
-                    tol = jnp.asarray(d["rings"]["tth_tol"], jnp.float32)
-                    rt = jnp.asarray(d["rings"]["tth"], jnp.float32)
-                    row = jnp.full(tth.size, k, jnp.int32)
-                    want = want + np.asarray(ix.data.histogram(x, jnp.asarray(v), row, rt, tol, sc["om0"], b_e, b_o,
-                                                               n_r, n_e, n_o, n_k))  # fmt: skip
-                    want_lit = want_lit + np.asarray(ix.data.histogram(
-                        x, jnp.asarray(v), row * 0, rt, tol, sc["om0"], sc["b_e"], sc["b_o"], n_r, sc["n_e"],
-                        sc["n_o"], 1))  # fmt: skip
+                row = jnp.full(tth.size * chunk, k, jnp.int32)
+                for j0 in range(0, n_fr, chunk):
+                    v = jnp.asarray(frames[k, j0 : j0 + chunk].reshape(-1), jnp.float32)
+                    om = np.repeat((np.arange(j0, j0 + chunk) + 0.5) * 360.0 / n_fr, tth.size).astype(np.float32)
+                    x = ix.data.pixel_angles(s_c, f_c, jnp.asarray(om), d["geom"])
+                    want = want + ix.data.histogram(x, v, row, rt, tol, sc["om0"], b_e, b_o, n_r, n_e, n_o, n_k)
+                    want_lit = want_lit + ix.data.histogram(x, v, row * 0, rt, tol, sc["om0"], sc["b_e"], sc["b_o"],
+                                                            n_r, sc["n_e"], sc["n_o"], 1)  # fmt: skip
+            want, want_lit = np.asarray(want), np.asarray(want_lit)
             np.testing.assert_array_equal(np.asarray(d["H"]), want)
             np.testing.assert_array_equal(np.asarray(d["H_lit"]), want_lit)
             # exposure: the bin's flux over the median frames per bin (one frame per 1 deg bin here)

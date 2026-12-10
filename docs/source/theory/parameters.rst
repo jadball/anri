@@ -99,20 +99,27 @@ wavelength is not linear: to first order :math:`\sigma_\lambda = \lambda\,\sigma
 
 **Proof:** ``tests/theory/test_parameters.py::test_cov_units``.
 
-The quantities of one fit are a **group**: they are written together, in one table, with their correlation, the
-stage file that fitted them, and what it held fixed:
+The quantities of one fit within one tier (below, "Files and tiers") are a **group**: they are written together, in
+one table, with their correlation, the stage file that fitted them, its groups in other tiers, and what it held fixed:
 
 .. code-block:: toml
 
     [detector.eiger.pose]
-    group = { fitted = "si_0103_calib.h5", id = "4f1c...", held = ["beam.wavelength", "detector.eiger.pose.tilts"] }
+    group = { fitted = "si_0103_calib.h5", id = "4f1c...", partners = ["beam.wavelength"],
+              held = { "detector.eiger.pose.tilts[0]" = "4f1c...", "detector.eiger.sensor.thickness" = { value = 750.0, unit = "um", source = "nominal" } } }
     distance = { value = 148784.06, unit = "um", su = 1.5, source = "fitted" }
     centre = { value = [1121.071, 1065.974], unit = "px", su = [0.01, 0.01], source = "fitted" }
-    correlation = [[1.0, 0.31, -0.12], [0.31, 1.0, 0.05], [-0.12, 0.05, 1.0]]  # distance, centre's two numbers
+    tilts = { value = [-1.43e-3, -1.50e-3, 3.94e-3], unit = "rad", su = [0.0, 2e-5, 2e-5], source = "fitted" }
+    correlation = [...]  # over distance, the centre's two numbers and tilts[1], tilts[2]
 
-The correlation is over the group's free numbers, in the order they are written (a list's in its order); ``held``
-names, by full name, what the fit kept fixed: a quantity, or one number of a list (``detector.eiger.pose.centre[1]``),
-whose ``su`` is then 0 (a quantity held whole has none).
+(A record is one line in the file; it is broken here to be read.) The correlation is over the group's free numbers, in
+the order they are written (a list's in its order).
+
+- ``partners`` names, by full name, the quantities the same fit wrote in groups of other tiers.
+- ``held`` names, by full name, what the fit kept fixed, each with where its value came from: the ``id`` of the fit
+  that made it, or, for a value no fit made, the value itself (``value``, ``unit``, ``source``). A held number of the
+  group's own list (``detector.eiger.pose.tilts[0]``) has the group's own id, and its ``su`` is 0; a quantity held
+  whole has none.
 
 **Anri's rule:** a group goes together. Its members are the quantities its file wrote beside it. A file that
 overrides some quantities of a group set by a file below it, but not all, is refused: a value is only as good as the
@@ -123,22 +130,30 @@ holding several is merged as a list of records, each naming its ``quantities`` a
 .. code-block:: toml
 
     [beam]
-    group = [{ fitted = "si_calib.h5", id = "4f1c...", quantities = ["wavelength"] },
-             { fitted = "si_detector.h5", id = "9a07...", quantities = ["bandwidth", "convergence"],
-               correlation = [[1.0, -0.33, -0.80], [-0.33, 1.0, 0.30], [-0.80, 0.30, 1.0]] }]
+    group = [{ fitted = "al_rotation.h5", id = "4f1c...", quantities = ["wavelength"], ... },
+             { fitted = "al_detector.h5", id = "9a07...", quantities = ["bandwidth"], ... }]
 
 (:func:`anri.io.params.groups` reads either form).
 
-**What a calibration writes** (``python -m anri.calib params``): each table it freed as a group, all with the same
-``fitted`` and ``id``: the detector's pose (distance, centre and tilts, whole), and ``[beam]`` when it freed the
-wavelength. The correlation between two of its tables (the wavelength's with the distance, strong in a ring fit) is not
-written: the calibration file keeps the whole covariance. Started from an anri parameter file, it names that file as
-its base and writes nothing else, so the distortion, the mask and the offsets are the base's; started from ImageD11's,
-it writes the whole geometry: ``[gonio]`` (the instrument, its roles and offsets, with :math:`-y_0` on ``dty``),
-``[beam]`` and the detector. A free lattice scale is a new CIF (``[phases]``), written beside the file. A fit of the
-detector's response (``python -m anri.calib detector``) writes two groups with the same ``fitted`` and ``id``: the
-detector's point spread, its ``psf`` (holding the sensor it was fitted with), and the beam's bandwidth and convergence
-in ``[beam]``, beside the calibration's wavelength.
+**What a calibration writes** (``python -m anri.calib params``): each group it freed, into the file of that group's
+tier (below, "Files and tiers"). A fitted group is what one fit freed within one tier, so a fit reaching several tiers
+writes several groups with the same ``fitted`` and ``id``, each naming the others as its partners:
+
+- a ring, scan or rotation fit: the detector's pose (distance, centre and tilts, whole) to the setup, and the
+  wavelength, when it was free, to the beam;
+- a fit of the beam's spreads and the detector's response (``python -m anri.calib detector``): the bandwidth to the
+  beam, the convergence to the optics, and the point spread (``psf``) to the detector at that energy, each unless
+  held (``--hold``). It holds the sensor, and the wavelength and pose of the rotation it was given. The crystal's own
+  path length is never written: it is the sample's.
+
+The correlations between groups (the wavelength's with the distance, strong in a ring fit; the core's with the
+convergence) are not written: each group names its calibration file, which keeps the whole covariance. A tier's file
+is never overwritten: a calibration writes a new variant of it, based on the file that held the group before (the
+file it replaces, :math:`\mathcal{T}` below, and so its other quantities), and a block chooses a variant through its
+base list. ``params`` also writes the file it is given, based on the calibration's parameter file and the new
+variants, to use at once. Started from ImageD11's files, it writes their whole geometry into that file (``[gonio]``,
+the instrument, its roles and offsets, with :math:`-y_0` on ``dty``; ``[beam]`` and the detector), but for the groups.
+A free lattice scale is a new CIF (``[phases]``), written beside the file.
 
 **Code:** :func:`anri.calib.stages.write_params`. On the command line one quantity of a
 group may be overridden; the group's correlation is then dropped, and the stage logs it.
@@ -159,19 +174,25 @@ in a file of their own, and a file names the files it builds on:
     [gonio.offsets]
     dty = { value = -12.3, unit = "um", source = "fitted" }     # the offset is -y0: y0 = 12.3 um, this block only
 
-A file's values are those of its bases, in order, then its own; each base is resolved the same way first:
+A file's values are those of its files in order: its bases' files, each base resolved the same way first, then its
+own. A file reached twice (two bases building on one file) is read once, where it is first reached:
 
 .. math::
     :label: par-merge
 
-    \mathcal{P}(F) = \mathcal{P}(B_1) \oplus \cdots \oplus \mathcal{P}(B_n) \oplus \mathcal{T}(F),
+    \mathcal{P}(F) = \mathcal{T}(G_1) \oplus \cdots \oplus \mathcal{T}(G_m),
+    \qquad
+    (G_1, \dots, G_m) = \mathcal{L}(F) = \mathcal{L}(B_1) \cup \cdots \cup \mathcal{L}(B_n) \cup (F),
     \qquad
     (\mathcal{A} \oplus \mathcal{B})(q) = \begin{cases} \mathcal{B}(q) & q \in \mathcal{B} \\
     \mathcal{A}(q) & \text{otherwise}, \end{cases}
 
-with :math:`\mathcal{T}(F)` the quantities written in :math:`F`, :math:`B_1 \dots B_n` its bases and :math:`q` a
-quantity's full name (``detector.eiger.pose.distance``). A stage takes the defaults, then :math:`\mathcal{P}` of its
-parameter file, then the command line: the order the stage options already follow.
+with :math:`\mathcal{T}(G)` the quantities written in :math:`G`, :math:`B_1 \dots B_n` the bases of :math:`F`,
+:math:`q` a quantity's full name (``detector.eiger.pose.distance``), and :math:`\cup` of two lists the first followed
+by those of the second not in it, in order. Without a file reached twice, :math:`\mathcal{P}(F) = \mathcal{P}(B_1)
+\oplus \cdots \oplus \mathcal{P}(B_n) \oplus \mathcal{T}(F)`, since :math:`\oplus` is associative. A stage takes the
+defaults, then :math:`\mathcal{P}` of its parameter file, then the command line: the order the stage options already
+follow.
 
 **Definition:** a file's parameters. **Proof:** ``tests/theory/test_parameters.py::test_merge_code``.
 
@@ -180,15 +201,107 @@ parameter file, then the command line: the order the stage options already follo
 - Paths are relative to the file that names them. A file that is its own base, through any chain, is refused.
 - A quantity set by two files of a chain is allowed (the later wins), and the stage logs it, so that an accidental
   override shows.
+- A file is read once so that a variant may build on a file its block also names (``params`` writes such files:
+  above): read again, it would set its values a second time, over any file between.
 - A stage records every value it used, and the file each came from, in its provenance; ``show --params`` writes them
   back as one file that remakes the result.
-- **Tiers.** A beamline scientist may keep files for what rarely changes and copy them into an experiment: the
-  beamline, a station (its instrument), a detector (shape, pixels, mask, distortion, sensor, point spread), the
-  optics (a lens's description; at each energy, its number of lenses, its convergence and the measured focus). An
-  experiment adds what its calibrations fit, and each block what changes from block to block (y0, the beam centre
-  after the lenses moved). Every file lives in the experiment.
 - **Alternatives are variants.** Two values of a quantity that are not yet decided between (two calibrations, a range
   explored) are two files, and each run says which it used.
+
+**Tiers.** Every quantity has one tier, set by what it is shared across, and is written in a file of that tier:
+
+.. list-table::
+    :header-rows: 1
+    :widths: 22 30 48
+
+    * - Tier
+      - Example file
+      - Quantities
+    * - station
+      - ``beamline/nscope.toml``
+      - ``[gonio]``'s instrument and roles
+    * - detector, any energy
+      - ``detector/eiger_<serial>.toml``
+      - shape, pixel size, o-matrix, mask, distortion, the sensor's thickness, ``max_rate``
+    * - detector at E
+      - ``detector/eiger_<serial>_54keV.toml``
+      - its thresholds, the sensor's absorption length at E, the point spread (``psf``)
+    * - beam at E
+      - ``beam/54keV.toml``
+      - wavelength, bandwidth, polarisation
+    * - optics at E, per lens
+      - ``optics/al_crl_54keV.toml``
+      - ``[optics.<name>]``: the lens's description, its number of lenses, the convergence, the focus
+    * - setup: a detector's position and a beam path
+      - ``setups/al_crl_54keV.toml``
+      - the detector's pose (distance, tilts, centre)
+    * - block
+      - ``blocks/<sample>_<block>.toml``
+      - its bases, ``[gonio.offsets]`` (y0, wedge); the beam's ``profile``, ``size`` and ``fwhm``, measured per
+        experiment
+
+The tier is read from the quantity's name (:func:`anri.io.params.tier`), never from the file. A beamline scientist
+may keep the files of the first tiers for what rarely changes and copy them into an experiment; every file lives in
+the experiment. The sample's own quantities, such as the detector fit's path length through the crystal, are never
+written to a parameter file. The pose is one group of the setup: a single rotation fits the distance and tilts with
+the centre, so they are not shared between setups until a joint fit frees them together ("Several detectors", below);
+two setups' distances and tilts agreeing within their errors is a check worth making.
+
+**Partners and held values.** A value is only as good as the values it was fitted with, and once the groups of one
+fit sit in files of different tiers, a block may combine them with others. Let :math:`\iota(q)` be the id of the group
+holding the quantity :math:`q` in :math:`\mathcal{P}(F)` (none for a value no fit made). Two groups :math:`g` and
+:math:`k` are **consistent**, :math:`g \sim k`, if they come from one fit or one was fitted holding a value of the
+other:
+
+.. math::
+    :label: par-partners
+
+    g \sim k \iff \iota_g = \iota_k \ \lor\ \exists q \in k: h_g(q) = \iota_k \ \lor\ \exists q \in g: h_k(q) = \iota_g,
+
+with :math:`h_g(q)` the id that :math:`g` records for a value :math:`q` it held. :math:`\mathcal{P}(F)` is accepted
+if every group :math:`g` in it satisfies both
+
+- **partners:** each partner :math:`q` of :math:`g` that :math:`\mathcal{P}(F)` holds is in a group :math:`k` with
+  :math:`g \sim k`. A partner absent from the chain is allowed: the other lens's optics, in a block measured with
+  this one;
+- **held:** each value :math:`g` held is in :math:`\mathcal{P}(F)` and from where it was: in a group of the id
+  :math:`h_g(q)`, or, held as a value, not fitted and equal to it (its value and unit).
+
+Otherwise the loader refuses the chain, naming both (``optics.al_crl.convergence was fitted with beam.bandwidth from
+fit X; this chain has it from fit Y``). This extends "a fitted group is replaced whole or not at all" from one file to
+the whole chain: recalibrating anything flags every value fitted with it, rather than mixing them silently. The
+alternative in :eq:`par-partners` is what lets one value serve several setups: the Si setup's pose, fitted holding the
+Al rotation's wavelength, is consistent with that wavelength, whose own partner is the Al setup's pose.
+
+A mismatch may be accepted, by naming a quantity of the group it concerns in ``accept = [...]``, a key beside
+``base`` (its lists of every file in the chain together). An accepted mismatch is logged, and kept in the merged file
+that every stage stores in its provenance.
+
+**Definition:** the consistency of a chain. **Proof:** ``tests/theory/test_parameters.py::test_partners_code``.
+
+**Code:** :func:`anri.io.params.load`, :func:`anri.io.params.check_groups`.
+
+**The optics are chromatic.** A lens's focal length goes as :math:`E^2` (``agents/id11.md``, "Optics"), so the
+wavelengths in the bandwidth focus at different distances, and the spread of directions at the sample depends on the
+bandwidth: part of the correlation between the two that a detector fit finds is the optics, not only the fit failing to
+separate them. The tiers stand: the convergence is what the lens delivers at that energy and bandwidth, and its group
+records the bandwidth it was fitted with (as a partner, or held).
+
+**A worked example: two lenses at one energy.** One Si cube rotated behind the Al CRLs, then behind the Si lenses,
+at 54 keV:
+
+1. Before the data: the station, the detector, the detector at 54 keV (its threshold), the beam (the nominal
+   wavelength) and both optics (the lenses' descriptions), all set or nominal.
+2. The Al rotation (``rotation``, then ``params``): the wavelength to the beam, the pose to the Al setup.
+3. The Si rotation, the wavelength held (``--free`` without it): the pose to the Si setup, holding the Al rotation's
+   wavelength.
+4. The Al detector fit: the bandwidth to the beam, the convergence to the Al optics, the point spread to the
+   detector at 54 keV: one fit id, each the others' partners, the rotation's geometry held.
+5. The Si detector fit with ``--hold psf,bandwidth``: the convergence to the Si optics, holding the Al fit's.
+6. Each block: its base list (station, detector, detector at 54 keV, beam, one optics, one setup) and its y0.
+
+Every value then comes from exactly one fit, and the order of steps 4 and 5 is a choice: the better counted rotation
+first. A joint fit of both rotations would remove it ("Several detectors", below).
 
 **Anri's rule:** the parameters of a scan are chosen, never inferred. Motor positions are not trusted between scans
 (few are absolutely encoded or driven in closed loop), so no stage decides from a time or a positioner which
@@ -244,15 +357,18 @@ sensor and point spread, and its own pose (distance, beam centre, tilts: the gro
 its energy included, is one table, ``[beam]``, shared by every detector: one calibration's energy holds for all of
 them.
 
-- **A calibration writes what it freed.** One that fits the energy with one detector writes the energy and that
-  detector's pose as one group (``held`` names what it kept fixed). Recalibrating another detector, or the same one
-  after it moved, holds the energy and writes only that detector's pose.
+- **A calibration writes what it freed**, by tier. One that fits the energy with one detector writes the energy to
+  the beam and that detector's pose to the setup, as partners. Recalibrating another detector, or the same one after
+  it moved, holds the energy and writes only that detector's pose (``held`` records the energy's fit).
 - **A scan says which detector recorded it**, or which ones if several recorded at once, and a stage takes the named
   detector's table. With one detector the name may be left out.
 - **Fitting one energy to several detectors at once** is a joint fit, not a matter of files: the energy is shared
   and each pose is its own, so the normal matrix has a block per detector coupled only through :math:`\lambda`, and
   is solved by eliminating the poses (a Schur complement). It is not built: the energy is fitted with one detector and
-  held for the others. Two detectors at different distances do not separate :math:`\lambda` from the distances by
+  held for the others. Several rotations at one energy (two lenses, two setups) are the same problem: the wavelength,
+  distance and tilts, or the bandwidth and point spread, shared; the centre, or the convergence and path length, per
+  rotation. Until it is built, the shared values are fitted on one rotation and held for the others (the worked
+  example above). Two detectors at different distances do not separate :math:`\lambda` from the distances by
   themselves: each ring's :math:`\tan 2\theta` gives :math:`\lambda / d` against its detector's distance (``Powder
   rings`` in :doc:`calibration`), so the joint fit gains only where the poses are otherwise known.
 - **Importers** name the detector they make: DCT's parameters may hold several (one table each), a PONI file or an
@@ -293,16 +409,21 @@ stage's defaults:
     [beam]
     wavelength = { value = 0.17712, unit = "angstrom", source = "fitted" }
     bandwidth = { value = 3e-4, unit = "1", source = "measured" }               # FWHM of d(lambda) / lambda
-    convergence = { value = [8e-5, 8e-5], unit = "rad", source = "nominal" }    # sd of the beam's direction (h, v)
     profile = "gaussian"                                                        # a focused beam; "box": slits (DCT)
     fwhm = { value = 0.5, unit = "um", source = "measured" }                    # the profile's Gaussian blur
     polarisation = { value = 0.99, unit = "1", source = "nominal" }             # degree of horizontal polarisation
 
+    [optics.al_crl]                                                             # the lens in the beam
+    convergence = { value = [8e-5, 8e-5], unit = "rad", source = "nominal" }    # sd of the beam's direction (h, v)
+
     [detector.eiger]
     shape = [2162, 2068]
-    sensor = { value = [111.0, 750.0], unit = "um", source = "nominal" }         # absorption length, thickness
     threshold = { value = 27.0, unit = "keV", source = "imported" }             # the counting threshold
     max_rate = { value = 9.6e6, unit = "1/s", source = "nominal" }               # the counter's linear range
+
+    [detector.eiger.sensor]
+    thickness = { value = 750.0, unit = "um", source = "nominal" }
+    absorption = { value = 111.0, unit = "um", source = "nominal" }             # absorption length at the energy
 
     [detector.eiger.psf]                                                        # the point spread
     core = { value = 0.29, unit = "px" }
@@ -314,7 +435,10 @@ stage's defaults:
 - ``bandwidth`` is the FWHM of :math:`\Delta\lambda/\lambda`, the monochromator's. ``convergence`` is the standard
   deviation of the incoming beam's direction along :math:`\hat{e}_h` and :math:`\hat{e}_v` (:doc:`frames`, "The beam
   frame"), set by the focusing optics (:doc:`peak_shape`), or without optics by the source's size seen from the
-  sample.
+  sample. It is the optics', so it is written in the lens's table, ``[optics.<name>]``, and a chain holds one: the
+  block's base list says which lens was in. A chain with two optics tables is refused, and so is a ``convergence`` in
+  ``[beam]`` (where it was written before), with a message saying where it goes: one way to give it, and no fallback.
+  A beam without optics (slits, or the bare source) is described by an optics table too (``[optics.slits]``).
 - ``profile`` is the beam's shape at the sample: ``"gaussian"``, a focused beam scanned across the sample in rows of
   dty, or ``"box"``, a flat top of ``size`` (horizontal, vertical) cut by slits, lighting the sample in one rotation
   (DCT, 3DXRD). ``fwhm`` is the FWHM of the profile's Gaussian blur: across dty, the whole of a focused beam, or the
@@ -327,11 +451,14 @@ stage's defaults:
   difference mode), is that one. Set at the beamline per experiment, usually half the photon energy; against the
   sensor's fluorescence lines it decides the point spread's wing (AGENTS.md, "The instrument"), so it is recorded
   with it. ``python -m anri.io import`` reads them from a Bliss master file (Lima's ``camera_settings``).
-- ``shape`` is the detector's (slow, fast) pixels. ``sensor`` is its absorption length and thickness: a spot is
-  smeared outward along its ray by where its photons stop. ``psf`` is its point spread: a Gaussian core of sd ``core``
-  pixels and, with ``wing`` and ``fraction`` (both or neither), a wider Gaussian of sd ``wing`` holding that fraction
-  of the counts. ``python -m anri.calib detector`` fits ``psf`` with the beam's ``bandwidth`` and ``convergence``
-  (:func:`anri.calib.stages.stage_detector`), and ``python -m anri.calib params`` writes them into the tables.
+- ``shape`` is the detector's (slow, fast) pixels. ``sensor`` is its ``thickness`` and its ``absorption`` length
+  at the beam's energy: a spot is smeared outward along its ray by where its photons stop. The two are of different
+  tiers (above), so they are two quantities; a ``sensor`` written as one quantity of both, as before, is refused.
+  ``psf`` is its point spread: a Gaussian core of sd ``core`` pixels and, with ``wing`` and ``fraction`` (both or
+  neither), a wider Gaussian of sd ``wing`` holding that fraction of the counts. ``python -m anri.calib detector`` fits ``psf`` with the beam's ``bandwidth`` and the optics'
+  ``convergence`` (:func:`anri.calib.stages.stage_detector`), and ``python -m anri.calib params`` writes them into
+  their tiers' files. Given ``--hold``, it holds some of them (``psf``, ``bandwidth``, ``convergence``) at the
+  parameter file's values, which its groups record as held, with the fit each came from.
 - ``max_rate`` is the counter's linear range, counts per second in one pixel (unit ``"1/s"``): the instantaneous rate
   above which a spot loses counts and widens (:ref:`theory_detector_counting`), e.g. the maximum count rate its maker
   specifies, 9.6e6 for an EIGER2 CdTe's 75 µm pixel [DECTRIS2025]_. The detector stage fits only the spots predicted
@@ -345,25 +472,26 @@ stage's defaults:
   differ between experiments and are not settled for ID11 (AGENTS.md, "The instrument"): a default would be a guess
   that no result records as one. ImageD11's files hold none of them, so with those the options give them.
 - **What depends on the energy** goes with the energy: the sensor's absorption length, and the point spread's wing
-  (the detector's thresholds against its fluorescence lines). A file of them per energy is one more tier.
+  (the detector's thresholds against its fluorescence lines): the detector-at-E tier (above).
 
 **Code:** :func:`anri.io.params.response`, :func:`anri.io.params.given`.
 
 **Several optics in one experiment.** The optics set the convergence and the beam's profile, and changing them may
-move the beam on the detector and change the energy, so each setting has its own file, and a calibration done with
-it builds on it. A block names the calibration of the optics it was measured with:
+move the beam on the detector and change the energy, so each lens has its optics file and each beam path its setup
+(the pose calibrated with it), and a block names the ones it was measured with:
 
 .. code-block:: toml
 
-    # al_crl.toml                                   # si_lens.toml
-    [beam]                                          [beam]
-    convergence = { value = [8e-5, 8e-5], ... }     convergence = { value = [1.5e-4, 1.5e-4], ... }
-    fwhm = { value = 2.0, unit = "um", ... }        fwhm = { value = 0.25, unit = "um", ... }
+    # optics/al_crl_54keV.toml                      # optics/si_lens_54keV.toml
+    [optics.al_crl]                                 [optics.si_lens]
+    lenses = 173                                    convergence = { value = [8e-5, 7e-5], ... }
+    convergence = { value = [6e-5, 6e-5], ... }
 
-    # calib_al.toml: base = ["tdxrd.toml", "eiger.toml", "al_crl.toml"], and the pose and wavelength fitted with them
-    # calib_si.toml: base = ["tdxrd.toml", "eiger.toml", "si_lens.toml"], and its own
-    # z12_block3.toml
-    base = ["calib_al.toml"]
+    # blocks/z12_block3.toml
+    base = ["../beamline/tdxrd.toml", "../detector/eiger.toml", "../detector/eiger_54keV.toml", "../beam/54keV.toml",
+            "../optics/al_crl_54keV.toml", "../setups/al_crl_54keV.toml"]
+    [beam]
+    fwhm = { value = 2.0, unit = "um", source = "measured" }
     [gonio.offsets]
     diffty = { value = -12.3, unit = "um", source = "fitted" }
 
@@ -820,6 +948,10 @@ What is left out
 - **Uncertainties are recorded, not used**: no stage yet propagates them, or uses them as a prior.
 - **The roll of dty** against the rotation axis is taken as zero, and the polarisation plane as normal to
   :math:`\hat{z}_l` (above).
-- **A lens's convergence** is written as a value in ``[beam]``; ``[optics.<name>]`` tables that work it out from a
-  lens's description are left for later.
+- **A lens's convergence** is written as a value in its ``[optics.<name>]`` table; working it out from the lens's
+  description is left for later.
+- **The beam's profile and width** (``profile``, ``size``, ``fwhm``) depend on the lens, and on any overfocusing,
+  but stay in ``[beam]``: they are measured per experiment, and written in the block (or a file it names).
+- **Joint fits** of several rotations (shared values once, the rest per rotation) are not built: shared values are
+  fitted on one rotation and held for the others ("Several detectors").
 
