@@ -59,10 +59,11 @@ def gauss_integral(f: sp.Expr, x: sp.Symbol) -> sp.Expr:
                 expo += fac.args[0]
             else:
                 poly *= fac
-        q = sp.Poly(sp.expand(expo), x)
-        if q.degree() != 2 or not poly.is_polynomial(x):
+        expo = sp.expand(expo)
+        if not (expo.is_polynomial(x) and poly.is_polynomial(x)) or sp.degree(expo, x) != 2:
             total += sp.integrate(term, (x, -sp.oo, sp.oo), conds="none")
             continue
+        q = sp.Poly(expo, x)
         a, b, c = -q.coeff_monomial(x**2), q.coeff_monomial(x), q.coeff_monomial(1)
         bb = sp.Dummy("b")
         base = sp.sqrt(sp.pi / a) * sp.exp(bb**2 / (4 * a) + c)
