@@ -62,13 +62,14 @@ class TestFit(unittest.TestCase):
         tth, y, sigma = pattern()
         ti = anri.io.phases.load({"alpha": os.path.join(CIF, "Ti.cif")})["alpha"]["lattice"]
         res = lattice.fit(tth, y, sigma, starts(ti, 14.0), WL, log=quiet)
-        self.assertLess(abs(res["chi2"] / (len(y) - res["n_free"]) - 1), 0.1)
+        nu = len(y) - res["n_free"]  # chi^2 / nu of a fit to Gaussian noise: mean 1, sd sqrt(2 / nu)
+        self.assertLess(abs(res["chi2"] / nu - 1), 5 * np.sqrt(2 / nu))
         for n, r in res["phases"].items():
             want = np.array(TRUE[n][0])
             np.testing.assert_allclose(r["lattice"][:3], want[:3], atol=float(4 * r["lattice_esd"][:3].max()))
-            np.testing.assert_allclose(r["lattice"][3:], want[3:], atol=1e-9)  # angles the space group fixes
+            np.testing.assert_array_equal(r["lattice"][3:], want[3:])  # angles the space group fixes
             self.assertEqual(float(r["lattice_esd"][3:].max()), 0.0)
-            self.assertAlmostEqual(r["lattice"][0], r["lattice"][1], places=12)  # a = b: within the space group
+            self.assertEqual(r["lattice"][0], r["lattice"][1])  # a = b: within the space group
             iso = r["isolated"]
             self.assertGreater(iso.sum(), 2)
             self.assertLess(float(np.max(np.abs(r["strain"][iso]) / r["strain_esd"][iso])), 4.0)

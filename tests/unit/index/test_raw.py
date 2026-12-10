@@ -140,7 +140,7 @@ class TestFitWithBackground(unittest.TestCase):
         f_zero, _ = ix.occupancy.mlem(d, cand, pred, ring_j, pos, scan, dims, f0, 3, 8, log=lambda m: None, rtol=0.0,
                                       bg=jnp.zeros(n_cells, jnp.float32))  # fmt: skip
         f_ref, _ = ix.occupancy.mlem(d, cand, pred, ring_j, pos, scan, dims, f0, 3, 8, log=lambda m: None, rtol=0.0)
-        np.testing.assert_allclose(np.asarray(f_zero), np.asarray(f_ref), rtol=1e-6, atol=0)
+        np.testing.assert_array_equal(np.asarray(f_zero), np.asarray(f_ref))  # a background of zeros adds exact zeros
 
 
 class TestRawStage(unittest.TestCase):
@@ -184,7 +184,8 @@ class TestRawStage(unittest.TestCase):
             np.testing.assert_array_equal(np.asarray(d["H_lit"]), want_lit)
             # exposure: the bin's flux over the median frames per bin (one frame per 1 deg bin here)
             x = flux / flux.mean()
-            np.testing.assert_allclose(np.asarray(d["scan"]["exposure"]), x, rtol=1e-6)
+            # float32 flux over a float32 median: two roundings, and the mean's here
+            np.testing.assert_allclose(np.asarray(d["scan"]["exposure"]), x, rtol=4 * float(np.finfo(np.float32).eps))
             # background: the truth summed over each ring's cells and frames, within 1% (noise ~0.1%)
             bg = np.asarray(d["bg"]).reshape(n_r, n_e, n_o, n_k)
             cell = ix.raw.ring_cells(tth, np.zeros_like(tth), d["rings"]["tth"], d["rings"]["tth_tol"], 360.0, 1)
