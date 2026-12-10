@@ -161,11 +161,32 @@ The profile is even, and so are the trapezoid and the cube's height, so
 
 **Proof:** ``tests/theory/test_intensity.py::test_profile_even``.
 
-**Anri's rule:** :math:`P_1` and :math:`P_2` are evaluated at :math:`-|x|`, :math:`W` at :math:`-|u|` and a cube's share at
-:math:`-|\Delta z|`, each through a select whose two branches are both exact, so that every derivative is right at 0
-(:math:`-|x|` itself has a second derivative of 0 there). Far out, :math:`P_1 \to 1` and :math:`P_2` grows like
-:math:`x`, and :eq:`int-chord`'s four terms cancel to the tail's light: evaluated directly at :math:`u = 8\sigma`, they
-lost every digit in float32 and two in float64.
+The ramps themselves are odd or even about their polynomial parts, :math:`\Phi(y/\sigma) + \Phi(-y/\sigma) = 1` and
+
+.. math::
+    :label: int-ramp-even
+
+    R_1(y) - R_1(-y) = y, \qquad R_2(y) + R_2(-y) = \tfrac{1}{2}\,(y^2 + \sigma^2).
+
+**Proof:** ``tests/theory/test_intensity.py::test_ramp_even``.
+
+**Code:** :func:`anri.geom.beam.chord_weight`, :func:`anri.geom.beam.beam_weight`.
+
+**Anri's rule:** :math:`W` is evaluated at :math:`-|u|` and a cube's share at :math:`-|\Delta z|`, and each sum
+:math:`\sum_i c_i P_k(x_i)` of the profile they take (:eq:`int-chord`'s four terms, :eq:`int-chord-mean`'s mass, the
+cube's share) edge by edge: the flat top as its two edges, :math:`P_k(x) = [R_k(x + w/2) - R_k(x - w/2)]/w`, the
+Gaussian as one, :math:`P_k = R_{k-1}` (:math:`R_0 = \Phi(\cdot/\sigma)`). Each edge's :math:`\sum_i c_i R_k(y_i)` takes
+every :math:`R_k` at :math:`-|y_i|` (:eq:`int-ramp-even`), where it is a tail, plus the polynomial parts of the points
+past the edge (:math:`y_i > 0`). The sums annihilate the polynomials of degree below :math:`k`, so when every point is
+past the edge those parts are exactly :math:`\sum_i c_i y_i^k / k!`, taken in closed form (:math:`A^2 - B^2` for the
+four terms, :math:`2t` for the mass over :math:`[u - t, u + t]`, the cube's side for its share, 0 for the Gaussian);
+otherwise the points straddle the edge, within the sum's span of it, and the parts are small. Each select has two
+exact branches, so every derivative is right at 0 (:math:`-|x|` itself has a second derivative of 0 there). No term is
+then larger than :math:`(A + \sigma)^2`. Evaluated whole, :math:`P_2` grows like :math:`x` far out, and to about
+:math:`w/8` inside a flat top of width :math:`w`, and the four terms cancel to what they hold: directly at
+:math:`u = 8\sigma` they lost every digit in float32 and two in float64; at the centre of a flat top much wider than
+the voxel they lost :math:`\epsilon\, w^2 / (8 (A^2 - B^2))` of :math:`W` (:math:`3 \times 10^{-11}` in float64 for
+:math:`w = 1000\,a`, :math:`5 \times 10^{-4}` in float32 for :math:`w = 200\,a`, :math:`\sigma = a/5`).
 
 The four-term difference also cancels near :math:`\omega = 0°, 90°, \ldots`, where :math:`A - B \to 0`. Since
 :math:`\partial_t P_2(u \pm t) = \pm P_1(u \pm t)`, :eq:`int-chord` is the mean over :math:`t \in [B, A]` of the
@@ -194,7 +215,7 @@ Legendre polynomial; Leibniz's rule for the derivatives; :math:`\max|\varphi^{(k
 :math:`\mathrm{He}_{k+1}`), ``tests/theory/test_intensity.py::test_chord_weight_near_box_code``.
 
 **Anri's rule:** below :math:`L = 2.5\sigma` (float32) or :math:`0.5\sigma` (float64) the weight is the 6-point mean;
-above, the four-term form, whose rounding of :math:`P_2` (tens of operations, values up to :math:`A + \sigma`) is
+above, the four-term form, whose rounding of :math:`P_2` (tens of operations on terms of the voxel's size, :eq:`int-ramp-even`) is
 amplified by :math:`1/L`, and by a further :math:`1/L` for each omega derivative. The switch balances the second
 derivatives (the beam fold, :eq:`int-fold`, takes two): at it the mean's error and its first two :math:`L`-derivatives
 are at most :math:`2.6 \times 10^{-8}`, :math:`1.7 \times 10^{-7}/\sigma` and :math:`1.1 \times 10^{-6}/\sigma^2` of
@@ -289,6 +310,18 @@ holds neither, so the beam's weight enters once, through the fold and the residu
 **Definition:** Anri's per-frame weight. It is exact when :math:`w_{\text{beam}}/q` is constant over each frame's share of
 the peak (a weight log-quadratic along the scan's path), and right to first order in the residual's variation within a
 frame otherwise.
+
+**Measured:** against each voxel's Gaussian times the beam's weight along its path, integrated over omega
+(``tests/unit/fwd/test_render.py::TestSinglePeak::test_id11_labelling``: a 10 × 10 grain of 1 µm voxels, a beam of
+0.5 µm sd, 0.05° frames, peaks of 0.06° sd), the rendered centroid of each row's peak is right to :math:`10^{-9}`
+pixel in rows through the grain, and to :math:`1.2 \times 10^{-7}` pixel and :math:`4 \times 10^{-9}°` in a row at
+the beam's edge lighting 0.6% of it: below :math:`2 \times 10^{-7}` pixel and :math:`10^{-8}°`.
+For a weight that is not log-quadratic (``tests/unit/fwd/test_render.py::TestBeamWithinFrame``: a 0.25 µm voxel
+50 µm off the axis in a beam of 0.1 µm sd, a peak of 0.03° spread, 0.1° frames, rows up to 3 beam sd from the voxel),
+each frame's intensity against the profile times the beam's weight integrated over the frame is right to
+:math:`4 \times 10^{-4}` of the brightest frame's and the peak's total to :math:`2 \times 10^{-4}`; in a fly scan
+moving one beam sd per frame, to :math:`5 \times 10^{-3}` and :math:`4 \times 10^{-3}`. The error is the residual's
+variation within a frame: in frames 8 times finer it is about 30 times smaller.
 
 **Code:** :func:`anri.fwd.render.render_peaks`.
 

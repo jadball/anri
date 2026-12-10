@@ -339,6 +339,16 @@ def test_chord_convolution():
     assert is_zero(sp.integrate(R1(v - c, s), (c, -w / 2, w / 2)) - (R2(v + w / 2, s) - R2(v - w / 2, s)))
 
 
+def test_ramp_even():
+    """:eq:`int-ramp-even`: Phi(y) + Phi(-y) = 1, R1(y) - R1(-y) = y and R2(y) + R2(-y) = (y^2 + sigma^2) / 2, from the
+    ramps' definitions (phi is even)."""
+    y = sp.symbols("y", real=True)
+    s = sp.symbols("sigma", positive=True)
+    assert is_zero(Phi(y / s) + Phi(-y / s) - 1)
+    assert is_zero(R1(y, s) - R1(-y, s) - y)
+    assert is_zero(R2(y, s) + R2(-y, s) - (y**2 + s**2) / 2)
+
+
 def test_profile_even():
     """:eq:`int-even`: P1(x) + P1(-x) = 1 and P2(x) - P2(-x) = x for the Gaussian and the flat top (P2 - P2(-x) has
     derivative P1(x) + P1(-x) = 1 and vanishes at 0); so the four terms of :eq:`int-chord` at -u are those at u."""
@@ -453,33 +463,65 @@ def _chord_expr(u: sp.Expr, om_deg: float, a: float, s: sp.Expr, w: float) -> sp
     return h / (A - B) * (S2(u + A) - S2(u + B) - S2(u - B) + S2(u - A))
 
 
+def _r(k: int, y: float, s: float) -> list:
+    """The parts of R_k(y) (:eq:`int-ramp`), [k = 1: y Phi, s phi; k = 2: (y^2 + s^2) / 2 Phi, y s / 2 phi], as
+    magnitudes at 30 digits (mpmath: sympy's evalf would chase a deep tail's relative digits for minutes)."""
+    with mpmath.workdps(30):
+        y, s = mpmath.mpf(repr(float(y))), mpmath.mpf(repr(float(s)))
+        P, p = mpmath.ncdf(y / s), mpmath.npdf(y / s)
+        parts = [y * P, s * p] if k == 1 else [(y**2 + s**2) / 2 * P, y * s / 2 * p]
+        return [abs(float(t)) for t in parts]
+
+
+def _edge_terms(k: int, ys: list, closed: float, s: float) -> float:
+    """The magnitudes of the terms the code sums for one edge (:func:`anri.geom.beam._edge_sum`, :eq:`int-ramp-even`):
+    R_k's parts at -|y|, the polynomial parts of the points past the edge, or their closed form when all are."""
+    poly = {1: lambda y: abs(y), 2: lambda y: (y**2 + s**2) / 2}[k]
+    mag = sum(sum(_r(k, -abs(y), s)) for y in ys)
+    if all(y > 0 for y in ys):
+        return mag + abs(closed)
+    return mag + sum(poly(y) for y in ys if y > 0)
+
+
+def _edge_moved(k: int, ys: list, s: float, d: float) -> float:
+    """How far the terms the code sums for one edge move when each point rounds by d: by R_{k-1} at -|y| (the tails),
+    and where the points straddle the edge by the polynomial parts' slopes too (all past it: the closed form, fixed)."""
+    slope = sum(sum(_r(k - 1, -abs(y), s)) if k > 1 else 1.0 for y in ys)
+    if not all(y > 0 for y in ys):
+        slope += sum(abs(y) if k == 2 else 1.0 for y in ys if y > 0)
+    return d * slope
+
+
 def _chord_tol(u: float, om_deg: float, a: float, s: float, w: float) -> float:
     """The rounding of chord_weight in float64 at one point, from its own terms: the code evaluates :eq:`int-chord` at
-    -|u| (:eq:`int-even`). Four-term form: each P2 is a sum of products of ~16 operations, rounding by 16 eps times the
-    sum of its terms' magnitudes, and the difference is scaled by h / (A - B). Below A - B = 0.5 sigma it is the
-    6-point mean (:eq:`int-chord-mean`), whose error is at most 4.37e-13 (L / sigma)^12 h, and its rounding that of
-    h times masses <= 1."""
+    -|u| (:eq:`int-even`), edge by edge (:eq:`int-ramp-even`). Four-term form: each edge's sum is of terms of ~16
+    operations, rounding by 16 eps times the sum of their magnitudes (:func:`_edge_terms`), and the difference is
+    scaled by h / (A - B) (and 1 / w for a flat top). Below A - B = 0.5 sigma it is the 6-point mean
+    (:eq:`int-chord-mean`), whose error is at most 4.37e-13 (L / sigma)^12 h, and its rounding that of h times masses
+    <= 1."""
     c, sn = abs(np.cos(np.radians(om_deg))), abs(np.sin(np.radians(om_deg)))
     A, B = a * (c + sn) / 2, a * abs(c - sn) / 2
     h = a**2 / (A + B)
     if A - B < 0.5 * s:
         return h * (4.37e-13 * ((A - B) / s) ** 12 + 2 * 16 * EPS)
-    x, sv = sp.symbols("x"), sp.Float(s, 30)
+    pts = [-abs(u) + d for d in (A, B, -B, -A)]
     if w == 0:
-        parts = [x * Phi(x / sv), sv * phi(x / sv)]  # R1
+        mag = _edge_terms(1, pts, 0.0, s)
+        # each point (u +- A, B) rounds by 2 eps of its parts, moving R1 by Phi <= 1 per unit
+        moved = 2 * EPS * (abs(u) + A) * 4
     else:
-        y = sp.symbols("y")
-        r2 = [(y**2 + sv**2) / 2 * Phi(y / sv), y * sv / 2 * phi(y / sv)]
-        parts = [t.subs(y, x + sp.Float(w, 30) / 2) / w for t in r2] + [t.subs(y, x - sp.Float(w, 30) / 2) / w for t in r2]
-    v = -abs(u)
-    mag = sum(abs(float(sp.N(t.subs(x, sp.Float(v + d, 30)), 30))) for d in (A, B, -B, -A) for t in parts)
-    return 16 * EPS * h / (A - B) * mag
+        mag = sum(_edge_terms(2, [p + e for p in pts], A**2 - B**2, s) for e in (w / 2, -w / 2)) / w
+        # each point (u +- A, B) +- w / 2 rounds by 2 eps of its parts (_edge_moved)
+        moved = sum(_edge_moved(2, [p + e for p in pts], s, 2 * EPS * (abs(u) + A + w / 2)) for e in (w / 2, -w / 2)) / w
+    return h / (A - B) * (16 * EPS * mag + moved)
 
 
 def test_chord_weight_code():
     """chord_weight against :eq:`int-chord`, Gaussian and flat-top profiles, and a square lined up with the beam."""
+    # the last three: a flat top 1000 voxels wide, at its centre and across its edge, and 200 wide with sigma = a / 5
     for u, om, a, s, w in [(0.3, 20.0, 1.0, 0.5, 0.0), (-1.1, 63.0, 1.0, 0.7, 0.0), (0.2, 117.0, 2.0, 0.4, 1.5),
-                           (0.6, 0.0, 1.0, 0.5, 0.0), (1.5, 200.0, 0.5, 1.0, 3.0)]:  # fmt: skip
+                           (0.6, 0.0, 1.0, 0.5, 0.0), (1.5, 200.0, 0.5, 1.0, 3.0), (0.3, 33.3, 1.0, 0.5, 1000.0),
+                           (499.8, 33.3, 1.0, 0.5, 1000.0), (-2.0, 45.0, 5.0, 1.0, 1000.0)]:  # fmt: skip
         expected = float(sp.N(_chord_expr(sp.Float(u, 30), om, sp.Float(a, 30), sp.Float(s, 30), w), 30))
         with float64():
             got = float(chord_weight(u, om, a, s, w))
