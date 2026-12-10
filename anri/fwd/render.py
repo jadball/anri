@@ -617,16 +617,20 @@ def _sensor_cells(
     return (frac, *out[1:8], (out[8][0], per_frame, decay))  # omega is not changed: its faces are the window's
 
 
+FOLD_STEPS = 8  # Newton evaluations for the fold's centre (:func:`_beam_fold`)
+STEP_LIMIT = 5.0  # in sd of the profile: a guard where the log-weight is not concave
+
+
 def _beam_fold(pos: jax.Array, mu: jax.Array, shape: tuple, row: dict, geom: dict) -> tuple:
     """Fold the beam's variation over a peak's omega profile into its Gaussian.
 
     A voxel off the axis moves across the beam while it diffracts. log(beam weight) along the scan's path (dty at each
-    omega, :func:`_dty_at`), to second order in omega about the centroid (autodiff, any beam profile),
-    multiplies the (slow, fast, omega) Gaussian: omega gets a new mean and variance, (slow, fast) keep their regression
-    on omega. Returns the new centroid and shape, the integral of the expansion over the old profile (the peak's beam
-    weight), and the expansion's coefficients (omega_c, log weight, slope, curvature) for each frame's residual.
-    Exact within frames for a Gaussian beam and a voxel moving linearly across it; per-frame weights at the frame's
-    mean omega (the previous model) miss that for peaks narrower than a frame in rows at the beam's edge.
+    omega, :func:`_dty_at`), to second order in omega about the maximum of the profile times the weight (autodiff, any
+    beam profile; Newton's method, theory page, intensity: int-fold-centre), multiplies the (slow, fast, omega)
+    Gaussian: omega gets a new mean and variance, (slow, fast) keep their regression on omega. Returns the new centroid
+    and shape, the integral of the expansion over the old profile (the peak's beam weight), and the expansion's
+    centre and coefficients (c, log weight, slope, curvature) for each frame's residual. Exact within frames for a
+    Gaussian beam and a voxel moving linearly across it.
     """
     ss, ff, oo, sf, so, fo = shape
     om_c = mu[2]
@@ -636,27 +640,45 @@ def _beam_fold(pos: jax.Array, mu: jax.Array, shape: tuple, row: dict, geom: dic
         w = beam_weight(lab, o, geom)
         return jnp.log(jnp.maximum(w, jnp.finfo(w.dtype).tiny))  # tiny of the dtype: 1e-300 is 0 in float32
 
-    # value, slope and curvature in one forward-over-forward pass: a third of the program reverse mode traced (the
-    # beam model is large, and this was half of render_peaks' compile time)
     one = jnp.ones_like(om_c)
-    (lb, beta), (_, gam) = jax.jvp(lambda o: jax.jvp(log_beam, (o,), (one,)), (om_c,), (one,))
-    # clamped: at a kink of a square voxel's chord through the beam (wherever the square lines up with it, every 90
-    # degrees) the point curvature can come out large and positive; the fold may narrow the profile, never widen it.
-    # Any error of the expansion is corrected at frame resolution by each frame's residual (render peaks).
-    gam = jnp.minimum(gam, 0.0)
-    # far outside the beam its weight underflows to 0 and the derivatives are not finite: no fold (per-frame weights)
-    beta, gam = jnp.where(jnp.isfinite(beta), beta, 0.0), jnp.where(jnp.isfinite(gam), gam, 0.0)
+
+    def expand(c: jax.Array) -> tuple:
+        # value, slope and curvature in one forward-over-forward pass: a third of the program reverse mode traced
+        # (the beam model is large, and this was half of render_peaks' compile time)
+        (lb, beta), (_, gam) = jax.jvp(lambda o: jax.jvp(log_beam, (o,), (one,)), (c,), (one,))
+        # far outside the beam its weight underflows to 0 and the derivatives are not finite: no fold (per-frame
+        # weights). Curvature clamped: at a kink of a square voxel's chord through the beam (wherever the square
+        # lines up with it, every 90 degrees) the point curvature can come out large and positive; the fold may
+        # narrow the profile, never widen it. Any error of the expansion is corrected at frame resolution by each
+        # frame's residual (render peaks).
+        beta = jnp.where(jnp.isfinite(beta), beta, 0.0)
+        gam = jnp.where(jnp.isfinite(gam), jnp.minimum(gam, 0.0), 0.0)
+        return lb, beta, gam
+
+    # Newton's method for the maximum of the profile times the weight (int-fold-centre), each step at most five of the
+    # profile's sd. One evaluation per step, in a loop (one copy of the beam's program): the expansion kept is the
+    # last one evaluated, a step short of the end
+    sd = jnp.sqrt(oo)
+
+    def newton(_: int, carry: tuple) -> tuple:
+        c = carry[4]
+        lb, beta, gam = expand(c)
+        step = (beta - (c - om_c) / oo) / (1.0 / oo - gam)
+        out = (c, lb, beta, gam, c + jnp.clip(step, -STEP_LIMIT * sd, STEP_LIMIT * sd))
+        return tuple(x.astype(om_c.dtype) for x in out)  # the row's float64 arrays must not promote a float32 peak
+
+    zero = jnp.zeros_like(om_c)
+    c, lb, beta, gam, _ = jax.lax.fori_loop(0, FOLD_STEPS, newton, (om_c, zero, zero, zero, om_c))
+    dl = om_c - c  # the same quadratic about the profile's centre (int-fold-shift)
+    lb_m, beta_m = lb + beta * dl + 0.5 * gam * dl**2, beta + gam * dl
     oo_b = 1.0 / (1.0 / oo - gam)
-    # the expansion is trusted to move the profile's centre by at most 3 sd (a kink, or a profile that is not
-    # log-quadratic, can make the slope huge): beyond that each frame's residual carries the beam's variation
-    beta = jnp.clip(beta, -3.0 / jnp.sqrt(oo_b), 3.0 / jnp.sqrt(oo_b))
-    d = oo_b * beta  # the profile's centre moves by this
+    d = oo_b * beta_m  # the profile's centre moves by this
     ks, kf = so / oo, fo / oo  # regression of slow and fast on omega
     shrink = oo - oo_b
-    mu_b = jnp.stack([mu[0] + ks * d, mu[1] + kf * d, om_c + d])
+    mu_b = jnp.stack([mu[0] + ks * d, mu[1] + kf * d, mu[2] + d])
     shape_b = (ss - ks * ks * shrink, ff - kf * kf * shrink, oo_b, sf - ks * kf * shrink, ks * oo_b, kf * oo_b)
-    weight = jnp.exp(lb + 0.5 * beta**2 * oo_b) * jnp.sqrt(oo_b / oo)
-    return mu_b, shape_b, weight, (om_c, lb, beta, gam)
+    weight = jnp.exp(lb_m + 0.5 * beta_m**2 * oo_b) * jnp.sqrt(oo_b / oo)
+    return mu_b, shape_b, weight, (c, lb, beta, gam)
 
 
 def _dty_at(omega: jax.Array, row: dict) -> jax.Array:
@@ -735,16 +757,17 @@ def _render_peaks(
             mu = mu + entries["offset"][e]
         # the beam's variation within the peak's omega profile folded into its Gaussian; each frame keeps the
         # residual of the true weight (its own dty, any profile) against that expansion, at its mean omega
-        mu, shape, beam, (om_c, lb, beta, gam) = _beam_fold(pos, mu, shape, row, geom)
+        mu, shape, beam, (c, lb, beta, gam) = _beam_fold(pos, mu, shape, row, geom)
         frac, inside, fclip, rows, cols, om_fr, in_range, origin, (f_o, f_fr, decay) = _sensor_cells(
             mu, mu, shape, org, row, window, det_shape, geom
         )
-        d_fr = om_fr - om_c
+        d_fr = om_fr - c
         log_q = lb + beta * d_fr + 0.5 * gam * d_fr**2
         fw = _frame_weights(pos, om_fr, fclip, row, geom)
-        # clipped: far from the centroid the expansion can fall far below the true weight where frac is ~0 anyway
+        # not clipped: a row at the beam's edge takes its light from the profile's tail, where the residual is large.
+        # Where it overflows the folded profile has no mass, and value's isfinite below gives no light
         log_fw = jnp.log(jnp.maximum(fw, jnp.finfo(fw.dtype).tiny))
-        per_frame = beam * jnp.exp(jnp.clip(log_fw - log_q, -30.0, 30.0)) * (fw > 0)
+        per_frame = beam * jnp.exp(log_fw - log_q) * (fw > 0)
         if "optical_depth" in entries:
             per_frame = per_frame * _transmission(entries["optical_depth"][e], ubi, hkl, etasign, om_fr, geom)
         ext = None

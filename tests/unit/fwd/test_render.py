@@ -290,34 +290,34 @@ class TestOrientationSpread(unittest.TestCase):
 
     def test_off_axis_rows(self):
         """Off the rotation axis, the spread's parts diffract at different omegas, where the voxel sits at different
-        places across the beam: the intensity per dty row must match the sub-entries'."""
-        from scipy.spatial.transform import Rotation
-
+        places across the beam: each dty row's light against the profile times the beam's weight along the path,
+        integrated exactly (a 1 um voxel 50 um off the axis, a 0.1 um sd beam, a 0.25 degree spread), within the
+        measured bound (theory page, intensity, int-frame-weight), also in rows lit only by the profile's tail. (With
+        the fold expanded about the profile's centre, and its residual clipped at e^30, the outermost rows were 30% to
+        100% too dark.)"""
         _, det_shape, geom, entries, hkl, omega_c = _single_peak_setup()
         geom = {**geom, "sig_beam": 0.1}
-        sig, r = np.radians(0.25), 50.0
-        omega = (np.floor(omega_c / 0.05) + np.arange(-30, 31)) * 0.05 + 0.025
-        ubi = entries["ubi"][:1]
-        pos = np.array([[r, 0.0, 0.0]])
-        one = {"ubi": ubi, "pos": pos, "density": np.ones(1), "sig_rot": np.array([sig])}
-        rng = np.random.default_rng(1)
-        rv = rng.normal(size=(100, 3)) * sig
-        rv = np.concatenate([rv, -rv])
-        R = Rotation.from_rotvec(rv).as_matrix()
-        cloud = {
-            "ubi": ubi[0] @ np.swapaxes(R, -1, -2),
-            "pos": np.repeat(pos, 200, 0),
-            "density": np.full(200, 1 / 200),
-        }
+        r, sig, step = 50.0, np.radians(0.25), 0.05
+        om = (np.floor(omega_c / step) + np.arange(-30, 31)) * step + step / 2
+        ent = {"ubi": entries["ubi"][:1], "pos": np.array([[r, 0.0, 0.0]]), "density": np.ones(1),
+               "sig_rot": np.array([sig])}  # fmt: skip
         y_c = -r * np.sin(np.radians(omega_c))
+        win = (len(om), 21, 21)  # the spread widens the spot: a window that holds it
+
+        def light(dty, g):
+            _, _, v, st = render_row(ent, hkl[None], np.ones(1), g, make_row(om, np.full_like(om, dty)), det_shape,
+                                     window=win, min_value=0.0, batch=BATCH)  # fmt: skip
+            return v.sum(), st["captured"][0]
+
+        flat = {**geom, "sig_beam": 1e4}  # the amplitude, from a beam flat over the peak
+        total, cap = light(y_c, flat)
+        lab = scan_to_lab(jnp.asarray(ent["pos"][0]), nscope_frame(0.0, 0.0, 0.0), omega_c, y_c)
+        amp = total / (float(beam_weight(lab, omega_c, jax.tree.map(jnp.asarray, flat))) * cap)
         dtys = np.round(y_c / 0.25) * 0.25 + np.arange(-6, 7) * 0.25
-        totals = []
-        for ent, win in ((one, (61, 9, 9)), (cloud, (5, 7, 7))):
-            totals.append([render_row(ent, hkl[None], np.ones(1), geom, make_row(omega, np.full_like(omega, y)), det_shape,
-                                      window=win, min_value=0.0, batch=256, select_chunk=1024)[2].sum() for y in dtys])  # fmt: skip
-        a, b = np.array(totals)
-        self.assertLess(b.max() / b.sum(), 0.5)  # the cloud is spread over several rows
-        self.assertLess(np.linalg.norm(a - b) / np.linalg.norm(b), 0.08)  # 0.19 with one omega per peak
+        got = np.array([light(y, geom)[0] for y in dtys]) / amp
+        want = np.array([_frame_light(ent, hkl, geom, om, step, y, 0.0, omega_c).sum() for y in dtys])
+        self.assertLess(want.min() / want.max(), 1e-4)  # the outermost rows see only the profile's tail
+        np.testing.assert_allclose(got, want, rtol=1e-3)
 
     def test_isotropic_is_its_covariance(self):
         """sig_rot = sigma per component and sig_rot = sigma^2 I as a [3, 3] covariance render the same pixels."""
@@ -423,7 +423,7 @@ def _profile_beam(ubi: jax.Array, pos: jax.Array, h: jax.Array, g: dict, sig: ja
 class TestBeamFold(unittest.TestCase):
     def test_kink_and_float32(self):
         """At omega = 0 and 180 deg a square voxel lines up with the beam (a kink in its weight): the fold stays finite
-        and moves the profile by at most 3 sd; in float32, far from the beam, it gives no NaN or infinity."""
+        and its weight positive; in float32, far from the beam, it gives no NaN or infinity."""
         from anri.fwd.render import _beam_fold
 
         _, _, geom, _, _, _ = _single_peak_setup()
@@ -437,9 +437,8 @@ class TestBeamFold(unittest.TestCase):
                                  geom)  # fmt: skip
                 mu_b, shape_b, w, _ = _beam_fold(pos.astype(dtype), jnp.array([500.0, 600.0, om], dtype),
                                                  tuple(jnp.asarray(x, dtype) for x in shape), row, g)  # fmt: skip
-                self.assertTrue(bool(jnp.isfinite(w)) and bool(jnp.all(jnp.isfinite(mu_b))), msg=f"{om} {dty} {dtype}")
-                self.assertLessEqual(abs(float(mu_b[2]) - om), 3.0 * float(jnp.sqrt(shape_b[2])) + 1e-6)
-                self.assertLess(float(w), 1e3)
+                finite = all(bool(jnp.all(jnp.isfinite(x))) for x in (w, mu_b, *shape_b))
+                self.assertTrue(finite and float(w) >= 0 and float(shape_b[2]) > 0, msg=f"{om} {dty} {dtype}")
 
 
 class TestAbsorption(unittest.TestCase):

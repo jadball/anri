@@ -699,13 +699,17 @@ def test_beam_weight_code():
 
 
 def test_beam_fold():
-    """A Gaussian omega profile times exp(l + beta d + gamma d^2 / 2): a Gaussian of variance 1 / (1 / oo - gamma)
+    """:eq:`int-fold-shift` and :eq:`int-fold`. A Gaussian omega profile times exp(l + beta d + gamma d^2 / 2): a Gaussian of variance 1 / (1 / oo - gamma)
     and mean mu + oo_b beta, of integral exp(l + beta^2 oo_b / 2) sqrt(oo_b / oo); (slow, fast) keep their regression
     on omega."""
     d = sp.symbols("d", real=True)
     oo = sp.symbols("Sigma_oo", positive=True)
     g = sp.symbols("gamma", negative=True)
     lb, beta = sp.symbols("l beta", real=True)
+    # int-fold-shift: the quadratic about c, written about the profile's centre (d = omega - mu, delta = mu - c)
+    lc, bc, delta = sp.symbols("l_c beta_c delta", real=True)
+    about_c = lc + bc * (d + delta) + g * (d + delta) ** 2 / 2
+    assert is_zero(sp.expand(about_c - (lc + bc * delta + g * delta**2 / 2 + (bc + g * delta) * d + g * d**2 / 2)))
     oo_b = 1 / (1 / oo - g)
     integrand = sp.exp(-(d**2) / (2 * oo)) / sp.sqrt(2 * sp.pi * oo) * sp.exp(lb + beta * d + g * d**2 / 2)
     weight = sp.exp(lb + beta**2 * oo_b / 2) * sp.sqrt(oo_b / oo)
@@ -719,31 +723,57 @@ def test_beam_fold():
     assert is_zero((ss - k**2 * (oo - oo_b)) - (ss - so**2 / oo + k**2 * oo_b))
 
 
+def test_fold_centre():
+    """:eq:`int-fold-centre`: Newton's step for the maximum of log N(omega; mu, oo) + log w (slope beta, curvature gamma
+    at c) is minus the first derivative over the second; at its fixed point the folded mean (int-fold-shift, int-fold)
+    is c."""
+    c, mu, beta, d = sp.symbols("c mu beta d", real=True)
+    oo = sp.symbols("Sigma_oo", positive=True)
+    g = sp.symbols("gamma", nonpositive=True)
+    # the log-product's quadratic about c, as a function of d = omega - c
+    h = -((c + d - mu) ** 2) / (2 * oo) + beta * d + g * d**2 / 2
+    h1, h2 = sp.diff(h, d).subs(d, 0), sp.diff(h, d, 2).subs(d, 0)
+    assert is_zero(-h1 / h2 - (beta - (c - mu) / oo) / (1 / oo - g))
+    oo_b = 1 / (1 / oo - g)
+    beta_mu = beta + g * (mu - c)
+    assert is_zero(sp.simplify((mu + oo_b * beta_mu).subs(beta, (c - mu) / oo) - c))
+
+
 def test_beam_fold_code():
-    """_beam_fold's new centroid, shape and weight from its own expansion (l, beta, gamma), against :eq:`int-fold`."""
+    """_beam_fold's new centroid, shape and weight from its own expansion (c, l, beta, gamma), against
+    :eq:`int-fold-shift` and :eq:`int-fold`."""
     geom = {"k_in_lab": np.array([1.0, 0.0, 0.0]), "y0": 0.0, "frame": nscope_frame(), "voxel_size": 0.5,
             "sig_beam": 0.4, "width_beam": 0.0, "sig_beam_v": 1.0, "width_beam_v": 0.0, "voxel_3d": False}  # fmt: skip
     row = make_row(np.array([11.9, 12.0, 12.1]), np.full(3, 0.3))  # dty fixed: the path is the row's dty
     mu = np.array([100.2, 50.7, 12.0])
     shape = (0.5, 0.4, 0.04, 0.1, 0.05, -0.03)
     with float64():
-        mu_b, shape_b, weight, (om_c, lb, beta, gam) = _beam_fold(jnp.array([5.0, 0.2, 0.0]), jnp.asarray(mu),
-                                                                  tuple(jnp.asarray(x) for x in shape), row, geom)  # fmt: skip
+        mu_b, shape_b, weight, (c, lb, beta, gam) = _beam_fold(jnp.array([5.0, 0.2, 0.0]), jnp.asarray(mu),
+                                                               tuple(jnp.asarray(x) for x in shape), row, geom)  # fmt: skip
     ss, ff, oo, sf, so, fo = (sp.Float(x, 30) for x in shape)
-    lb, beta, gam = (sp.Float(float(x), 30) for x in (lb, beta, gam))
-    assert float(gam) < 0 and abs(float(beta)) * float(sp.sqrt(oo)) < 3  # neither clamp is active here
+    c, lb, beta, gam = (sp.Float(float(x), 30) for x in (c, lb, beta, gam))
+    assert float(gam) < 0 and float(c) != mu[2]  # the clamp is not active, and the expansion has moved
+    delta = mu[2] - c
+    l_mu, b_mu = lb + beta * delta + gam * delta**2 / 2, beta + gam * delta  # int-fold-shift
     oo_b = 1 / (1 / oo - gam)
     ks, kf = so / oo, fo / oo
-    d = oo_b * beta
+    d = oo_b * b_mu
     exp_mu = [mu[0] + ks * d, mu[1] + kf * d, mu[2] + d]
     exp_shape = [ss - ks**2 * (oo - oo_b), ff - kf**2 * (oo - oo_b), oo_b, sf - ks * kf * (oo - oo_b), ks * oo_b,
                  kf * oo_b]  # fmt: skip
-    exp_w = sp.exp(lb + beta**2 * oo_b / 2) * sp.sqrt(oo_b / oo)
-    # each is ~10 operations of condition O(1) on these inputs: 64 ulps
-    np.testing.assert_allclose(np.asarray(mu_b), [float(sp.N(x, 30)) for x in exp_mu], rtol=64 * EPS)
-    np.testing.assert_allclose([float(x) for x in shape_b], [float(sp.N(x, 30)) for x in exp_shape], rtol=64 * EPS)
-    np.testing.assert_allclose(float(weight), float(sp.N(exp_w, 30)), rtol=64 * EPS)
-    assert float(om_c) == mu[2]
+    exp_w = sp.exp(l_mu + b_mu**2 * oo_b / 2) * sp.sqrt(oo_b / oo)
+    # rounding, from each result's largest terms: delta and b_mu carry |mu| and |beta| + |gamma delta|, d their
+    # products with oo_b; each is a path of at most 16 operations (common.tol)
+    big_b = abs(beta) + abs(gam * delta) + EPS * abs(gam) * float(mu[2])
+    d_scale = float(oo_b * big_b)
+    np.testing.assert_allclose(np.asarray(mu_b), [float(sp.N(x, 30)) for x in exp_mu],
+                               **tol(max(abs(float(mu[0])), abs(float(mu[2]))) + d_scale * float(max(abs(ks), abs(kf), 1))))  # fmt: skip
+    np.testing.assert_allclose([float(x) for x in shape_b], [float(sp.N(x, 30)) for x in exp_shape],
+                               **tol(float(max(abs(ss), abs(ff), abs(oo)) + abs(ks) * abs(kf) * oo)))  # fmt: skip
+    # the exponent's terms: its absolute error is the weight's relative error
+    exponent = float(abs(lb) + abs(beta * delta) + abs(gam) * delta**2 / 2 + big_b**2 * oo_b / 2) + 1
+    exp_w = float(sp.N(exp_w, 30))
+    np.testing.assert_allclose(float(weight), exp_w, **tol(exponent * exp_w))
 
 
 def test_dty_motion():
