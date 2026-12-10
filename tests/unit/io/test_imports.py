@@ -126,7 +126,8 @@ def test_spatial_pointer(tmp_path):
     with pytest.raises(ValueError, match="not near the stated"):
         spatial.read({"kind": "nexus", "file": path, "centre_offset": 0.0})
     dx, dy = spatial.read({"kind": "nexus", "file": "edges.h5", "centre_offset": 0.5}, folder=str(tmp_path), shape=n)
-    assert np.abs(dx).max() < 1e-4 and np.abs(dy).max() < 1e-4
+    ulp = (max(n) + 1) * float(np.finfo(np.float32).eps)  # a float32 corner's rounding, in pixels
+    assert np.abs(dx).max() <= 2 * ulp and np.abs(dy).max() <= 2 * ulp
     with pytest.raises(ValueError, match="shape"):
         spatial.read({"kind": "nexus", "file": path, "centre_offset": 0.5}, shape=(5, 6))
     with pytest.raises(ValueError, match="kind"):
@@ -136,9 +137,9 @@ def test_spatial_pointer(tmp_path):
     s, f = np.mgrid[0 : n[0], 0 : n[1]]
     old_dy = (corners[:, :, :, 1].mean(2) / np.mean([75e-6, 75e-6]) - s).astype(np.float32)  # the code before
     old_dx = (corners[:, :, :, 2].mean(2) / np.mean([75e-6, 75e-6]) - f).astype(np.float32)
-    np.testing.assert_allclose(new_dy, old_dy, rtol=0, atol=4e-6)  # float32 corners: the mean now in float64
-    np.testing.assert_allclose(new_dx, old_dx, rtol=0, atol=4e-6)
-    np.testing.assert_allclose(new_dy, 0.5, rtol=0, atol=1e-4)  # ImageD11's half pixel, for a file of edges
+    np.testing.assert_allclose(new_dy, old_dy, rtol=0, atol=2 * ulp)  # float32 corners: the mean now in float64
+    np.testing.assert_allclose(new_dx, old_dx, rtol=0, atol=2 * ulp)
+    np.testing.assert_allclose(new_dy, 0.5, rtol=0, atol=2 * ulp)  # ImageD11's half pixel, for a file of edges
     flipped = str(tmp_path / "flipped.h5")
     _corner_file(flipped, n, 0.5, orientation=2)
     with pytest.raises(ValueError, match="orientation 2"):
@@ -194,8 +195,9 @@ def test_gonio_offsets(tmp_path):
     turns = [np.asarray(gonio.scan_rotation(new, om)) @ np.asarray(gonio.scan_rotation(old, om)).T
              for om in (0.0, 70.0, 200.0)]  # fmt: skip
     for Q in turns:
-        np.testing.assert_allclose(Q, turns[0], rtol=0, atol=1e-6)
-        np.testing.assert_allclose(Q[:, 0], [1.0, 0.0, 0.0], rtol=0, atol=1e-6)  # a turn about the beam
+        ulps = 4 * np.finfo(float).eps  # products of two rotations, entries <= 1
+        np.testing.assert_allclose(Q, turns[0], rtol=0, atol=ulps)
+        np.testing.assert_allclose(Q[:, 0], [1.0, 0.0, 0.0], rtol=0, atol=ulps)  # a turn about the beam
     assert abs(turns[0][2, 1]) > 1e-3  # chi made one
 
     import h5py

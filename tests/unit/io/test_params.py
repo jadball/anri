@@ -382,7 +382,7 @@ class TestGeometry(unittest.TestCase):
                              (150000.0, 1027.0, 1095.0, -1, 0.0, 0.0))  # fmt: skip
             eps = np.finfo(np.float64).eps  # mrad to rad through degrees: two products, each rounded
             np.testing.assert_allclose([p["tilt_x"], p["tilt_y"], p["tilt_z"]], [1e-3, 2e-3, 3e-3], rtol=4 * eps, atol=0)
-            self.assertAlmostEqual(p["wavelength"], params.HC / 70.0, places=15)
+            self.assertEqual(p["wavelength"], params.HC / 70.0)  # the same quotient
             self.assertEqual(g["gonio"]["offsets"], {"diffry": 0.0213, "diffty": -12.3})  # degrees and micrometres
             self.assertEqual((g["y0"], g["detector"], g["shape"]), (12.3, "eiger", [2162, 2068]))
             self.assertEqual((g["mask"], g["phases"]), (os.path.join(d, "g", "mask.edf"), {"Fe": os.path.join(d, "g", "Fe.cif")}))
@@ -483,5 +483,5 @@ class TestImaged11Files(unittest.TestCase):
             back = imaged11.read_pars_json(imaged11.export_file(path, os.path.join(d, "out"), "um"))
             self.assertEqual(back[1], "Fe")
             self.assertEqual({k: back[0][k] for k in pars if k != "wedge"}, {k: v for k, v in pars.items() if k != "wedge"})
-            self.assertAlmostEqual(back[0]["wedge"], -0.0213, places=12)
+            self.assertEqual(back[0]["wedge"], -0.0213)  # the offset written, negated
             self.assertEqual(back[2]["cell_lattice_[P,A,B,C,I,F,R]"], 229)

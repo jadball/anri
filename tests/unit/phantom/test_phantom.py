@@ -39,11 +39,18 @@ class TestPolycrystal(unittest.TestCase):
         ph, ops = self.ph, cubic_ops()
         U, grain, twin, cell = (ph[k].reshape(-1, *ph[k].shape[2:]) for k in ("U", "grain", "twin", "cell"))
         g = grain[twin][0]
-        parent = np.flatnonzero((grain == g) & ~twin)
-        twins = np.flatnonzero(twin)
-        m = min(len(parent), len(twins))
-        mis = anri.crystal.orientation.disorientation(U[parent[:m]], U[twins[:m]], ops)
-        np.testing.assert_allclose(mis, 60.0, atol=3.0)  # Sigma3, give or take two cells' rotations
+        # a twin voxel is its cell's orientation turned 60 deg about the grain's <111> (phantom.polycrystal), so beside
+        # a parent voxel of the same cell its disorientation is the Sigma3's 60 deg exactly: to the rounding of an
+        # arccos at cos = 1/2 (eps / sin 60 deg, radians) of a trace of products of entries <= 1
+        pairs = []
+        for c in np.unique(cell[twin & (grain == g)]):
+            t, p = (np.flatnonzero((cell == c) & (grain == g) & w) for w in (twin, ~twin))
+            if len(t) and len(p):
+                pairs.append((p[0], t[0]))
+        p_idx, t_idx = np.array(pairs).T
+        self.assertGreater(len(pairs), 1)
+        mis = anri.crystal.orientation.disorientation(U[p_idx], U[t_idx], ops)
+        np.testing.assert_allclose(mis, 60.0, rtol=0, atol=np.degrees(16 * np.finfo(float).eps / np.sin(np.pi / 3)))
         # two voxels of one cell share an orientation; different cells of one grain are a little apart
         same = [np.flatnonzero((cell == c) & (grain == g) & ~twin)[:2] for c in np.unique(cell[(grain == g) & ~twin])]
         pairs = np.array([p for p in same if len(p) == 2])
@@ -57,14 +64,23 @@ class TestDeformation(unittest.TestCase):
     """Cells accumulating like a random walk, intrinsic spread and bent grains."""
 
     def test_brownian_field(self):
+        """The mean square increment is rms_deg^2 at the scale, and at 4x the distance it is what the field's spectrum
+        (power k^-3 in 2D, on its own grid) gives: about 4.3x, a random walk's 4x on a discrete grid. Means over
+        seeds, each within 5 of its standard errors (from the seeds' own spread)."""
         xy = np.stack(np.meshgrid(np.arange(64.0), [0.0, 16.0, 32.0, 48.0]), -1).reshape(-1, 2)
-        d = []
-        for seed in range(4):
+        msd = []
+        for seed in range(32):
             f = anri.phantom.brownian_field(xy, 1.0, 2.0, 0.1, np.random.default_rng(seed)).reshape(4, 64, 3)
-            d.append([np.mean((f[:, k:] - f[:, :-k]) ** 2) for k in (2, 8)])
-        rms = np.sqrt(np.mean(d, 0))
-        self.assertAlmostEqual(rms[0], 0.1, delta=0.02)  # 0.1 deg per component at the scale
-        self.assertAlmostEqual(rms[1] / rms[0], 2.0, delta=0.4)  # 4x the distance, 2x the rms: a random walk
+            msd.append([np.mean((f[:, k:] - f[:, :-k]) ** 2) for k in (2, 8)])
+        msd = np.array(msd)
+        m = int(2 * np.ceil(np.ptp(xy, 0).max() + 2))  # the field's grid (step 1)
+        fx, fy = np.meshgrid(np.fft.fftfreq(m), np.fft.fftfreq(m), indexing="ij")
+        k = np.hypot(fx, fy)
+        power = np.where(k > 0, k, np.inf) ** -3.0
+        structure = [np.sum(power * (1 - np.cos(2 * np.pi * fx * lag))) for lag in (2, 8)]
+        want = 0.1**2 * np.array([1.0, structure[1] / structure[0]])
+        se = msd.std(0, ddof=1) / np.sqrt(len(msd))
+        np.testing.assert_array_less(np.abs(msd.mean(0) - want), 5 * se)
 
     def test_defaults_unchanged(self):
         a = anri.phantom.polycrystal(41, 0.5, 10.0, 6, seed=3)
@@ -191,11 +207,12 @@ class TestPolycrystal3D(unittest.TestCase):
             self.assertTrue(np.all((rgb[solid] >= 0) & (rgb[solid] <= 1)))
             labels = tm.labels[solid]
             first = rgb[solid][np.unique(labels, return_index=True)[1]][np.searchsorted(np.unique(labels), labels)]
-            np.testing.assert_allclose(rgb[solid], first, atol=1e-6)
+            np.testing.assert_array_equal(rgb[solid], first)
         per_grain = {k: tm.maps[k].copy() for k in ("ipf_x", "ipf_y", "ipf_z")}
         tm.get_ipf_maps()  # ImageD11 colouring every voxel: the per-grain shortcut gives the same colours
         for k, v in per_grain.items():
-            np.testing.assert_allclose(v, tm.maps[k], rtol=0, atol=1e-12)
+            # colours in [0, 1] by two codes (ImageD11 per voxel, anri per grain): their roundings, a few ulps
+            np.testing.assert_allclose(v, tm.maps[k], rtol=0, atol=16 * np.finfo(float).eps)
         B = anri.crystal.structure.B_matrix(lp)
         for k in range(4):
             e = anri.io.imaged11.entries_from_tensormap(tm, z_layer=k)
@@ -206,11 +223,13 @@ class TestPolycrystal3D(unittest.TestCase):
             pos = ph["pos"][layer][inside]
             order = np.lexsort((pos[:, 1], pos[:, 0]))
             got = np.lexsort((e["pos"][:, 1], e["pos"][:, 0]))
-            np.testing.assert_allclose(e["pos"][got], pos[order], atol=1e-12)
+            np.testing.assert_array_equal(e["pos"][got], pos[order])
             strain, U = anri.calib.fit.lattice_strain(e["ubi"][got], np.asarray(B))
             grain = ph["grain"][k].ravel()[inside][order]
-            np.testing.assert_allclose(strain, ph["strain"][grain], atol=1e-13)
-            np.testing.assert_allclose(U, ph["U"][k].reshape(-1, 3, 3)[inside][order], atol=1e-13)
+            # through the UBI and back: a deformation gradient and a rotation of entries near 1, so a few ulps of 1
+            ulps = 16 * np.finfo(float).eps
+            np.testing.assert_allclose(strain, ph["strain"][grain], rtol=0, atol=ulps)
+            np.testing.assert_allclose(U, ph["U"][k].reshape(-1, 3, 3)[inside][order], rtol=0, atol=ulps)
 
 
 if __name__ == "__main__":
