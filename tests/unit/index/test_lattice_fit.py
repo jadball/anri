@@ -69,7 +69,11 @@ class TestFit(unittest.TestCase):
             np.testing.assert_allclose(r["lattice"][:3], want[:3], atol=float(4 * r["lattice_esd"][:3].max()))
             np.testing.assert_array_equal(r["lattice"][3:], want[3:])  # angles the space group fixes
             self.assertEqual(float(r["lattice_esd"][3:].max()), 0.0)
-            self.assertEqual(r["lattice"][0], r["lattice"][1])  # a = b: within the space group
+            # a = b within the space group, to the rounding of G = inv(G*) (_lattice_of): each element of an inverse
+            # is good to n cond(G*) eps relatively (n = 3), and the square root halves that
+            Gs = np.einsum("k,kij->ij", r["p"], lattice.lines(r["lattice_start"], TRUE[n][1], WL, 5.0)["basis"])
+            eps = np.finfo(float).eps
+            self.assertLessEqual(abs(r["lattice"][0] - r["lattice"][1]), 1.5 * np.linalg.cond(Gs) * eps * r["lattice"][0])
             iso = r["isolated"]
             self.assertGreater(iso.sum(), 2)
             self.assertLess(float(np.max(np.abs(r["strain"][iso]) / r["strain_esd"][iso])), 4.0)

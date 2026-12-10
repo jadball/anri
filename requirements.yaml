@@ -32,11 +32,12 @@ optional_dependencies:
     # which 2.1.3 lacks. Built from source (C, needs a compiler); a git pin cannot go to PyPI, so drop it before
     # anri's first release.
     - pip: ImageD11 @ git+https://github.com/FABLE-3DXRD/ImageD11@ad07736fe818838163b2977c08008e9d15695652  # for testing
-    # pyFAI: tests/reference/test_pyfai.py checks anri's import of its geometry against pyFAI itself. Wheels for
-    # every platform but macOS Intel, which has none for Python 3.14 (a source build needs a compiler and meson)
-    - pip: pyFAI  # [linux]
-    - pip: pyFAI  # [win]
-    - pip: pyFAI  # [arm64]
+    # pyFAI: tests/reference/test_pyfai.py checks anri's import of its geometry against pyFAI itself. 2026.9 or
+    # later, for its orientation and spline fixes: Python 3.10+ only (2025.3 was the last for 3.9), and no macOS
+    # Intel wheel for Python 3.14 (a source build needs a compiler and meson)
+    - pip: pyFAI >=2026.9; python_version >= "3.10"  # [linux]
+    - pip: pyFAI >=2026.9; python_version >= "3.10"  # [win]
+    - pip: pyFAI >=2026.9; python_version >= "3.10"  # [arm64]
     - pip: twine
     - pip: build
     - pip: setuptools
