@@ -102,7 +102,7 @@ wavelength is not linear: to first order :math:`\sigma_\lambda = \lambda\,\sigma
 The quantities of one fit within one tier (below, "Files and tiers") are a **group**: they are written together, in
 one table, with their correlation, the stage file that fitted them, its groups in other tiers, and what it held fixed:
 
-.. code-block:: toml
+.. code-block:: text
 
     [detector.eiger.pose]
     group = { fitted = "si_0103_calib.h5", id = "4f1c...", partners = ["beam.wavelength"],
