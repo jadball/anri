@@ -1730,6 +1730,11 @@ def _fit_setup(filter_file: str, y0: float | str | None, beam: float, mask: str 
         else:
             sel = load_mask(mask, NR, YSTEP, log).ravel()
         log(f"mask ({mask}): {sel.sum()} of {NV} voxels fitted")
+        if not sel.any():
+            why = (" the projections never light a row at every omega, as with a few grains and rings: give a mask "
+                   "file instead (anri.index.mask.threshold_mask of anri.index.diagnostics.back_projection, saved "
+                   "with save_mask) or 'disc'" if mask == "auto" else "")  # fmt: skip
+            raise ValueError(f"mask ({mask}) selects no voxel:{why or ' nothing to fit'}")
     n_ob, b_ob = dims[3], dims[1]
     om = jnp.asarray(sc["om0"] + (np.arange(n_ob) + 0.5) * b_ob, jnp.float32)
     k_in, frame = scan_beam(scan)

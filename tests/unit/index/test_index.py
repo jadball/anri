@@ -794,6 +794,10 @@ class TestFitStage(unittest.TestCase):
             plain = ix.stages.stage_fit(filt, os.path.join(tmp, "plain.h5"), cand=32, max_iter=3, refine_to=0, levels=0,
                                         block_gb=1 / 16, log=quiet)  # fmt: skip
             self.assertEqual(anri.io.provenance.read_provenance(plain)["resolved"]["orientation_step"], 3.0)
+            empty = os.path.join(tmp, "empty_mask.npz")  # a mask with no voxel is refused before any fitting
+            ix.mask.save_mask(empty, np.zeros((9, 9), bool), 1.0)
+            with self.assertRaisesRegex(ValueError, "selects no voxel"):
+                ix.stages.stage_fit(filt, os.path.join(tmp, "empty.h5"), mask=empty, log=quiet)
             # a beam profile, read from a table rebuilt for each level (idx-chord-table)
             lines = []
             beam = ix.stages.stage_fit(filt, os.path.join(tmp, "beam.h5"), cand=32, max_iter=3, refine_to=0, beam=1.0,
@@ -926,6 +930,38 @@ class TestProvenance(unittest.TestCase):
         self.assertEqual(args.command, "run")
         for k, v in recorded.items():
             self.assertEqual(getattr(args, k, None), list(v) if isinstance(v, tuple) else v, msg=k)  # None: not given
+
+    def test_main_dispatch(self):
+        """Each subcommand calls its own stage, the output by name (a dataset stage's first three are its dataset), and
+        run chains the five."""
+        import functools
+        import sys
+        from unittest import mock
+
+        import anri.index.__main__ as cli
+
+        calls = []
+
+        def fake(name, func):
+            @functools.wraps(func)  # the real signature, which the options are resolved against
+            def stage(*args, **kwargs):
+                calls.append((name, args, kwargs.get("out"), kwargs.get("analysisroot")))
+                return kwargs.get("out") or f"{name}.h5"
+
+            return stage
+
+        stages = {n: (fake(n, f), skip) for n, (f, skip) in cli.STAGES.items()}
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(cli.STAGES, stages), mock.patch("anri.utils.setup"):
+            for argv in (["powder", "/a", "s", "d", "--outdir", tmp], ["search", "h.h5", "--out", "x.h5"],
+                         ["lattice", "p.h5"], ["run", "/a", "s", "d", "--outdir", tmp]):  # fmt: skip
+                with mock.patch.object(sys, "argv", ["anri.index", *argv]):
+                    cli.main()
+        self.assertEqual(calls[:3], [("powder", (), os.path.join(tmp, "s_d_powder.h5"), "/a"),
+                                     ("search", ("h.h5",), "x.h5", None), ("lattice", ("p.h5",), None, None)])  # fmt: skip
+        hist = os.path.join(tmp, "s_d_histogram.h5")
+        self.assertEqual(calls[3:], [("histogram", (), hist, "/a"), ("search", (hist,), None, None),
+                                     ("filter", ("search.h5",), None, None), ("fit", ("filter.h5",), None, None),
+                                     ("populations", ("fit.h5",), None, None)])  # fmt: skip
 
     def test_run_parameters(self):
         """show --params gives each stage's table, and run --params resolves every option back from it."""
