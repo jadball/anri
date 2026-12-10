@@ -25,6 +25,7 @@ PARS = {
 A_FE = 2.8665
 FE_CIF = os.path.join(os.path.dirname(__file__), "..", "..", "data", "cif", "Fe.cif")
 E32 = float(np.finfo(np.float32).eps)
+EPS = float(np.finfo(np.float64).eps)
 
 
 def geometry(sig_beam=0.5):
@@ -88,8 +89,12 @@ class TestRings(unittest.TestCase):
         x = lo + (np.arange(1000) + 0.5) * step
         prof = 100 * np.exp(-0.5 * ((x - 5.01) / 0.02) ** 2) + 50 * np.exp(-0.5 * ((x - 6.0) / 0.04) ** 2) + 1.0
         off, hw = ix.data.ring_widths(prof, lo, step, ring_tth)
-        np.testing.assert_allclose(off, [0.01, 0.0], atol=0.002)
-        np.testing.assert_allclose(hw, [1.96 * 0.02, 1.96 * 0.04], rtol=0.1)  # 95% of a Gaussian
+        # each window (+-0.5 deg, 12 sd or more) holds its Gaussian whole, and the median of its outer fifth is the
+        # background (the Gaussians there are below 1e-30): the net profile is the Gaussian, whose centroid over bins
+        # of a tenth of its sd is its mean to exp(-2 pi^2 100) (Sheppard). Left: rounding of sums of 250 bins at ~6 deg
+        np.testing.assert_allclose(off, [0.01, 0.0], rtol=0, atol=500 * EPS * 6.0)
+        # 95% of a Gaussian lies within 1.96 sd; the bins quantise that distance to one step
+        np.testing.assert_array_less(np.abs(hw - [1.959964 * 0.02, 1.959964 * 0.04]), step)
 
 
 class TestDiagnostics(unittest.TestCase):
@@ -149,7 +154,9 @@ class TestOccupancy(unittest.TestCase):
         horizontal = np.hypot(np.cos(t), np.sin(t) * np.sin(e))  # k_out at omega = 0, beam along x
         expected = np.exp(-mu * (r + r / horizontal))
         ratio = np.asarray(wa).sum(-1)[0, 0] / np.asarray(w0).sum(-1)[0, 0]
-        np.testing.assert_allclose(ratio, expected, rtol=0.02)
+        # edge_distances resolves the disc's edge to about a voxel (bilinear on a pixelated disc): each path within
+        # one step, in and out (the way out longer by 1 / horizontal)
+        np.testing.assert_allclose(ratio, expected, rtol=mu * step * (1 + 1 / horizontal.max()))
 
     def test_padding_is_invisible(self):
         """Padded voxels get no entries: a far-away one (1e6, 1e6) would cross the axis's ray at omega 135, 315."""
@@ -193,24 +200,24 @@ class TestOccupancy(unittest.TestCase):
         np.testing.assert_array_equal(offsets[0, 2:], 0.0)
 
     def test_dty_offsets(self):
-        """system puts a voxel in the rows its ddty offsets say (the offsets: test_indexing.py::test_dty_offsets_code)."""
+        """system puts a voxel in the rows its ddty offsets say (the offsets: test_indexing.py::test_dty_offsets_code):
+        rows 0.3 further along dty see the voxel as rows at their nominal dty see one whose dty is 0.3 lower."""
         ystep = 1.0
         for n_beam in (0, 7):  # the 2-row model and a beam profile
-            # a beam wide enough that rows sample its profile evenly (a narrow one, sampled at whole rows, has its
-            # centroid a little off its centre)
             scan = {"y0": 0.0, "dty0": -10.0, "frame": nscope_frame(), "ystep": ystep, "n_rows": 21, "om0": -180.0, "sig_beam": 0.8,
                     "width_beam": 0.0, "voxel": 1.0}  # fmt: skip
-            one, pos = jnp.ones((1, 1, 1)), jnp.asarray([[0.0, 0.3, 0.0]], jnp.float32)
-            rows = []
-            for ddty in (None, np.full((21, 360), 0.3)):
+            one = jnp.ones((1, 1, 1))
+            # at omega = 0, dty = -y (dif-dty): y = 0.3 is at dty -0.3, y = 0.6 at dty -0.6
+            got = []
+            for y, ddty in ((0.3, np.full((21, 360), 0.3)), (0.6, None)):
                 sc = scan if ddty is None else {**scan, "ddty": jnp.asarray(ddty, jnp.float32)}
-                idx, wt = ix.occupancy.system(one * 10.0, one * 0.0, one > 0, one, jnp.asarray([0]), pos, sc, 1.0, 1.0, 360, 360,
-                                    n_beam)  # fmt: skip
-                idx, wt = np.asarray(idx).ravel(), np.asarray(wt).ravel()
-                w = np.bincount(idx[idx >= 0] % 21, weights=wt[idx >= 0], minlength=21)
-                rows.append((w * (scan["dty0"] + np.arange(21) * ystep)).sum() / w.sum())
-            # every row 0.3 further along dty: the voxel is seen by rows whose nominal dty is 0.3 lower
-            self.assertAlmostEqual(rows[1] - rows[0], -0.3, delta=0.02)
+                pos = jnp.asarray([[0.0, y, 0.0]], jnp.float32)
+                got.append(ix.occupancy.system(one * 10.0, one * 0.0, one > 0, one, jnp.asarray([0]), pos, sc, 1.0, 1.0,
+                                               360, 360, n_beam))  # fmt: skip
+            np.testing.assert_array_equal(got[0][0], got[1][0])
+            # the voxel's fractional row from dty in float32 (values ~10): its weights move by their slope (<= 1 per
+            # row) times that rounding
+            np.testing.assert_allclose(got[0][1], got[1][1], rtol=0, atol=32 * E32 * 10)
 
     def test_beam_table(self):
         """system reads the beam's weights from beam_table's table within idx-chord-table's bound of the exact ones
@@ -229,7 +236,10 @@ class TestOccupancy(unittest.TestCase):
         got = [ix.occupancy.system(eta, om, one > 0, one, jnp.zeros(40, jnp.int32), pos, sc, 1.0, 1.0, 360, 360, n)
                for sc in (scan, tab)]  # fmt: skip
         np.testing.assert_array_equal(got[0][0], got[1][0])
-        np.testing.assert_allclose(got[1][1], got[0][1], rtol=0, atol=bound + 2e-6)  # 7e-7 rounding (int-chord-mean)
+        # both in float32: the exact form within 7e-7 of the largest weight (theory page, intensity, int-chord-mean,
+        # Measured), the table's bilinear read a few roundings more
+        big = float(np.abs(got[0][1]).max())
+        np.testing.assert_allclose(got[1][1], got[0][1], rtol=0, atol=bound + (7e-7 + 8 * E32) * big)
         coarse = ix.occupancy.beam_table(ix.data.coarsen_scan(tab, 3), n)
         self.assertGreater(coarse["beam_u_max"], tab["beam_u_max"])  # rows of the coarse step
         narrow = ix.occupancy.beam_table({**scan, "sig_beam": 1e-4}, 3)  # a beam far narrower than a voxel
@@ -421,9 +431,10 @@ class TestOccupancy(unittest.TestCase):
         H = np.zeros((3, 4, 5), np.float32)
         H[0, 1, 2], H[2, 3, 4], H[1, 0, 0] = 2 * 0.95, 7.0, 40.0
         censor, smallest = ix.occupancy.censor_level(H)
-        self.assertAlmostEqual(smallest, 1.9, places=5)
-        self.assertAlmostEqual(censor, 3 * 1.9, places=5)
-        self.assertAlmostEqual(ix.occupancy.censor_level(H, pixels_in_spot=5)[0], 5 * 1.9, places=5)
+        # 2 x 0.95 rounded to float32, then one float32 product
+        self.assertAlmostEqual(smallest, 1.9, delta=E32 * 1.9)
+        self.assertAlmostEqual(censor, 3 * 1.9, delta=2 * E32 * 3 * 1.9)
+        self.assertAlmostEqual(ix.occupancy.censor_level(H, pixels_in_spot=5)[0], 5 * 1.9, delta=2 * E32 * 5 * 1.9)
         self.assertEqual(ix.occupancy.censor_level(np.zeros(4, np.float32)), (0.0, 0.0))
 
     def test_censored_blocks(self):
@@ -481,14 +492,17 @@ class TestOccupancy(unittest.TestCase):
         dty = anri.geom.gonio.find_dty_for_beam_xy(pos[:, None, None, :], k, om, frame)[:, 0, 0]
         for v, o, d in zip(pos, om[:, 0, 0], dty):
             across = anri.geom.beam.beam_offsets(anri.geom.gonio.scan_to_lab(v, frame, o, d), k)[0]
-            self.assertAlmostEqual(float(across), 0.0, places=4)  # the renderer's beam passes through the voxel
+            # the renderer's beam passes through the voxel: float32, positions and dty up to ~10 um, ~30 operations
+            self.assertAlmostEqual(float(across), 0.0, delta=32 * E32 * 10)
         scan = {"y0": y0, "dty0": -10.0, "ystep": 1.0, "n_rows": 21, "om0": -180.0, "k_in_lab": k,
                 "frame": frame}  # fmt: skip
         one = jnp.ones((6, 1, 1))
         idx, wt = ix.occupancy.system(one * 10.0, om, one > 0, one, jnp.asarray([0]), pos, scan, 1.0, 1.0, 360, 360)
         rows = np.asarray(idx) % 21
         centre = (np.asarray(wt) * (scan["dty0"] + rows)).sum((1, 2, 3)) / np.asarray(wt).sum((1, 2, 3))
-        np.testing.assert_allclose(centre, dty, atol=1e-4)
+        # the two-row model shares each weight linearly between the rows around it: its centroid is the voxel's dty,
+        # in float32
+        np.testing.assert_allclose(centre, dty, rtol=0, atol=32 * E32 * 10)
 
     def test_coarsen_scan(self):
         """Coarse rows: the geometry of summed rows, and ddty as dty_offsets gives it for the summed rows directly."""
@@ -503,7 +517,8 @@ class TestOccupancy(unittest.TestCase):
             self.assertEqual((c["n_rows"], c["ystep"], c["voxel"], c["width_beam"]), (-(-n_rows // g), g, g, g - 1))
             self.assertAlmostEqual(c["dty0"], 0.5 * (g - 1) * ystep)
             direct = ix.data.dty_offsets(dty, om, edges, g, 0.0, 1.0, 360, c["dty0"], c["ystep"])
-            np.testing.assert_allclose(c["ddty"], direct, atol=1e-6)
+            # float32 against float64: a few roundings of values up to ~2 rows
+            np.testing.assert_allclose(c["ddty"], direct, rtol=0, atol=16 * E32 * np.abs(direct).max())
 
 
 class TestPopulations(unittest.TestCase):
@@ -521,8 +536,13 @@ class TestPopulations(unittest.TestCase):
         frac, U, spread, n = ix.populations.group(f, cand, U_list, ops, 2.0)
         np.testing.assert_allclose(frac[0, :3], [0.8, 0.17, 0.03], atol=16 * E32)  # float32 shares of the occupancy
         np.testing.assert_array_equal(n[0, :3], [4, 1, 1])
-        self.assertLess(anri.crystal.orientation.disorientation(U[0, :1], U0[None], ops)[0], 0.5)
-        self.assertLess(anri.crystal.orientation.disorientation(U[0, 1:2], (twin @ U0)[None], ops)[0], 0.05)  # float32
+        # each mean is its members' occupancy-weighted matrix mean projected back to a rotation (populations.group);
+        # computed in float32, so each matrix entry is good to ~16 eps32 and the rotation between them to 32 eps32 rad
+        M = np.tensordot(f[0, :4], U_list[:4], 1)
+        u, _, vt = np.linalg.svd(M)
+        tol = np.degrees(32 * E32)
+        self.assertLess(anri.crystal.orientation.disorientation(U[0, :1], (u @ vt)[None], ops)[0], tol)
+        self.assertLess(anri.crystal.orientation.disorientation(U[0, 1:2], (twin @ U0)[None], ops)[0], tol)
         self.assertGreater(spread[0, 0], 0.2)
 
     def test_largest_first(self):
@@ -532,7 +552,10 @@ class TestPopulations(unittest.TestCase):
         frac, mean, _, n = ix.populations.group(f, np.arange(3)[None], U, np.eye(3)[None], 1.0, p=2, m=3, vb=1)
         np.testing.assert_allclose(frac[0], [0.625, 0.375], rtol=16 * E32)
         np.testing.assert_array_equal(n[0], [2, 1])
-        self.assertAlmostEqual(float(np.degrees(anri.maths.rotation.rotation_angle(mean[0, 0]))), 10.05, places=2)
+        # equal weights on 10 and 10.1 deg about one axis: the projected mean is 10.05 deg by symmetry. The angle from
+        # a float32 matrix (arccos of its trace, 3 entries of ~16 eps32 each): 48 eps32 / (2 sin 10.05 deg) rad
+        angle = float(np.degrees(anri.maths.rotation.rotation_angle(mean[0, 0])))
+        self.assertAlmostEqual(angle, 10.05, delta=np.degrees(48 * E32 / (2 * np.sin(np.radians(10.05)))))
 
     def test_spread_thin(self):
         """Occupancy spread thinly over many candidates is one population with a spread, never the identity (#27)."""
@@ -546,7 +569,9 @@ class TestPopulations(unittest.TestCase):
         np.testing.assert_allclose(frac[0, 0], 1.0, rtol=16 * E32)
         frac16 = ix.populations.group(np.ones((1, 64)), np.arange(64)[None], U, np.eye(3)[None], 1.0, m=16)[0]
         np.testing.assert_allclose(frac16[0, 0], 16 / 64, rtol=16 * E32)  # m = 16 sees a quarter of it
-        self.assertAlmostEqual(float(np.degrees(anri.maths.rotation.rotation_angle(mean[0, 0]))), 40.315, delta=0.01)
+        # equal weights on 40 + 0.01 k deg about one axis, k < 64: 40.315 deg by symmetry, as in test_largest_first
+        angle = float(np.degrees(anri.maths.rotation.rotation_angle(mean[0, 0])))
+        self.assertAlmostEqual(angle, 40.315, delta=np.degrees(48 * E32 / (2 * np.sin(np.radians(40.315)))))
         self.assertGreater(spread[0, 0], 0.0)
 
     def test_occupancy_weighted(self):
@@ -1113,7 +1138,9 @@ class TestStructureFactors(unittest.TestCase):
             warnings.simplefilter("ignore")
             rings = ix.data.ring_table(*c, PARS["wavelength"], 3, __import__("Dans_Diffraction").Crystal(cif))
         F2 = rings["F2"]
-        self.assertAlmostEqual(float(F2.mean()), 1.0, places=5)
+        # scaled by its own mean: 1 to the rounding of two sums of len(F2) terms (Higham's gamma_n) and the quotients
+        eps = float(np.finfo(np.asarray(F2).dtype).eps)
+        self.assertAlmostEqual(float(F2.mean()), 1.0, delta=(2 * len(F2) + 2) * eps)
         per_ring = [F2[rings["ring_j"][::2] == r].mean() for r in range(3)]
         self.assertGreater(per_ring[0], per_ring[1])  # the form factor falls with 2theta
         self.assertGreater(per_ring[1], per_ring[2])
@@ -1263,8 +1290,8 @@ class TestLocalSearch(unittest.TestCase):
         U = u @ vt  # exact rotations (rotations() gives float32)
         ch = ix.local.children(U, 3.0)
         self.assertEqual(ch.shape, (54, 3, 3))
-        np.testing.assert_allclose(ch[13], U[0], atol=1e-12)
-        np.testing.assert_allclose(ch[27 + 13], U[1], atol=1e-12)
+        np.testing.assert_allclose(ch[13], U[0], rtol=0, atol=16 * EPS)  # one 3 x 3 product with the rotation by 0
+        np.testing.assert_allclose(ch[27 + 13], U[1], rtol=0, atol=16 * EPS)
 
     def test_kept_and_inherit(self):
         """A voxel's orientations holding min_share of its occupancy are subdivided; it inherits their children only."""
@@ -1321,7 +1348,7 @@ class TestInherit(unittest.TestCase):
         # too few slots: the neighbours' go before the voxel's own
         cand, _, lost = ix.occupancy.inherit_candidates(fine[:1], pos_c, f_c, cand_c, 1)
         self.assertEqual(cand[0, 0], 12)
-        self.assertAlmostEqual(float(lost[0]), 0.5 / 13.5, places=6)
+        self.assertAlmostEqual(float(lost[0]), 0.5 / 13.5, delta=4 * E32 * 0.5 / 13.5)  # a float32 sum and quotient
 
     def test_duplicates(self):
         """An orientation in several neighbours ranks by its largest occupancy, and comes once (issue #28)."""
@@ -1417,7 +1444,9 @@ class TestPhases(unittest.TestCase):
         one = ix.phases.sinogram([px], geom, lo, hi, 0.0, 30.0, 12, 5, 4096)
         parts = [tuple(a[i : i + 700] for a in px) for i in range(0, n, 700)]
         many = ix.phases.sinogram(parts, geom, lo, hi, 0.0, 30.0, 12, 5, 1024)
-        np.testing.assert_allclose(many, one, rtol=1e-5, atol=1e-5 * float(np.abs(one).max()))
+        # sums of positive float32 values in another order: each bin within 2 n eps of itself (Higham's gamma_n, n
+        # the pixels at most)
+        np.testing.assert_allclose(many, one, rtol=2 * n * E32, atol=0)
         self.assertGreater(float(one.sum()), 0.0)
 
     def test_fit_recovers_its_own_model(self):
