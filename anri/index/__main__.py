@@ -139,7 +139,7 @@ def main() -> None:
         func, skip = STAGES[name]
         kwargs, sources = params.resolve(func, given, params.stage_table(tables, name, func, args.params), skip)
         first = () if source is None else (source,)
-        return func(*first, out, **kwargs, **extra, command=command, origin={"sources": sources, "text": text},
+        return func(*first, out=out, **kwargs, **extra, command=command, origin={"sources": sources, "text": text},
                     log=log)  # fmt: skip
 
     if cmd in (*DATASET_STAGES, "run"):
@@ -148,15 +148,11 @@ def main() -> None:
         stem = f"{kw['sample']}_{kw['dataset']}"
         out = getattr(args, "out", None) or os.path.join(args.outdir, f"{stem}_{name}.h5")
         source = call(name, None, out, check=args.check)
-        if args.check or cmd in DATASET_STAGES:
-            log(f"done in {time.perf_counter() - T0:.0f} s")
-            return
+        if cmd == "run" and not args.check:
+            for name in RUN[1:]:
+                source = call(name, source, None)
     else:
-        source = args.source
-    out = None if cmd == "run" else args.out
-    for name in RUN[1:]:
-        if cmd in (name, "run"):
-            source = call(name, source, out)
+        call(cmd, args.source, args.out)
     log(f"done in {time.perf_counter() - T0:.0f} s")
 
 
