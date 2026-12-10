@@ -614,7 +614,10 @@ variance of :math:`r^2` for a Gaussian :math:`r` being :math:`2V^2`), iterated a
 :math:`\mu` has its own parameters' share of each residual taken out: the expected sum of squares is short by the
 parameters' number, :math:`5` per spot of a window of :math:`n` cells, so :math:`a` and :math:`b` come out low by
 about :math:`5/n` of themselves (0.25 % for 2,000 cells). Where the light's spread is wider than the spots, :math:`\kappa` changes across a spot (above) and
-:math:`a` is a mean over the spots' cells, not the flat field's.
+:math:`a` is a mean over the spots' cells, not the flat field's. A model that misfits the spots (a light spread it
+lacks, such as a box beam's shadow) can give :math:`a \le 0`, or a :math:`V` below zero at the faintest cells; the
+stage's second fit then keeps the variance it was started with, logged, since :math:`V` must be positive and is a
+working variance only.
 
 **Definition:** the photon transfer of the fit's residuals. **Code:** :func:`anri.calib.detector.photon_transfer`; no
 level-2 check (a fit: level 3).

@@ -790,7 +790,16 @@ def stage_detector(
             h[f"{scan.partition('::[')[0]}/instrument/{det_name}/acq_parameters/acq_expo_time"][()])
         det_shape = tuple(h[f"{scan.partition('::[')[0]}/measurement/{det_name}"].shape[1:])
     good_px = io.read_mask(files["mask"]) if files["mask"] else np.ones(det_shape, bool)
-    # starts: the parameter file's values where it has them
+    # starts: the parameter file's values where it has them, else a photon counter's (the Eiger's); an integrating
+    # detector's light spreads over ~1 pixel or more (its phosphor), from which a start of 0.15 pixel stalls
+    if quasi and not resp.get("psf"):
+        msg = (f"give the point spread's start in the parameter file ([detector.{g['detector']}.psf] core, wing, "
+               "fraction): an integrating detector's light spread is its phosphor's, not a photon counter's 0.15 pixel")
+        raise ValueError(msg)
+    for key, default in (("bandwidth", "1e-3 FWHM"), ("convergence", "(6e-5, 6e-5) rad"), ("psf", "0.15 px"),
+                         ("psf_wing", "(0.1, 1.3 px)")):  # fmt: skip
+        if not resp.get(key):
+            log(f"start: no {key} in the parameter file, {default}")
     conv = resp.get("convergence") or (6e-5, 6e-5)
     psf_w = resp.get("psf_wing") or (0.1, 1.3)
     start = {"bandwidth": (resp.get("bandwidth") or 1e-3) / 2.3548, "ky": conv[0], "kz": conv[1],
@@ -877,7 +886,13 @@ def stage_detector(
     use = [r < limit for r in rates]
     log(f"predicted {'brightest cells' if quasi else 'peak rates'}: {sum(int(u.sum()) for u in use)} of "
         f"{sum(len(u) for u in use)} spots below {limit:.3g} {'ADU' if quasi else 'counts/s'}")  # fmt: skip
-    res = fit(use, "below max_value" if quasi else "below max_rate", all_fit["variance"])
+    ab2 = all_fit["variance"]
+    if quasi and not (ab2[0] > 0 and ab2[0] * float(np.nanmin([np.nanmin(x["lam"]) for x in all_fit["groups"]])) + ab2[1] > 0):
+        # V must be positive where the fit runs (det-quasi); a working variance, so the estimates stand without it
+        log(f"photon transfer {ab2[0]:.4g} mu + {ab2[1]:.4g} ADU^2 is not positive over the fitted cells (the model "
+            f"misfits them): the second fit keeps {ab[0]:.4g} mu + {ab[1]:.4g}")  # fmt: skip
+        ab2 = ab
+    res = fit(use, "below max_value" if quasi else "below max_rate", ab2)
     resolved = {"dataset_file": prov["resolved"]["dataset_file"], "masterfile": ds["masterfile"], "scan": scan,
                 "parfile": parfile, "detector": g["detector"], "detector_mask": files["mask"],
                 "spatial_correction": files["spatial_source"], "sensor": list(resp["sensor"]),
