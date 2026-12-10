@@ -147,6 +147,9 @@ jobs:
       # program whose features the host lacks; JAX 0.4.30 (Python 3.9) does not check, so it could run one and fail on
       # an illegal instruction. --xla_cpu_max_isa=AVX2 does not make them portable: Intel's AVX-VNNI, GFNI etc. stay.
       # So each CPU model keeps its own caches, and its first run is cold.
+      # On Python 3.9 (JAX 0.4.30) the cache saves little: loading a large XLA:CPU program from it takes as long as
+      # compiling it (test_render.py::TestGrainMap::test_to_device: 188 s with every program a cache hit, 179 s from an
+      # empty cache), so that job is about as slow warm as cold.
       - name: CPU model for the cache key
         if: matrix.task.name == 'Test'
         run: |
