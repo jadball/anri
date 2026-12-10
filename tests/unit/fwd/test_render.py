@@ -724,10 +724,11 @@ class TestGrainMap(unittest.TestCase):
         npix = self.det_shape[0] * self.det_shape[1]
         size = len(self.row["order"]) * npix
         dense = [np.bincount(o[0].astype(np.int64) * npix + o[1], o[2], minlength=size) for o in (a, b)]
-        self.assertAlmostEqual(dense[1].sum() / dense[0].sum(), 1.0, delta=2e-3)
+        # splat's shortfall, as measured (theory page, detector, det-splat): the bilinear sharing's variance
+        self.assertAlmostEqual(dense[1].sum() / dense[0].sum(), 1.0, delta=8e-4)  # windows of 3.5 sd here
         per_frame = [d.reshape(-1, npix).sum(1) for d in dense]
-        np.testing.assert_allclose(per_frame[1], per_frame[0], rtol=0, atol=2e-3 * per_frame[0].max())
-        self.assertLess(np.abs(dense[1] - dense[0]).max(), 0.05 * dense[0].max())
+        np.testing.assert_allclose(per_frame[1], per_frame[0], rtol=0, atol=8e-4 * per_frame[0].max())
+        self.assertLess(np.abs(dense[1] - dense[0]).max(), 0.025 * dense[0].max())
         for st in (a[3], b[3]):  # per peak (with splat, per spot, its kernel's): the window and its faces are the scan's
             np.testing.assert_allclose(st["captured"] + st["face_light"].sum(1), st["in_range"], rtol=0, atol=16 * EPS)
         with self.assertRaises(ValueError):  # one kernel per spot: sig_rot must be the same over a grain
@@ -1011,7 +1012,7 @@ class TestBoxBeam(unittest.TestCase):
         }  # fmt: skip
         det_shape = (2048, 2048)
         geom = geom_from_pars(
-            *nscope_pars(pars), 0.0, wl * 1e-4, 1e-4, 1e-4, sig_beam=0.5, voxel_size=1.0, sig_psf=0.3,
+            *nscope_pars(pars), 0.0, wl * 1e-4, 1e-4, 1e-4, sig_beam=0.5, voxel_size=1.0, sig_psf=1.5,
             width_beam=1000.0, sig_beam_v=0.5, width_beam_v=1000.0, voxel_3d=True,
         )  # fmt: skip
         g = jax.tree.map(jnp.asarray, geom)
@@ -1031,10 +1032,10 @@ class TestBoxBeam(unittest.TestCase):
         omega = np.arange(float(c[2]) - 2.0, float(c[2]) + 2.0, 0.25) + 0.125
         row = make_row(omega, np.zeros_like(omega))
         _, pixel, value, stats = render_row(
-            entries, hkl[None], np.ones(1), geom, row, det_shape, window=(3, 9, 9), min_value=0.0, batch=BATCH
+            entries, hkl[None], np.ones(1), geom, row, det_shape, window=(3, 21, 21), min_value=0.0, batch=BATCH
         )
         self.assertEqual(stats["n_peaks"], len(pos))  # every voxel is in the beam
-        self.assertGreater(stats["captured"].min(), 0.999)
+        self.assertGreater(stats["captured"].min(), 1 - 1e-9)
 
         # every voxel is lit by the same fraction of the beam: its volume over the beam's cross-section. Inside the
         # flat tops each profile sum is its closed form (theory page, intensity, int-ramp-even): h (A + B) / w or the
@@ -1048,11 +1049,20 @@ class TestBoxBeam(unittest.TestCase):
             ubi, jnp.asarray(pos), jnp.asarray(hkl), 1.0, g["wavelength"], 0.0, 0.0, 0.0, g
         )[0]
         proj = np.asarray(proj)[:, :2]
-        cov6 = np.asarray(_peak_cov(ubi, jnp.zeros(3), jnp.asarray(hkl), 1.0, 0.0, g))
-        blur = np.array([[cov6[0], cov6[3]], [cov6[3], cov6[1]]]) + np.eye(2) * (0.3**2 + 1e-4)
+        # each voxel's own peak covariance (they differ by the voxel's offset over the 5 mm distance), averaged
+        cov6 = np.asarray(jax.vmap(lambda p: jnp.stack(_peak_cov(ubi, p, jnp.asarray(hkl), 1.0, 0.0, g)))(jnp.asarray(pos)))
+        cov6 = cov6.mean(0)
+        blur = np.array([[cov6[0], cov6[3]], [cov6[3], cov6[1]]]) + np.eye(2) * (1.5**2 + 1e-4)
         s, f = pixel // det_shape[1], pixel % det_shape[1]
         sf = np.stack([s, f], 1).astype(float)
         mean = (value[:, None] * sf).sum(0) / value.sum()
         cov = ((sf - mean).T * value) @ (sf - mean) / value.sum()
-        np.testing.assert_allclose(mean, proj.mean(0), atol=0.02)
-        np.testing.assert_allclose(cov, np.cov(proj.T, bias=True) + blur + np.eye(2) / 12, atol=0.02 * np.trace(cov))
+        # the pixels' moments are the spot's plus 1/12 (Sheppard) to exp(-2 pi^2 sd^2) ~ 1e-19 for a point spread of
+        # 1.5 pixel (a narrower one, 0.3 pixel, left 4e-4 pixel); what remains is the light beyond the window, m of
+        # each peak's, within about the window's half-diagonal R plus 3 sd of its centre, and rounding of the ~1000
+        # pixel coordinates
+        m = 1 - stats["captured"].min()
+        reach = np.hypot(10.5, 10.5) + 3 * np.sqrt(np.trace(blur))
+        np.testing.assert_allclose(mean, proj.mean(0), rtol=0, atol=m * reach + 64 * EPS * 1024)
+        np.testing.assert_allclose(cov, np.cov(proj.T, bias=True) + blur + np.eye(2) / 12, rtol=0,
+                                   atol=m * reach**2 + 64 * EPS * 1024 * reach)  # fmt: skip

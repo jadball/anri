@@ -397,6 +397,14 @@ for a point at an integer pixel; sharing it between two integer positions is not
 a few pixels, and of the size of the effects above for a spot narrower than a pixel. Splatting also takes the beam's
 weight per frame at the frame's mean omega, without :eq:`int-fold`.
 
+**Measured:** against the per-voxel render (``tests/unit/fwd/test_render.py::TestGrainMap::test_splat``: three grains
+of 2 µm cubes in a box beam, 1 µm pixels 1 mm away, a point spread of 1 pixel, 0.1° frames): pixels within 2.4% of
+the brightest (below 2.5%). With windows of 6.5 sd, each frame's light within :math:`8 \times 10^{-5}` of the
+brightest frame's where the spots are on the detector, and :math:`5.5 \times 10^{-4}` where a spot's core falls just
+off its edge (the wider spot puts more of its light back onto the edge rows: 3% of that frame's light), the totals
+within :math:`1.3 \times 10^{-5}`; with windows of 3.5 sd, which truncate the spots differently, :math:`6.7 \times
+10^{-4}` and :math:`7.0 \times 10^{-4}` (both below :math:`8 \times 10^{-4}`).
+
 What an exact splat needs. Rendering the kernel with :math:`\matr{\Sigma}` and sharing a voxel's weight between grid
 points is the pixel integration, once, of the continuous mixture :math:`\sum_j s_j N(x - j, \matr{\Sigma})`: the rule of
 :eq:`det-box-once` is kept when that mixture has the voxel's spot's mean and variance. Bilinear sharing's variance
