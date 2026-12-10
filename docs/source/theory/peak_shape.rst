@@ -401,6 +401,13 @@ What is left out
   the ray change). Their slightly different orientations put their spots at different places along the arc. The
   renderer forms that sum exactly; what it leaves out is only each entry's own shape, which is wrong for an entry
   whose own spread is large enough to curve (:ref:`theory_rotation_motion`, :eq:`ref-ring`).
+  **Measured:** against a Monte Carlo of the exact forward model (:func:`anri.fwd.render.check_render`, the
+  ``_single_peak_setup`` geometry of ``tests/unit/fwd/test_render.py``, 24 peaks, :math:`10^6`-:math:`4 \times 10^6`
+  samples each, whose noise is :math:`2 \times 10^{-4}` and below), the linearisation and the cells' factorisation
+  put at most 0.0035 of a peak in the wrong cell, for spots narrower than a frame (spreads :math:`10^{-4}` in
+  wavelength and beam direction, a beam straight or turned by 10° and tilted by 3°); and for spots of about 2 pixels
+  (spreads :math:`10^{-3}`) cut by a :math:`7 \times 11 \times 11` window, they misplace up to 0.006 of the peak
+  across the window's faces (mean 0.001) (``tests/unit/fwd/test_render.py::TestCheckRender``).
 - **Exact rotations** for spreads beyond a few degrees (:eq:`ps-rotation` is first order).
 - **Strain spread** within an entry (it would widen peaks in :math:`2\theta` as :math:`2\varepsilon\tan\theta`).
 - **Dead time** between frames: the frames tile the scan (:eq:`ps-edges`).

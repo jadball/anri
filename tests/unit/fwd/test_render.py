@@ -28,6 +28,7 @@ from anri.fwd.render import (
 from anri.fwd.scan import get_centroid_scan
 from anri.geom.beam import beam_weight
 from anri.geom.gonio import scan_to_lab
+from anri.geom.paths import attenuation_map
 from tests.gonio import nscope_frame, nscope_pars
 
 jax.config.update("jax_enable_x64", True)
@@ -92,10 +93,9 @@ def _single_peak_setup():
 
 class TestSinglePeak(unittest.TestCase):
     def test_id11_labelling(self):
-        """Render one reflection from a small grain; ImageD11's sparse labelling must recover its centroid.
-
-        Then push the measured centroid back through ImageD11's own geometry: UBI . g must return the hkl.
-        """
+        """Render one reflection from a small grain, row by row across it; ImageD11's sparse labelling and moments
+        recover the centroid of the voxels' spots times the beam's weight, integrated over omega exactly
+        (_spot_times_beam). And ImageD11's own geometry takes each voxel's spot, from its own origin, to its hkl."""
         from ImageD11 import cImageD11, sparseframe, transform
 
         pars, det_shape, geom, entries, hkl, omega_c = _single_peak_setup()
@@ -103,6 +103,7 @@ class TestSinglePeak(unittest.TestCase):
         omega = (np.floor(omega_c / ostep) + np.arange(-40, 41)) * ostep + 0.5 * ostep
         nf = det_shape[1]
         ubi = entries["ubi"][0]
+        eps32 = float(np.finfo(np.float32).eps)
 
         # check the moment column naming on a toy frame: one pixel at row 3, col 7
         toy = sparseframe.sparse_frame([3], [7], (10, 10))
@@ -114,34 +115,14 @@ class TestSinglePeak(unittest.TestCase):
         n_rows_checked = 0
         for dty in np.arange(-7.0, 8.0):
             row = make_row(omega, np.full_like(omega, dty))
-            frame, pixel, value, stats = render_row(
-                entries, hkl[None], np.ones(1), geom, row, det_shape, window=(9, 17, 17), min_value=0.0, batch=BATCH
+            frame, pixel, value, stats = render_row(  # +-7 sd: a window holding all but ~1e-11 of the peak
+                entries, hkl[None], np.ones(1), geom, row, det_shape, window=(17, 29, 29), min_value=0.0, batch=BATCH
             )
             if stats["n_peaks"] == 0:
                 continue
-            self.assertGreater(stats["captured"].min(), 0.999)
+            expected = _spot_times_beam(entries, hkl, geom, dty)
 
-            # expected: centroids of the voxels, at their real positions for this dty, weighted by how much of each
-            # the beam illuminates
-            g = jax.tree.map(jnp.asarray, geom)
-            pos = jnp.asarray(entries["pos"])
-            in_axes = (None, 0) + (None,) * 7
-            centroids = np.asarray(
-                jax.vmap(_centroid, in_axes=in_axes)(jnp.asarray(ubi), pos, jnp.asarray(hkl), 1.0, g["wavelength"],
-                                                     0.0, 0.0, dty, g)[0]
-            )  # fmt: skip
-            om = centroids[0, 2]  # one orientation: every voxel diffracts at the same omega
-            lab = jax.vmap(scan_to_lab, in_axes=(0, None, None, None))(pos, nscope_frame(0.0, 0.0, g["y0"]), om, dty)
-            w = np.asarray(jax.vmap(beam_weight, in_axes=(0, None, None))(lab, om, g))
-            lab = np.asarray(lab)
-            if w.sum() < 0.5 * geom["voxel_size"] ** 2:
-                # the grain is barely in this row. Only voxels in the beam's tail are lit, where the beam's weight
-                # changes steeply across the few frames of the peak; the renderer weights each frame separately, which
-                # moves the spot (~0.02 px here) away from this single-omega expectation
-                continue
-            expected = (w[:, None] * centroids).sum(0) / w.sum()
-
-            # ImageD11: connected pixels and moments per frame, then merge frames by intensity
+            # ImageD11: connected pixels and moments per frame (float32 values), then merge frames by intensity
             sumI = srI = sfI = soI = 0.0
             for f in np.unique(frame):
                 sel = frame == f
@@ -155,18 +136,66 @@ class TestSinglePeak(unittest.TestCase):
                 sfI += m[cImageD11.s2D_fI]
                 soI += m[cImageD11.s2D_I] * omega[f]
             measured = np.array([srI, sfI, soI]) / sumI
-            np.testing.assert_allclose(measured[:2], expected[:2], atol=0.02)  # pixels
-            np.testing.assert_allclose(measured[2], expected[2], atol=2e-3)  # degrees
-
-            # ImageD11 geometry: lab xyz of the measured spot, less the (weighted) diffraction origin, g, then hkl
-            origin = (w[:, None] * lab).sum(0) / w.sum()
-            xyz = transform.compute_xyz_lab(np.array([[measured[0]], [measured[1]]]), **pars)
-            xyz[:, 0] -= origin
-            tth, eta = transform.compute_tth_eta_from_xyz(xyz, np.array([measured[2]]))
-            g = transform.compute_g_vectors(tth, eta, np.array([measured[2]]), pars["wavelength"])
-            np.testing.assert_allclose((ubi @ g).ravel(), hkl, atol=2e-4)
+            # the per-frame weights' error (theory page, intensity, int-frame-weight: measured below 2e-7 px and
+            # 1e-8 degrees), and the values' float32 rounding (eps32 / 2 each), which moves a mean by at most
+            # eps32 / 2 times the largest distance from it
+            x = np.stack([pixel // nf, pixel % nf, omega[frame]], 1).astype(float)
+            reach = np.abs(x - measured).max(0)
+            np.testing.assert_array_less(np.abs(measured - expected), np.array([2e-7, 2e-7, 1e-8]) + eps32 / 2 * reach)
             n_rows_checked += 1
-        self.assertGreater(n_rows_checked, 5)
+        self.assertGreater(n_rows_checked, 10)
+
+        # ImageD11's geometry: each voxel's spot, less its own diffraction origin, gives g, and UBI . g its hkl
+        g = jax.tree.map(jnp.asarray, geom)
+        pos = jnp.asarray(entries["pos"])
+        for dty in (0.0, -5.0):
+            c = np.asarray(jax.vmap(_centroid, in_axes=(None, 0) + (None,) * 7)(
+                jnp.asarray(ubi), pos, jnp.asarray(hkl), 1.0, g["wavelength"], 0.0, 0.0, dty, g)[0])  # fmt: skip
+            lab = jax.vmap(scan_to_lab, in_axes=(0, None, 0, None))(pos, nscope_frame(0.0, 0.0, g["y0"]),
+                                                                    jnp.asarray(c[:, 2]), dty)  # fmt: skip
+            xyz = transform.compute_xyz_lab(np.array([c[:, 0], c[:, 1]]), **pars) - np.asarray(lab).T
+            tth, eta = transform.compute_tth_eta_from_xyz(xyz, c[:, 2])
+            gv = transform.compute_g_vectors(tth, eta, c[:, 2], pars["wavelength"])
+            # positions of up to the distance (1.5e5 um) rounded and turned into angles: tens of ulps of g, times UBI
+            np.testing.assert_allclose(ubi @ gv, np.repeat(hkl[:, None], len(pos), 1), rtol=0,
+                                       atol=64 * EPS * np.abs(ubi).sum(1).max() * np.abs(gv).max())  # fmt: skip
+
+
+@jax.jit
+def _spot_times_beam_jax(ubi: jax.Array, pos: jax.Array, h: jax.Array, g: dict, dty: jax.Array) -> tuple:
+    """_spot_times_beam's JAX part, compiled once: the voxels' centroids and spot covariances, and the beam's weight
+    along each one's path at 4001 omegas over +-9 sd."""
+    from anri.fwd.render import _peak_cov
+
+    c = jax.vmap(_centroid, in_axes=(None, 0) + (None,) * 7)(ubi, pos, h, 1.0, g["wavelength"], 0.0, 0.0, dty, g)[0]
+    cov = jax.vmap(_peak_cov, in_axes=(None, 0, None, None, None, None))(ubi, pos, h, 1.0, dty, g)
+    t = jnp.linspace(-9.0, 9.0, 4001)
+    o = c[:, 2:3] + t * jnp.sqrt(cov[:, 2:3])  # [V, T]
+    frame = nscope_frame(0.0, 0.0, g["y0"])
+    lab = jax.vmap(jax.vmap(scan_to_lab, in_axes=(None, None, 0, None)), in_axes=(0, None, 0, None))(pos, frame, o, dty)
+    w = jax.vmap(jax.vmap(beam_weight, in_axes=(0, 0, None)), in_axes=(0, 0, None))(lab, o, g)
+    return c, cov, o, w, t
+
+
+def _spot_times_beam(entries: dict, hkl: np.ndarray, geom: dict, dty: float) -> np.ndarray:
+    """The (slow, fast, omega) centroid of a map's peak in one row, exactly: each voxel's Gaussian spot times the
+    beam's weight at each omega along its path, integrated over omega (trapezoid, 4001 points over +-9 sd: the
+    integrand is smooth, so the rule's error is far below rounding). Slow and fast follow omega by the spot's regression.
+    """
+    c, cov, o, w, t = _spot_times_beam_jax(jnp.asarray(entries["ubi"][0]), jnp.asarray(entries["pos"]),
+                                           jnp.asarray(hkl), jax.tree.map(jnp.asarray, geom), jnp.asarray(dty))  # fmt: skip
+    n = np.asarray(jnp.exp(-0.5 * t**2) * w)
+    o = np.asarray(o)
+
+    def integral(y: np.ndarray) -> np.ndarray:
+        return (0.5 * (y[:, 1:] + y[:, :-1]) * np.diff(o, axis=1)).sum(1)
+
+    weight = integral(n)
+    lit = weight > 0
+    d = integral(n * o)[lit] / weight[lit] - np.asarray(c)[lit, 2]  # each voxel's omega mean moves by d
+    cov = np.asarray(cov)[lit]
+    mean = np.asarray(c)[lit] + np.stack([cov[:, 4] / cov[:, 2], cov[:, 5] / cov[:, 2], np.ones(lit.sum())], 1) * d[:, None]
+    return (weight[lit, None] * mean).sum(0) / weight[lit].sum()
 
 
 class TestPointSpreadMixture(unittest.TestCase):
@@ -241,7 +270,11 @@ class TestSpatialDistortion(unittest.TestCase):
             _, _, f0, p0, v0 = self._render({**extra, **moved})
             np.testing.assert_array_equal(f1, f0)
             np.testing.assert_array_equal(p1, p0)
-            np.testing.assert_allclose(v1, v0, rtol=1e-9, atol=1e-12 * v0.max())
+            # the two place the peak through different sums of lab vectors, each rounding a position of up to
+            # 2162 pixels by ~eps: a shift dx moves a Gaussian's value by sqrt(2 |ln v|) dx / sd, and the
+            # point spread (0.7 px) is the smallest sd
+            tol = 16 * EPS * 2162 * np.sqrt(2 * (1 + np.abs(np.log(v0 / v0.max())))) / 0.7 * v0
+            self.assertTrue(np.all(np.abs(v1 - v0) <= tol))
 
 
 class TestOrientationSpread(unittest.TestCase):
@@ -295,8 +328,12 @@ class TestOrientationSpread(unittest.TestCase):
         sig = 2e-3
         a, b = (render_row({**base, "sig_rot": s}, hkl[None], np.ones(1), geom, row, det_shape, window=(31, 17, 17),
                            min_value=0.0, batch=BATCH) for s in (np.array([sig]), (sig**2 * np.eye(3))[None]))  # fmt: skip
-        for x, y in zip(a[:3], b[:3]):
-            np.testing.assert_allclose(x, y, rtol=1e-12, atol=1e-15)
+        for x, y in zip(a[:2], b[:2]):
+            np.testing.assert_array_equal(x, y)
+        # the covariances differ by their rounding, and each cell's mass is right to 1e3 ulps of its peak's light
+        # (tests/theory/test_peak_shape.py::test_window_cells_code): the two differ by at most twice that
+        light = b[3]["captured"].sum()
+        np.testing.assert_allclose(a[2], b[2], rtol=0, atol=2e3 * EPS * b[2].sum() / light)
 
     def test_absent_equals_zero(self):
         """No "sig_rot" and sig_rot = 0 render the same pixels."""
@@ -307,65 +344,80 @@ class TestOrientationSpread(unittest.TestCase):
         a = render_row(base, hkl[None], np.ones(1), geom, row, det_shape, window=(5, 7, 7), min_value=0.0, batch=BATCH)
         b = render_row({**base, "sig_rot": np.zeros(1)}, hkl[None], np.ones(1), geom, row, det_shape, window=(5, 7, 7),
                        min_value=0.0, batch=BATCH)  # fmt: skip
-        for x, y in zip(a[:3], b[:3]):
-            np.testing.assert_allclose(x, y, rtol=1e-12, atol=1e-12)
+        for x, y in zip(a[:3], b[:3]):  # a zero spread adds exact zeros to the covariance
+            np.testing.assert_array_equal(x, y)
 
 
 class TestBeamWithinFrame(unittest.TestCase):
-    def test_coarse_frames_equal_fine_frames(self):
-        """An off-axis voxel moves across the beam while it diffracts: frames 8x coarser must hold what the fine frames
-        hold, in rows at the beam's centre and edge. Weighting each frame by the beam at its mean omega gave 0.7% at the
-        centre and 4.6% (totals 4% low) at 3 beam sd; folding the beam into the peak's omega profile, 3e-4."""
+    """An off-axis voxel moves across the beam while it diffracts. Each 0.1 degree frame's intensity against the spot's
+    omega profile times the beam's weight along the scan's path, integrated over the frame exactly: within the per-frame
+    weight's measured error for a weight that is not log-quadratic (a 0.25 um voxel in a 0.1 um sd beam; theory page,
+    intensity, int-frame-weight), in rows at the beam's centre and edge."""
+
+    def _check(self, rate: float, offsets: tuple, frame_tol: float, total_tol: float):
         _, det_shape, geom, entries, hkl, omega_c = _single_peak_setup()
         geom = {**geom, "sig_beam": 0.1, "voxel_size": 0.25, "sig_ky": 1e-4, "sig_kz": 1e-4,
                 "sig_wavelength": geom["wavelength"] * 1e-4}  # fmt: skip
-        r = 50.0
+        r, sig = 50.0, np.radians(0.03)
         ent = {"ubi": entries["ubi"][:1], "pos": np.array([[r, 0.0, 0.0]]), "density": np.ones(1),
-               "sig_rot": np.array([np.radians(0.03)])}  # fmt: skip
+               "sig_rot": np.array([sig])}  # fmt: skip
         y_c = -r * np.sin(np.radians(omega_c))
-        oc = (np.floor(omega_c / 0.1) + np.arange(-6, 7)) * 0.1 + 0.05
-        of = (oc[:, None] - 0.05 + (np.arange(8) + 0.5) * 0.0125).ravel()
-        for off in (0.0, 0.3):
-            out = []
-            for om, win, per in ((oc, (13, 9, 9), 1), (of, (97, 9, 9), 8)):
-                fr, px, v, _ = render_row(ent, hkl[None], np.ones(1), geom, make_row(om, np.full_like(om, y_c + off)),
-                                          det_shape, window=win, min_value=0.0, batch=BATCH)  # fmt: skip
-                out.append(((fr // per).astype(np.int64) * 10**7 + px, v))
-            keys = np.union1d(out[0][0], out[1][0])
-            a, b = np.zeros(len(keys)), np.zeros(len(keys))
-            np.add.at(a, np.searchsorted(keys, out[0][0]), out[0][1])
-            np.add.at(b, np.searchsorted(keys, out[1][0]), out[1][1])
-            self.assertLess(np.linalg.norm(a - b) / np.linalg.norm(b), 1e-3, msg=f"dty offset {off}")
-            self.assertAlmostEqual(a.sum() / b.sum(), 1.0, delta=1e-3)
+        om = (np.floor(omega_c / 0.1) + np.arange(-6, 7)) * 0.1 + 0.05
+        win = (len(om), 15, 15)
+
+        def frames(dty, g):
+            fr, _, v, st = render_row(ent, hkl[None], np.ones(1), g, make_row(om, dty), det_shape, window=win,
+                                      min_value=0.0, batch=BATCH)  # fmt: skip
+            return np.bincount(fr, v, minlength=len(om)), st["captured"][0]
+
+        # the peak's amplitude, from a beam flat over the peak: its weight is the same in every frame
+        flat = {**geom, "sig_beam": 1e4}
+        light, cap = frames(np.full_like(om, y_c), flat)
+        lab = scan_to_lab(jnp.asarray(ent["pos"][0]), nscope_frame(0.0, 0.0, 0.0), omega_c, y_c)
+        amp = light.sum() / (float(beam_weight(lab, omega_c, jax.tree.map(jnp.asarray, flat))) * cap)
+        for off in offsets:
+            dty = y_c + off + rate * (om - omega_c)  # each frame's reading, at its centre; rate in um per degree
+            got = frames(dty, geom)[0] / amp
+            want = _frame_light(ent, hkl, geom, om, 0.1, y_c + off, rate, omega_c)
+            np.testing.assert_array_less(np.abs(got - want), frame_tol * want.max(), err_msg=f"dty offset {off}")
+            self.assertLess(abs(got.sum() / want.sum() - 1), total_tol, msg=f"dty offset {off}")
+
+    def test_stepped(self):
+        """dty fixed in each row. (Weighting each frame by the beam at its mean omega, without the fold, gave 0.7% at
+        the centre and 4.6% at 3 beam sd, against fine frames.)"""
+        self._check(0.0, (0.0, 0.15, 0.3), 4e-4, 2e-4)
 
     def test_fly_scan(self):
-        """dty moving during the rotation, one beam sd per coarse frame: frames 8x coarser, each with one dty reading
-        (its centre), hold what the fine frames hold, the beam taken along the path within each frame (fine frames 32x
-        coarser agree with 8x to 3e-5)."""
-        _, det_shape, geom, entries, hkl, omega_c = _single_peak_setup()
-        geom = {**geom, "sig_beam": 0.1, "voxel_size": 0.25, "sig_ky": 1e-4, "sig_kz": 1e-4,
-                "sig_wavelength": geom["wavelength"] * 1e-4}  # fmt: skip
-        r = 50.0
-        ent = {"ubi": entries["ubi"][:1], "pos": np.array([[r, 0.0, 0.0]]), "density": np.ones(1),
-               "sig_rot": np.array([np.radians(0.03)])}  # fmt: skip
-        y_c = -r * np.sin(np.radians(omega_c))
-        oc = (np.floor(omega_c / 0.1) + np.arange(-6, 7)) * 0.1 + 0.05
-        of = (oc[:, None] - 0.05 + (np.arange(8) + 0.5) * 0.0125).ravel()
-        for off in (0.0, 0.15):
-            out = []
-            for om, win, per in ((oc, (13, 9, 9), 1), (of, (97, 9, 9), 8)):
-                dty = y_c + off + 1.0 * (om - omega_c)  # 1 um per degree: 0.1 um, one beam sd, per coarse frame
-                fr, px, v, _ = render_row(ent, hkl[None], np.ones(1), geom, make_row(om, dty), det_shape, window=win,
-                                          min_value=0.0, batch=BATCH)  # fmt: skip
-                out.append(((fr // per).astype(np.int64) * 10**7 + px, v))
-            keys = np.union1d(out[0][0], out[1][0])
-            a, b = np.zeros(len(keys)), np.zeros(len(keys))
-            np.add.at(a, np.searchsorted(keys, out[0][0]), out[0][1])
-            np.add.at(b, np.searchsorted(keys, out[1][0]), out[1][1])
-            # the fold's error for a weight that is not log-quadratic (a 0.25 um voxel in a 0.1 um sd beam): 0.35%;
-            # with each frame's one reading (no path within the frame) it was 6% at the centre and 20% at 1.5 sd
-            self.assertLess(np.linalg.norm(a - b) / np.linalg.norm(b), 5e-3, msg=f"dty offset {off}")
-            self.assertAlmostEqual(a.sum() / b.sum(), 1.0, delta=3e-3)
+        """dty moving during the rotation, one beam sd per frame, each frame with one dty reading (its centre): the
+        beam taken along the path within each frame. (With each frame's one reading it was 6% at the centre and 20%
+        at 1.5 sd, against fine frames.)"""
+        self._check(1.0, (0.0, 0.15, 0.3), 5e-3, 4e-3)
+
+
+def _frame_light(ent: dict, hkl: np.ndarray, geom: dict, om: np.ndarray, step: float, y0: float, rate: float,
+                 omega_c: float) -> np.ndarray:  # fmt: skip
+    """Each frame's share of one entry's peak, exactly: its Gaussian omega profile times the beam's weight at the
+    voxel's place along the scan's path (dty = y0 + rate (omega - omega_c)), integrated over the frame (trapezoid, 801
+    points: smooth, far below the bounds tested)."""
+    t = np.asarray(om)[:, None] + np.linspace(-step / 2, step / 2, 801)
+    p, w = _profile_beam(jnp.asarray(ent["ubi"][0]), jnp.asarray(ent["pos"][0]), jnp.asarray(hkl),
+                         jax.tree.map(jnp.asarray, geom), jnp.asarray(ent["sig_rot"][0]), jnp.asarray(t),
+                         jnp.asarray(y0 + rate * (t - omega_c)))  # fmt: skip
+    n = np.asarray(p * w)
+    return (0.5 * (n[:, 1:] + n[:, :-1]) * np.diff(t, axis=1)).sum(1)
+
+
+@jax.jit
+def _profile_beam(ubi: jax.Array, pos: jax.Array, h: jax.Array, g: dict, sig: jax.Array, t: jax.Array,
+                  dty: jax.Array) -> tuple:  # fmt: skip
+    """_frame_light's JAX part, compiled once: the peak's omega profile (density) and the beam's weight at omegas t."""
+    from anri.fwd.render import _peak_cov
+
+    c = _centroid(ubi, pos, h, 1.0, g["wavelength"], 0.0, 0.0, dty.mean(), g)[0]
+    sd = jnp.sqrt(_peak_cov(ubi, pos, h, 1.0, dty.mean(), g, sig)[2])
+    lab = jax.vmap(scan_to_lab, in_axes=(None, None, 0, 0))(pos, nscope_frame(0.0, 0.0, 0.0), t.ravel(), dty.ravel())
+    w = jax.vmap(beam_weight, in_axes=(0, 0, None))(lab, t.ravel(), g).reshape(t.shape)
+    return jnp.exp(-0.5 * ((t - c[2]) / sd) ** 2) / (sd * jnp.sqrt(2 * jnp.pi)), w
 
 
 class TestBeamFold(unittest.TestCase):
@@ -399,6 +451,21 @@ class TestAbsorption(unittest.TestCase):
         pos = pos[np.hypot(pos[:, 0], pos[:, 1]) <= r]
         return pos, int(np.flatnonzero(np.all(pos == 0, 1))[0])
 
+    @staticmethod
+    def _axis_depth(m, step, ri, rj, sign):
+        """edge_distances along +x (sign 1) or -x (-1) from voxel (ri, rj): its grid lies on the map's, so the depth is
+        the map's sum from the voxel to the edge, the voxel itself counted half (float64)."""
+        line = m[ri::sign, rj].astype(np.float64)
+        return step * (line.sum() - 0.5 * line[0])
+
+    @staticmethod
+    def _tol(m, depth):
+        """float32: a sum of n terms, and float32(pi) off pi by under eps32, which moves the -x grid across by up
+        to h eps32 voxels (h its half-size), mixing in the next row's (bilinear)."""
+        n = m.shape[0]
+        h = int(np.ceil(n * 0.7072)) + 2
+        return {"rtol": 0, "atol": (n + 2 * h) * float(np.finfo(np.float32).eps) * depth}
+
     def test_phases_and_layers(self):
         """From the map's own entries: each phase's mu where it is, and each layer of a 3D map its own slice."""
         r, step, mu1, mu2 = 40.0, 2.0, 1e-3, 4e-3
@@ -408,30 +475,34 @@ class TestAbsorption(unittest.TestCase):
                 for m in (left, ~left)]  # fmt: skip
         out = add_absorption([(e, None, None) for e in ents], step, mu=[mu1, mu2], n_phi=4)
         d = out[1][0]["optical_depth"][np.flatnonzero(np.all(pos[~left] == 0, 1))[0]]  # the centre is in phase 2
-        self.assertAlmostEqual(d[0] / (mu2 * r), 1.0, delta=0.06)  # +x: through phase 2 only
-        self.assertAlmostEqual(d[2] / (mu1 * r), 1.0, delta=0.2)  # -x: through phase 1, after half a voxel of 2
-        # a second layer, a smaller disc: its centre sees its own radius
+        m = attenuation_map(pos, np.where(left, mu1, mu2), np.ones(len(pos)), step)
+        c0 = m.shape[0] // 2
+        self.assertEqual(m[c0, c0], np.float32(mu2))
+        np.testing.assert_allclose(d[0], self._axis_depth(m, step, c0, c0, 1), **self._tol(m, mu2 * r))  # phase 2
+        np.testing.assert_allclose(d[2], self._axis_depth(m, step, c0, c0, -1), **self._tol(m, mu1 * r))  # 1, after 2
+        # a second layer, a smaller disc: its centre sees its own slice
         small, cs = self._disc(r / 2, step, 1.0)
         both = np.concatenate([pos, small + [0, 0, step]])
         e = {"ubi": np.zeros((len(both), 3, 3)), "pos": both, "density": np.ones(len(both))}
         d = add_absorption([(e, None, None)], step, mu=mu1, n_phi=4)[0][0]["optical_depth"]
-        self.assertAlmostEqual(d[c, 0] / (mu1 * r), 1.0, delta=0.06)
-        self.assertAlmostEqual(d[len(pos) + cs, 0] / (mu1 * r / 2), 1.0, delta=0.1)
+        n = m.shape[0]  # one grid for every layer, the whole map's
+        for p, i, want in ((pos, c, mu1 * r), (small, len(pos) + cs, mu1 * r / 2)):
+            ml = attenuation_map(p, np.full(len(p), mu1), np.ones(len(p)), step, n)
+            np.testing.assert_allclose(d[i, 0], self._axis_depth(ml, step, c0, c0, 1), **self._tol(ml, want))
 
     def test_rendered_peak(self):
-        """A voxel at the centre of an absorbing disc (given as a map): its peak is the unabsorbed one times
-        exp(-mu r (1 + 1 / cos(elevation of the diffracted ray)))."""
+        """A voxel at the centre of an absorbing disc of optical depth tau in every direction (its depth to the edge,
+        add_absorption's from a map: test_phases_and_layers): its peak is the unabsorbed one times
+        exp(-tau (1 + 1 / cos(elevation of the diffracted ray))) in every frame, as the rotation about the vertical
+        axis keeps that elevation."""
         from anri.fwd.peak import hkl_to_k_omega
 
         _, det_shape, geom, entries, hkl, omega_c = _single_peak_setup()
-        r, step, mu = 60.0, 1.0, 5e-3
-        n = 2 * int(r / step) + 5
-        grid = np.asarray(anri.geom.scan.recon_positions(n, step))
-        mu_map = np.where(np.hypot(grid[:, 0], grid[:, 1]) <= r, mu, 0.0).reshape(n, n)
+        tau = np.float32(0.3)
         omega = (np.floor(omega_c / 0.05) + np.arange(-5, 6)) * 0.05 + 0.025
         row = make_row(omega, np.zeros_like(omega))
         base = {"ubi": entries["ubi"][:1], "pos": np.zeros((1, 3)), "density": np.ones(1)}
-        [(absorbed, _, _)] = add_absorption([(base, hkl[None], np.ones(1))], step, mu_map=mu_map)
+        absorbed = {**base, "optical_depth": np.full((1, 360), tau, np.float32)}
         kw = {"window": (5, 7, 7), "min_value": 0.0, "batch": BATCH}
         a = render_row(base, hkl[None], np.ones(1), geom, row, det_shape, **kw)
         b = render_row(absorbed, hkl[None], np.ones(1), geom, row, det_shape, **kw)
@@ -440,8 +511,9 @@ class TestAbsorption(unittest.TestCase):
         _, k_out, _, _ = hkl_to_k_omega(jnp.asarray(base["ubi"][0]), jnp.asarray(hkl), 1.0, geom["wavelength"],
                                         geom["k_in_lab"], 0.0, 0.0, nscope_frame(0.0, 0.0, 0.0))  # fmt: skip
         k_out = np.asarray(k_out) / np.linalg.norm(k_out)
-        expected = np.exp(-mu * r * (1 + 1 / np.hypot(k_out[0], k_out[1])))
-        np.testing.assert_allclose(b[2] / a[2], expected, rtol=0.02)
+        exponent = float(tau) * (1 + 1 / np.hypot(k_out[0], k_out[1]))
+        # float32 paths and exponential: a few ulps (eps32) of the exponent, and of the result
+        np.testing.assert_allclose(b[2] / a[2], np.exp(-exponent), rtol=8 * np.finfo(np.float32).eps * (1 + exponent))
 
     def test_needs_one_source(self):
         with self.assertRaises(ValueError):
@@ -480,7 +552,7 @@ class TestWindowClasses(unittest.TestCase):
         one = {"ubi": entries["ubi"][:1], "pos": np.zeros((1, 3)), "density": np.ones(1)}
         omega = (np.floor(omega_c / 0.05) + np.arange(-40, 41)) * 0.05 + 0.025
         row = make_row(omega, np.zeros_like(omega))
-        broad = {**geom, "sig_omega": 0.2}  # 4 frames
+        broad = {**geom, "sig_omega": 0.2, "voxel_size": 1e-3}  # 4 frames
         win = (3, 21, 21)  # this peak is a few pixels wide on the detector: wide enough in pixels for all of it
         _, _, value_3, stats_3 = render_row(
             one, hkl[None], np.ones(1), broad, row, det_shape, window=win, min_value=0.0, batch=BATCH
@@ -491,7 +563,12 @@ class TestWindowClasses(unittest.TestCase):
         self.assertLess(stats_3["captured"].max(), 0.5)
         self.assertGreater(stats_31["captured"].min(), 0.999)
         self.assertEqual(int(stats_31["window_frames"][0]), 31)
-        self.assertGreater(value_31.sum(), 2 * value_3.sum())
+        # a point on the axis has the same beam weight in every frame (a square voxel's footprint turns with omega,
+        # hence the 1 nm voxel): each render holds the peak's light times its window's captured share, to the sums'
+        # rounding
+        n = len(value_31)
+        np.testing.assert_allclose(value_31.sum() / value_3.sum(), stats_31["captured"][0] / stats_3["captured"][0],
+                                   rtol=2 * n * EPS)  # fmt: skip
 
 
 class TestLargeBatch(unittest.TestCase):
@@ -721,7 +798,13 @@ class TestGrainMap(unittest.TestCase):
 
 
 class TestCheckRender(unittest.TestCase):
-    """Rendered peaks against a Monte Carlo simulation of the beam spreads through the forward model."""
+    """Rendered peaks against a Monte Carlo simulation of the beam spreads through the forward model: within the
+    linearisation's measured error (theory page, peak_shape, "What is left out") and five standard errors of the
+    Monte Carlo's noise (a fraction f of n samples: sqrt(f (1 - f) / n), at most 1 / (2 sqrt(n)))."""
+
+    CELL = 0.0035  # the linearisation's largest misplaced fraction, narrow spots (peak_shape page)
+    FACES = 0.006  # across a window's faces, broad spots (peak_shape page)
+    N = 200_000
 
     def setUp(self):
         pars, self.det_shape, self.geom, self.entries, _, _ = _single_peak_setup()
@@ -734,30 +817,30 @@ class TestCheckRender(unittest.TestCase):
     def test_narrow_peaks(self):
         # realistic spreads: peaks much narrower in omega than a frame, so slow and omega are strongly coupled within it
         geom = dict(self.geom, sig_wavelength=self.wavelength * 1e-4, sig_ky=1e-4, sig_kz=1e-4, sig_psf=0.3)
-        r = check_render(self.entries, self.hkls, geom, self.row, self.det_shape, n_peaks=24, n_samples=200_000)
+        r = check_render(self.entries, self.hkls, geom, self.row, self.det_shape, n_peaks=24, n_samples=self.N)
         self.assertGreater(len(r["entry"]), 10)
-        # Monte Carlo noise is ~0.002 per cell; holding omega at its frame mean gave a median of 0.011
-        self.assertLess(np.median(r["max_cell_error"]), 0.004)
-        self.assertLess(r["max_cell_error"].max(), 0.012)
+        # holding omega at its frame mean gave a median of 0.011
+        self.assertLess(r["max_cell_error"].max(), self.CELL + 5 / (2 * np.sqrt(self.N)))
 
     def test_tilted_beam(self):
         # a beam turned 10 degrees in the horizontal plane and tilted 3 degrees up
         a, p = np.radians(3.0), np.radians(10.0)
         k = jnp.array([np.cos(a) * np.cos(p), np.cos(a) * np.sin(p), np.sin(a)])
         geom = dict(self.geom, sig_wavelength=self.wavelength * 1e-4, sig_ky=1e-4, sig_kz=1e-4, sig_psf=0.3, k_in_lab=k)
-        r = check_render(self.entries, self.hkls, geom, self.row, self.det_shape, n_peaks=24, n_samples=200_000)
+        r = check_render(self.entries, self.hkls, geom, self.row, self.det_shape, n_peaks=24, n_samples=self.N)
         self.assertGreater(len(r["entry"]), 10)
-        self.assertLess(np.median(r["max_cell_error"]), 0.004)
+        self.assertLess(r["max_cell_error"].max(), self.CELL + 5 / (2 * np.sqrt(self.N)))
 
     def test_broad_peaks_captured(self):
         # broad spreads (~2 px, truncated by the window): the fraction inside the window must match
         geom = dict(self.geom, sig_psf=0.3)
         r = check_render(
-            self.entries, self.hkls, geom, self.row, self.det_shape, window=(7, 11, 11), n_peaks=24, n_samples=200_000
+            self.entries, self.hkls, geom, self.row, self.det_shape, window=(7, 11, 11), n_peaks=24, n_samples=self.N
         )
         self.assertGreater(len(r["entry"]), 10)
-        self.assertLess(r["captured"].min(), 0.995)  # the window does truncate these peaks
-        np.testing.assert_allclose(r["captured"], r["captured_mc"], atol=0.01)
+        self.assertLess(r["captured"].min(), 1 - self.FACES)  # the window does truncate these peaks
+        se = np.sqrt(r["captured_mc"] * (1 - r["captured_mc"]) / self.N)
+        np.testing.assert_array_less(np.abs(r["captured"] - r["captured_mc"]), self.FACES + 5 * se)
 
 
 class TestGuessBatchSize(unittest.TestCase):
@@ -954,10 +1037,12 @@ class TestBoxBeam(unittest.TestCase):
         self.assertEqual(stats["n_peaks"], len(pos))  # every voxel is in the beam
         self.assertGreater(stats["captured"].min(), 0.999)
 
-        # every voxel is lit by the same fraction of the beam: its volume over the beam's cross-section
+        # every voxel is lit by the same fraction of the beam: its volume over the beam's cross-section. Inside the
+        # flat tops each profile sum is its closed form (theory page, intensity, int-ramp-even): h (A + B) / w or the
+        # 6-point mean of 2 t, and side / w, a few roundings each
         lab = jax.vmap(scan_to_lab, in_axes=(0, None, None, None))(jnp.asarray(pos), nscope_frame(0.0, 0.0, 0.0), c[2], 0.0)
         w = jax.vmap(beam_weight, in_axes=(0, None, None))(lab, c[2], g)
-        np.testing.assert_allclose(w, 1.0 / 1000.0**2, rtol=1e-9)
+        np.testing.assert_allclose(w, 1.0 / 1000.0**2, rtol=16 * EPS)
 
         # the spot: the voxel centres projected along the diffracted beam, blurred by the point spread and spreads
         proj = jax.vmap(_centroid, in_axes=(None, 0) + (None,) * 7)(
