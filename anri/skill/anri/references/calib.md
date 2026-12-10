@@ -62,7 +62,9 @@ Point the blocks at the variants by hand. Each group records its partners (the s
 what it held, with the fit each came from: a chain whose groups were not fitted together, or with a value held from
 a fit it no longer has, is refused, naming both. Accept a mismatch only after asking the human, with `accept =
 ["<quantity>"]` in the block (logged and recorded). `python -m anri.calib show <file.toml>` prints the fits behind a
-chain and what each held. Files from before the tiers are refused with a message: a `convergence` in `[beam]` (it is
+chain and what each held. A rotation's or scan fit's pose holds the `dty` offset (-y0) it was fitted at, and
+`<out.toml>` gets that offset when the calibration's parameter file had none: a block with another y0 is refused,
+since the beam centre moves with y0. Files from before the tiers are refused with a message: a `convergence` in `[beam]` (it is
 the optics'), a `sensor` as one quantity (write `[detector.<name>.sensor]` with `thickness` and `absorption`), and
 groups whose `held` is a list (run `params` again).
 

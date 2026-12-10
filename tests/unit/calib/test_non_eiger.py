@@ -167,10 +167,52 @@ class TestFrelon(unittest.TestCase):
                 got, free = dict(hf["geometry"].attrs), [x.decode() for x in hf["free"][()]]
                 err = dict(zip(free, np.sqrt(np.diag(hf["cov"][()]))))
                 offset = float(hf["gonio/offsets"].attrs["diffty"])
+            self._held_y0(d, out)
         self.assertIn(f"y0 {DTY:.6g} um", "\n".join(logged))
         self.assertEqual(offset, -DTY)  # the y0 used, stored for the detector stage
         for k in ("distance", "y_center", "z_center", "tilt_x", "tilt_y", "tilt_z", "wavelength"):
             self.assertLess(abs(got[k] - TRUE[k]), 5 * err[k], k)
+
+    def _held_y0(self, d: str, rot: str) -> None:
+        """params writes the y0 a rotation used when its parameter file has none, and the pose holds it either way:
+        a chain with another y0 is refused unless accepted."""
+        import shutil
+
+        from anri.calib.stages import write_params
+        from anri.io.provenance import read_provenance
+
+        q = {"value": -DTY, "unit": "um", "source": "set"}
+        path = write_params(rot, os.path.join(d, "calib.toml"))
+        loaded = params.load(path)
+        self.assertEqual(loaded["tables"]["gonio"]["offsets"]["diffty"], q)  # written: the start had none
+        held = loaded["tables"]["detector"]["frelon3"]["pose"]["group"]["held"]
+        self.assertEqual(held["gonio.offsets.diffty"], q)
+        self.assertEqual(params.load_geometry(path, "ESRF_ID11_TDXRD", "diffrz", "diffty")["y0"], DTY)
+        with open(os.path.join(d, "moved.toml"), "w") as f:
+            f.write('base = ["calib.toml"]\n[gonio.offsets]\ndiffty = { value = -14000.0, unit = "um" }\n')
+        with self.assertRaisesRegex(ValueError, "gonio.offsets.diffty"):
+            params.load(os.path.join(d, "moved.toml"))
+        with open(os.path.join(d, "accepted.toml"), "w") as f:
+            f.write('base = ["moved.toml"]\naccept = ["detector.frelon3.pose.distance", "beam.wavelength"]\n')
+        self.assertEqual(len(params.load(os.path.join(d, "accepted.toml"))["accepted"]), 2)  # each group that held it
+        # a start giving the offset (the station's nominal): held as given, not written again
+        block = os.path.join(d, "block.toml")
+        with open(block, "w") as f:
+            f.write(f'base = ["start.toml"]\n[gonio.offsets]\ndiffty = {{ value = {-DTY}, unit = "um", source = "nominal" }}\n')
+        rot2 = os.path.join(d, "rot2.h5")
+        shutil.copy(rot, rot2)
+        with h5py.File(rot2, "a") as hf:  # the same fit, as if started from the block (the same y0)
+            hf["provenance/resolved"].attrs["parfile"] = block
+        self.assertEqual(read_provenance(rot2)["resolved"]["parfile"], block)
+        path = write_params(rot2, os.path.join(d, "calib2.toml"))
+        self.assertNotIn("gonio", _toml(path))
+        held = params.load(path)["tables"]["detector"]["frelon3"]["pose"]["group"]["held"]
+        self.assertEqual(held["gonio.offsets.diffty"], {**q, "source": "nominal"})
+
+
+def _toml(path: str) -> dict:
+    with open(path, "rb") as f:
+        return params.tomllib.load(f)
 
 
 if __name__ == "__main__":

@@ -977,7 +977,8 @@ def write_params(calib_file: str, path: str, detector: str | None = None, optics
     own = {q: fid for qs in names.values() for q in qs}
     record_held = {}
     for q in held:
-        ref = params.held_record(look, q, own)
+        ref = params.held_record(own_tables, q, own)  # the file written first: it overrides the start
+        ref = params.held_record(look, q, own) if ref is None else ref
         if ref is None:
             msg = f"{calib_file} held {q}, which {start} does not have"
             raise ValueError(msg)
@@ -1091,6 +1092,13 @@ def _geometry_groups(calib_file: str, prov: dict, start: dict, detector: str | N
     full = {k: ("beam.wavelength" if t == "beam" else f"{pose_name}.{q}") + ("" if i is None else f"[{i}]")
             for k, (t, q, i) in _FREE_AT.items()}  # fmt: skip
     held = [full[k] for k in _FREE_AT if k not in free]
+    if r.get("y0") is not None and prov["stage"] in ("calib", "rotation"):  # the pose fitted at y0: held with it
+        q = f"gonio.offsets.{read_gonio(calib_file)['dty']}"
+        held.append(q)
+        given = params.held_record(start, q)
+        if not (isinstance(given, dict) and float(params.value_in(given, "um")) == -float(r["y0"])):  # not in the chain
+            offsets = own.setdefault("gonio", {}).setdefault("offsets", {})
+            offsets.setdefault(q.rsplit(".", 1)[1], params.quantity(-float(r["y0"]), "um", "set"))
     groups = []
     for t, name, qs in (("pose", pose_name, det["pose"]),
                         ("beam", "beam", {"wavelength": params.quantity(float(geometry["wavelength"]), "angstrom")})):  # fmt: skip

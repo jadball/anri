@@ -146,6 +146,12 @@ writes several groups with the same ``fitted`` and ``id``, each naming the other
   held (``--hold``). It holds the sensor, and the wavelength and pose of the rotation it was given. The crystal's own
   path length is never written: it is the sample's.
 
+A rotation or scan fit's pose was fitted with the axis at y0 (:doc:`calibration`, :eq:`cal-origin-gauge`,
+:eq:`cal-rot-y0`): a different y0 moves the beam centre, so the pose and the wavelength record the ``dty`` stage's
+offset, :math:`-y_0`, as held. Where the calibration's parameter file gives none, or another (y0 the scan's reading,
+or the indexer's), ``params`` writes the one used in the file it is given (source ``set``). A chain that changes it
+is then refused unless accepted, naming both.
+
 The correlations between groups (the wavelength's with the distance, strong in a ring fit; the core's with the
 convergence) are not written: each group names its calibration file, which keeps the whole covariance. A tier's file
 is never overwritten: a calibration writes a new variant of it, based on the file that held the group before (the
