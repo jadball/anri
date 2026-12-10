@@ -208,6 +208,7 @@ def test_gonio_offsets(tmp_path):
     sample as ImageD11's stack does, up to one turn about the beam (par-roll-stack: a constant rotation about x, the
     same at every omega); DCT's axis offset goes on dty."""
     from anri.geom import instrument
+    from anri.maths.utils import float64
 
     inst = instrument.load("ESRF_ID11_NSCOPE")
     pars = {"distance": 150.0, "y_size": 0.075, "z_size": 0.075, "y_center": 1.0, "z_center": 1.0, "tilt_x": 0.0,
@@ -216,10 +217,11 @@ def test_gonio_offsets(tmp_path):
     tables = imaged11.import_pars(pars, "mm", "d")
     offs = params.gonio_offsets(tables["gonio"], inst, "rot", "tilt_y", "dty")
     assert sorted(offs) == ["rot", "tilt_y"]  # ImageD11 gives no axis offset: y0 is the DataSet's
-    new = instrument.frame(inst, {k: v["value"] for k, v in offs.items()}, "rot", "dty")
-    old = nscope_frame(-pars["wedge"], pars["chi"], 0.0)
-    turns = [np.asarray(gonio.scan_rotation(new, om)) @ np.asarray(gonio.scan_rotation(old, om)).T
-             for om in (0.0, 70.0, 200.0)]  # fmt: skip
+    with float64():  # the check is float64's, whatever an earlier test file left set
+        new = instrument.frame(inst, {k: v["value"] for k, v in offs.items()}, "rot", "dty")
+        old = nscope_frame(-pars["wedge"], pars["chi"], 0.0)
+        turns = [np.asarray(gonio.scan_rotation(new, om)) @ np.asarray(gonio.scan_rotation(old, om)).T
+                 for om in (0.0, 70.0, 200.0)]  # fmt: skip
     for Q in turns:
         ulps = 4 * np.finfo(float).eps  # products of two rotations, entries <= 1
         np.testing.assert_allclose(Q, turns[0], rtol=0, atol=ulps)
