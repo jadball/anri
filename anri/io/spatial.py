@@ -1,6 +1,7 @@
 """Read a detector's distortion file as anri's maps (:eq:`par-spatial`).
 
-The kinds are pyFAI's NexusDetector corners, ImageD11's EDF maps (``e2dx``, ``e2dy``) and Fit2D's splines.
+The kinds are pyFAI's NexusDetector corners, EDF maps (ImageD11's ``e2dx``, ``e2dy``, at the pixels or at their corners)
+and Fit2D's splines.
 
 A detector table points to its file (``[detector.<name>.spatial]``: ``kind``, ``file``, and ``centre_offset`` for a
 corner file); :func:`read` reads it. The maps are (dx, dy) [n_slow, n_fast] in pixels: raw pixel (s, f) is at
@@ -30,9 +31,14 @@ def read(table: dict, folder: str = "", shape: tuple | None = None, check: bool 
     folder
         The folder relative paths are taken from (the TOML file's)
     shape
-        (n_slow, n_fast): the maps' shape, checked against the file's; for a spline, default its valid region's size
+        (n_slow, n_fast): the maps' shape, checked against the file's; for a spline, default its valid region's size.
+        For "edf", maps one larger each way, (n_slow + 1, n_fast + 1), are the displacements of the pixels' corners
+        (a taper detector's, written from its spline), and a pixel's is the mean of its four corners'
     check
         For "nexus", refuse a file whose corners' mean offset is more than a quarter of a pixel from ``centre_offset``
+        and within a quarter of a pixel of the other convention's (0 for 0.5, 0.5 for 0). A mean near neither is a
+        distortion of several pixels on average (a taper detector's), which says nothing of the offset: it is read
+        with the offset stated
 
     Returns
     -------
@@ -52,7 +58,10 @@ def read(table: dict, folder: str = "", shape: tuple | None = None, check: bool 
             raise ValueError(msg)
         import fabio
 
-        dx, dy = (np.asarray(fabio.open(p).data, np.float32) for p in paths)
+        dx, dy = (np.asarray(fabio.open(p).data, np.float64) for p in paths)
+        if shape is not None and dx.shape == (shape[0] + 1, shape[1] + 1):
+            dx, dy = _corner_mean(dx), _corner_mean(dy)
+        dx, dy = dx.astype(np.float32), dy.astype(np.float32)
     elif kind == "nexus":
         if "centre_offset" not in table:
             msg = "a nexus distortion file needs its centre_offset (0.5 in pyFAI's convention, 0 in ID11's): never guessed"
@@ -64,6 +73,11 @@ def read(table: dict, folder: str = "", shape: tuple | None = None, check: bool 
         msg = f"{files}: maps of shape {dx.shape} for a detector of {tuple(shape)}"
         raise ValueError(msg)
     return dx, dy
+
+
+def _corner_mean(c: np.ndarray) -> np.ndarray:
+    """Return each pixel's displacement from a map of its corners' [n_slow + 1, n_fast + 1] (:eq:`par-spatial`, edf)."""
+    return (c[:-1, :-1] + c[1:, :-1] + c[:-1, 1:] + c[1:, 1:]) / 4
 
 
 def _corners(path: str, offset: float, group: str | None, check: bool) -> tuple[np.ndarray, np.ndarray]:
@@ -87,12 +101,13 @@ def _corners(path: str, offset: float, group: str | None, check: bool) -> tuple[
     s, f = np.mgrid[0 : corners.shape[0], 0 : corners.shape[1]]
     cy = corners[:, :, :, 1].astype(np.float64).mean(2) / p1 - s
     cx = corners[:, :, :, 2].astype(np.float64).mean(2) / p2 - f
-    if check:
+    if check:  # refuse a file of the other convention: its mean near the other offset, not the stated one
+        other = 0.5 - offset if offset in (0.0, 0.5) else None
         for name, c in (("slow", cy), ("fast", cx)):
             mean = float(np.nanmean(c))
-            if abs(mean - offset) > _CHECK:
-                msg = (f"{path}: the corners' mean offset along {name} is {mean:.3f} pixels, not near the stated "
-                       f"centre_offset {offset}")  # fmt: skip
+            if abs(mean - offset) > _CHECK and (other is None or abs(mean - other) <= _CHECK):
+                near = f"near the other convention's {other}" if other is not None else "far"
+                msg = f"{path}: the corners' mean offset along {name} is {mean:.3f} pixels, {near} from the stated {offset}"
                 raise ValueError(msg)
     return (cx - offset).astype(np.float32), (cy - offset).astype(np.float32)
 

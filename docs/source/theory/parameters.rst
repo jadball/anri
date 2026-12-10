@@ -839,7 +839,12 @@ The path is relative to the TOML file that names it. Each kind is read into anri
 pixel :math:`(s, f)` is at :math:`(s + \Delta s, f + \Delta f)` on the ideal detector, zero where undistorted, with
 the beam centre in the same pixels (:eq:`frm-det`).
 
-- **edf**: two images, :math:`\Delta f` and :math:`\Delta s`, read as they are: ImageD11's ``e2dx``, ``e2dy``.
+- **edf**: two images, :math:`\Delta f` and :math:`\Delta s`, read as they are: ImageD11's ``e2dx``, ``e2dy``. Or
+  maps one larger each way, :math:`(n_s + 1) \times (n_f + 1)`, of the pixels' corners: :math:`C_s(i, j)` and
+  :math:`C_f(i, j)` displace the corner at :math:`(i, j)`, in coordinates where pixel :math:`d` spans
+  :math:`[d, d + 1]` (Fit2D's and pyFAI's). ID11 writes a taper detector's spline so (``frelon36_spline_*_dx.edf``,
+  2049 × 2049 for the 2048 × 2048 Frelon), beside a NexusDetector file of the same corners. The detector's shape
+  tells the two apart: a map of the detector's shape is of pixels, one larger each way of corners.
 - **nexus**: pyFAI's NexusDetector file (HDF5), each pixel's four corners :math:`\vec{c}_k` in metres (:math:`z`,
   then :math:`t_1`, :math:`t_2` of :eq:`par-pyfai`), with the pixel sizes :math:`p_1`, :math:`p_2`.
 - **spline**: Fit2D's spatial distortion file: two bicubic B-splines, :math:`D_X` (along fast) and :math:`D_Y` (along
@@ -852,14 +857,20 @@ the beam centre in the same pixels (:eq:`frm-det`).
     \text{nexus:}\quad \Delta s = \frac{\bar{c}_1}{p_1} - o - s, \quad \Delta f = \frac{\bar{c}_2}{p_2} - o - f;
     \qquad
     \text{spline:}\quad \Delta s = D_Y(f + \tfrac12, s + \tfrac12), \quad \Delta f = D_X(f + \tfrac12, s + \tfrac12),
+    \qquad
+    \text{edf corners:}\quad \Delta s = \tfrac14 \textstyle\sum_{i \in \{s, s+1\}, j \in \{f, f+1\}} C_s(i, j),
+    \quad \Delta f = \tfrac14 \textstyle\sum_{i, j} C_f(i, j),
 
 with :math:`\bar{c}` the mean of a pixel's corners and :math:`o` the file's ``centre_offset``: :math:`\frac12` in
 pyFAI's convention (an undistorted pixel :math:`d` has corners at :math:`dp` and :math:`(d + 1)p`), 0 in the files
 that put pixel centres at the integers (below). A spline's centre :math:`d + \frac12` plus its displacement is, less
 the constant :math:`\frac12`, anri's position: pyFAI evaluates it there (``Detector.calc_cartesian_positions``).
+The corners' maps are the nexus form with :math:`\vec{c}_k = (i_k + C(i_k, j_k)) p`, :math:`o = \frac12`: the mean of
+the four corners is the pixel's centre :math:`d + \frac12` plus the mean of their displacements.
 
 **Definition:** the distortion files' maps, from pyFAI's and Fit2D's conventions. **Proof:**
-``tests/theory/test_parameters.py::test_half_pixel``, ``tests/theory/test_parameters.py::test_spatial_code``.
+``tests/theory/test_parameters.py::test_half_pixel``, ``tests/theory/test_parameters.py::test_corner_maps``,
+``tests/theory/test_parameters.py::test_spatial_code``.
 
 **Code:** :func:`anri.io.spatial.read`, :func:`anri.io.imaged11.read_spatial` (a DataSet's files),
 :func:`anri.io.pyfai.read_poni` (a PONI file's pointer).
@@ -876,7 +887,14 @@ maps, with no half pixel.
 
 So :math:`o` is stated with the pointer, with no default, and never worked out from the file, as the length unit of
 ImageD11's files is not. It is cross-checked: :math:`\bar{c}/p - d` averages near :math:`o` over the detector (a fit's
-distortion is a fraction of a pixel on average), and a file more than a quarter of a pixel from it is refused. A
+distortion is a fraction of a pixel on average). The file holds only the sum :math:`o + \overline{\Delta}` of the
+offset and the mean displacement, so the check is decisive only where that premise holds: a file whose mean is within
+a quarter of a pixel of the other convention's :math:`o` (:math:`\frac12 - o`), and not of the stated one, is refused
+(the error the check is for: a file of the other kind). A mean within a quarter of a pixel of neither is a distortion
+of several pixels on average, a taper detector's, which cannot tell the two apart: the stated :math:`o` stands. ID11's
+Frelon 36 corners (``frelon36_spline_20240604_full.h5``, from its spline, :math:`o = \frac12`) are displaced by -3.04
+pixels along slow and +1.30 along fast on average, up to 29 pixels at the edges. There the stated :math:`o` only moves
+the fitted beam centre by half a pixel, which a calibration with the same map absorbs. A
 distortion map and a beam centre are one group: a centre is used only with the map it was fitted with. Mixing two
 readings of one file shifts every pixel by :math:`(\frac12, \frac12)`, as a beam centre wrong by half a pixel: at
 75 µm pixels and :math:`L = 150` mm, :math:`2.5 \times 10^{-4}` rad in a ray's direction, more than the strains
@@ -888,6 +906,10 @@ measured.
   large for pyFAI's. :func:`anri.io.imaged11.read_spatial`, which reads a DataSet's files as ImageD11 does, reads
   ``detectorh5`` the same way, without the cross-check: a centre ImageD11 fitted with such a file is consistent with
   it either way.
+- ImageD11 looks an EDF map up at the rounded pixel, :math:`(\mathrm{round}(s), \mathrm{round}(f))`
+  (``detector_spatial``), whatever its shape: a map of corners gives each pixel its first corner's displacement, not
+  the mean of its four, wrong by about half the map's gradient along each axis summed: on the Frelon 36 maps,
+  0.008 pixels rms, up to 0.10.
 - ImageD11 evaluates a spline at :math:`(f, s)`, not :math:`(f + \frac12, s + \frac12)` (``make_pixel_lut``), so its
   maps are the spline half a pixel off: wrong by about :math:`\frac12` times the distortion's gradient, a small
   fraction of a pixel for a smooth spline. :func:`anri.io.imaged11.read_spatial` reads splines by

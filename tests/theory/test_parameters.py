@@ -306,6 +306,19 @@ def test_half_pixel():
     assert rounds_to(sp.Rational(1, 2) * 75 / 150000, "2.5e-4")
 
 
+def test_corner_maps():
+    """par-spatial, edf corners: corner k of pixel d sits at its undistorted corner i_k (d or d + 1, Fit2D's and pyFAI's
+    coordinates) plus its displacement C_k, so c_k = (i_k + C_k) p. The nexus form with o = 1/2 then gives the mean of
+    the four displacements, along each axis; and zero for an undistorted detector."""
+    d, p = sp.symbols("d p", real=True)
+    C = sp.symbols("C0:4", real=True)
+    i = (d, d + 1, d + 1, d)  # the corners' undistorted positions along one axis (two at each edge)
+    c = [(i[k] + C[k]) * p for k in range(4)]
+    mean = sum(c) / 4
+    assert is_zero(mean / p - sp.Rational(1, 2) - d - sum(C) / 4)
+    assert is_zero((mean / p - sp.Rational(1, 2) - d).subs({x: 0 for x in C}))
+
+
 def _lab_points(table: dict, pixels: list) -> np.ndarray:
     """A detector table's pixels in the lab, by frm-det (anri's det_to_lab, checked in test_frames)."""
     from anri.io import params
@@ -451,6 +464,17 @@ def test_spatial_code(tmp_path):
     for got, k in ((dx, "x"), (dy, "y")):
         want = np.array([[float(poly[k].subs({x: f + half, y: s + half})) for f in range(n[1])] for s in range(n[0])])
         np.testing.assert_allclose(got, want, rtol=0, atol=16 * float(np.finfo(np.float32).eps) * np.abs(want).max())
+    # edf corners: maps one larger each way, eighths (exact in float32), give each pixel the mean of its four corners
+    import fabio
+
+    C = {k: rng_.integers(-64, 64, (n[0] + 1, n[1] + 1)) / 8 for k in ("x", "y")}
+    for k in ("x", "y"):
+        fabio.edfimage.edfimage(C[k].astype(np.float64)).write(str(tmp_path / f"c{k}.edf"))
+    dx, dy = spatial.read({"kind": "edf", "file": [str(tmp_path / "cx.edf"), str(tmp_path / "cy.edf")]}, shape=n)
+    for got, k in ((dx, "x"), (dy, "y")):
+        want = np.array([[float(sum(sp.Rational(int(C[k][s + u, f + v] * 8), 8) for u in (0, 1) for v in (0, 1)) / 4)
+                          for f in range(n[1])] for s in range(n[0])])  # fmt: skip
+        np.testing.assert_array_equal(got, want)  # sums of four eighths over 4: exact
     # corners: pixel (s, f) moved by (a s, b f) from the pixel centred at (s + o, f + o), half a pixel to each side
     import h5py
 

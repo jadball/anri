@@ -1224,7 +1224,8 @@ def detector_files(geometry: dict) -> dict:
     from anri.io import spatial
 
     table = geometry["spatial"]
-    return {"spatial": None if table is None else spatial.read(table),
+    shape = geometry.get("shape")  # an edf map one larger each way is of the corners (anri.io.spatial.read)
+    return {"spatial": None if table is None else spatial.read(table, shape=None if shape is None else tuple(shape)),
             "spatial_source": "" if table is None else f"{table['kind']} {table['file']}",
             "mask": geometry["mask"] or ""}  # fmt: skip
 
