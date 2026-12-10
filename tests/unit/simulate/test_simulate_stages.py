@@ -229,11 +229,19 @@ class TestRenderStages(unittest.TestCase):
             np.testing.assert_array_equal(again["omega"], p["omega"])
             ds = anri.io.imaged11.read_dataset(dsfile)
             obs, mod = dg.observed_row(ds, 1), dg.model_row(again, 1)
-            self.assertAlmostEqual(dg.row_scale(obs, mod), 1.0, delta=0.02)
+            # the dataset is a realisation drawn with the seed (0, row): recording the re-prepared model with it
+            # gives the measured row back exactly, pixel for pixel and count for count
+            counts, keep = sim.stages.record(mod["frame"], mod["pixel"], mod["value"], again["det_shape"], seed=(0, 1))
             npix = 2162 * 2068
             k_obs = obs["frame"].astype(np.int64) * npix + obs["pixel"]
-            k_mod = mod["frame"].astype(np.int64) * npix + mod["pixel"]
-            self.assertTrue(np.isin(k_obs, k_mod).all())  # every measured pixel is one the model lights
+            k_mod = mod["frame"][keep].astype(np.int64) * npix + mod["pixel"][keep]
+            self.assertGreater(k_obs.size, 0)
+            np.testing.assert_array_equal(np.sort(k_obs), np.sort(k_mod))
+            np.testing.assert_array_equal(obs["value"][np.argsort(k_obs)], counts[keep][np.argsort(k_mod)])
+            # row_scale finds a known scale: the model times 3 (every pixel above the cut, so none censored); the
+            # least-squares ratio of sums, each to its rounding
+            three = {**mod, "value": 3.0 * mod["value"].astype(float)}  # exact: 3 x a float32 fits a float64
+            np.testing.assert_allclose(dg.row_scale(three, mod, cut=0.0), 3.0, rtol=2 * mod["value"].size * np.finfo(float).eps)
             self.assertEqual(dg.frames_image(obs, range(90)).sum(), obs["value"].sum())
 
 
@@ -332,8 +340,9 @@ class TestInstrumentWithoutTilts(unittest.TestCase):
 
 class TestFramesPerCall(unittest.TestCase):
     def test_scanning_row_in_chunks(self):
-        """A scanning row rendered 7 frames at a time (90 frames: a short last call) matches it rendered at once (counts
-        rounded, not drawn: a draw differs wherever the two renders differ by a pixel)."""
+        """A scanning row rendered 7 frames at a time (90 frames: a short last call) records exactly what it records
+        rendered at once: each call renders its own frames of every peak, the same light per cell, and each count is
+        drawn from its own cell's key."""
         with tempfile.TemporaryDirectory() as tmp:
             parfile = nscope_params(tmp, PARS, {})  # the stages read TOML only
             prep = sim.stages.stage_prepare(two_phase_map(tmp), parfile, os.path.join(tmp, "x_prepare.h5"),
@@ -341,20 +350,16 @@ class TestFramesPerCall(unittest.TestCase):
                                             **instrument(beam_fwhm=8.0), log=lambda m: None)  # fmt: skip
             scans = []
             for name, n in (("whole.h5", None), ("parts.h5", 7)):
-                f = sim.stages.stage_render(prep, os.path.join(tmp, name), rows="1:2", cut=0.0, frames_per_call=n,
-                                            noise="round", log=lambda m: None)  # fmt: skip
+                f = sim.stages.stage_render(prep, os.path.join(tmp, name), rows="1:2", frames_per_call=n,
+                                            log=lambda m: None)  # fmt: skip
                 with h5py.File(f, "r") as h:
                     g = h["2.1"]
                     scans.append({"frame": np.repeat(np.arange(len(g["nnz"])), g["nnz"][()]), "row": g["row"][()],
                                   "col": g["col"][()], "intensity": g["intensity"][()].astype(float)})  # fmt: skip
             a, b = scans
             self.assertGreater(a["intensity"].sum(), 0)
-            self.assertAlmostEqual(b["intensity"].sum() / a["intensity"].sum(), 1.0, delta=1e-3)
-            # the pixels holding nearly all the intensity are the same, with the same counts (to rounding)
-            key = [x["frame"].astype(np.int64) * 10**8 + x["row"].astype(np.int64) * 10**4 + x["col"] for x in (a, b)]
-            _, ia, ib = np.intersect1d(key[0], key[1], return_indices=True)
-            self.assertGreater(a["intensity"][ia].sum(), 0.999 * a["intensity"].sum())
-            np.testing.assert_allclose(b["intensity"][ib], a["intensity"][ia], rtol=0, atol=1)  # whole counts
+            for k in a:
+                np.testing.assert_array_equal(b[k], a[k], k)
 
 
 class TestBoxBeam(unittest.TestCase):
@@ -380,15 +385,15 @@ class TestBoxBeam(unittest.TestCase):
             self.assertEqual(p["omega"].shape, (1, 180))  # one rotation at y0
             self.assertTrue(p["geom"]["voxel_3d"])
             self.assertEqual((p["geom"]["width_beam"], p["geom"]["width_beam_v"]), size)
-            whole = sim.stages.stage_render(prep, os.path.join(tmp, "whole.h5"), splat=True, noise="round",
-                                            log=lambda m: None)  # fmt: skip
-            parts = sim.stages.stage_render(prep, splat=True, frames_per_call=50, noise="round", log=lambda m: None)
-            totals = []
+            whole = sim.stages.stage_render(prep, os.path.join(tmp, "whole.h5"), splat=True, log=lambda m: None)
+            parts = sim.stages.stage_render(prep, splat=True, frames_per_call=50, log=lambda m: None)
+            recorded = []  # the same light per cell, and each count drawn from its cell's key: the same record
             for f in (whole, parts):
                 with h5py.File(f, "r") as h:
-                    totals.append(h["1.1/intensity"][()].astype(float).sum())
-            self.assertGreater(totals[0], 0)
-            self.assertAlmostEqual(totals[1] / totals[0], 1.0, delta=1e-3)
+                    recorded.append({k: h[f"1.1/{k}"][()] for k in ("nnz", "row", "col", "intensity")})
+            self.assertGreater(recorded[0]["intensity"].sum(), 0)
+            for k in recorded[0]:
+                np.testing.assert_array_equal(recorded[1][k], recorded[0][k], k)
             out = sim.stages.stage_assemble(prep, tmp, "s", "d", parts=[parts], log=lambda m: None)
             ds = anri.io.imaged11.read_dataset(anri.io.provenance.read_provenance(out)["resolved"]["dataset_file"])
             self.assertEqual(len(ds["ybincens"]), 1)
@@ -484,10 +489,24 @@ class TestAbsorption(unittest.TestCase):
                 np.testing.assert_array_equal(a["optical_depth"], b["optical_depth"])  # the same map, the same arithmetic
             self.assertGreater(per["phases"][0][0]["optical_depth"].max(), 0.1)
             row = make_row(plain["omega"][1], plain["dty"][1])
-            totals = [render_phases(p["phases"], p["geom"], row, p["det_shape"], min_value=0.0, batch=1024)[2].sum()
-                      for p in (plain, per)]  # fmt: skip
-            self.assertLess(totals[1], 0.95 * totals[0])
+            rendered = [render_phases(p["phases"], p["geom"], row, p["det_shape"], min_value=0.0, batch=1024)
+                        for p in (plain, per)]  # fmt: skip
+            totals = [float(np.sum(r[2], dtype=float)) for r in rendered]
+            self.assertLess(totals[1], totals[0])
             self.assertGreater(totals[1], np.exp(-0.05 * 2 * 12) * totals[0])  # paths under 2 x (8 / cos 2theta)
+            # a constant in-plane depth tau: each peak keeps exp(-tau (1 + 1 / h)), h the horizontal fraction of its
+            # diffracted ray (paths.path_lengths: the beam is horizontal), cos(2theta_max) <= h <= 1, so the total lies
+            # between those factors of the plain total. Each cell's light is good to a few float32 ulps of its peak's
+            # mass, and a peak spans at most the window's 3 x 7 x 7 cells: the allowance
+            tau = 0.3
+            const = [({**e, "optical_depth": np.full_like(per_e["optical_depth"], tau)}, h, f)
+                     for (e, h, f), (per_e, _, _) in zip(plain["phases"], per["phases"])]  # fmt: skip
+            total = float(np.sum(render_phases(const, plain["geom"], row, plain["det_shape"], min_value=0.0,
+                                               batch=1024)[2], dtype=float))  # fmt: skip
+            slack = 4 * 3 * 7 * 7 * float(np.finfo(np.float32).eps)
+            h_min = np.cos(np.radians(plain["prov"]["resolved"]["tth_max"]))
+            self.assertLessEqual(total, np.exp(-2 * tau) * totals[0] * (1 + slack))
+            self.assertGreaterEqual(total, np.exp(-tau * (1 + 1 / h_min)) * totals[0] * (1 - slack))
             from anri.simulate.__main__ import parse_args
 
             args = parse_args(["prepare", *CLI_ROLES, "m.h5", "p.par", "--mu", "Fe=0.05,Ni=0.05", "--no-absorption"])
@@ -516,6 +535,103 @@ class TestDetector(unittest.TestCase):
         args = parse_args(["prepare", *CLI_ROLES, "m.h5", "p.par", "--psf", "0.29", "--psf-wing", "0.32", "1.28", "--sensor",
                            "111", "750"])  # fmt: skip
         self.assertEqual((args.psf, args.psf_wing, args.sensor), (0.29, [0.32, 1.28], [111.0, 750.0]))
+
+    def test_mask_and_distortion(self):
+        """The parameter file's mask and distortion reach the frames, and the DataSet assemble writes names them.
+
+        Mask: removing pixels only shrinks the groups of the group rule, and a recorded group is recorded whole, so
+        the masked render records exactly what segment keeps of the unmasked render's recorded pixels off the mask,
+        with the same counts (each drawn from its own cell's key). Distortion: a constant shift of 2 columns moves
+        every rendered cell 2 columns down, one to one, and each frame's centroid by -2 columns to within the float32
+        rounding of a spot's position (the interpolated map is 2 to an ulp, and the position near nf to an ulp)."""
+        from fabio.edfimage import EdfImage
+
+        from anri.fwd.render import grain_entries, make_row, render_phases, to_device
+        from anri.io import imaged11, params
+
+        lp = np.array([2.8665] * 3 + [90.0] * 3)
+        U = anri.maths.rotation.random_rotations(2, np.random.default_rng(3))
+        ubi = np.linalg.inv(np.asarray(U) @ anri.crystal.structure.B_matrix(lp))
+        labels = np.zeros((4, 4), int)
+        labels[:, 2:] = 1
+        shape = (2162, 2068)
+        quiet = {"omega_step": 2.0, "dty_step": 8.0, "margin": 0.25, "absorption": False, "density": 50.0,
+                 **instrument(beam_fwhm=8.0), "log": lambda m: None}  # fmt: skip
+        shift = 2.0  # raw column c is at c + 2 on the ideal detector
+        with tempfile.TemporaryDirectory() as tmp:
+            map_file = os.path.join(tmp, "grains.npz")
+            np.savez(map_file, **grain_entries(labels, ubi, 2.0), voxel_size=2.0, lattice=lp, space_group=229,
+                     phase="Fe")  # fmt: skip
+            masked = np.zeros(shape, np.uint8)  # thin gaps across the spots: every 5th column and 7th row
+            masked[:, ::5] = 1
+            masked[::7, :] = 1
+            mask_file = os.path.join(tmp, "mask.edf")
+            EdfImage(data=masked).write(mask_file)
+            dx, dy = imaged11.write_distortion(os.path.join(tmp, "maps"), np.full(shape, shift), np.zeros(shape))
+            pj = imaged11.write_pars(os.path.join(tmp, "imaged11"), PARS, {})
+            tables = imaged11.import_files(pj, "um", "eiger", "ESRF_ID11_NSCOPE", "rot", "dty")
+            tables["beam"]["polarisation"] = params.quantity(1.0, "1")
+            preps = {}
+            for name, det in (("plain", {}), ("mask", {"mask": mask_file}),
+                              ("spatial", {"spatial": {"kind": "edf", "file": [dx, dy]}})):  # fmt: skip
+                path = os.path.join(tmp, f"{name}.toml")
+                with open(path, "w", encoding="utf-8") as f:
+                    f.write(params.dumps_tables({**tables, "detector": {"eiger": {**tables["detector"]["eiger"], **det}}}))
+                preps[name] = sim.stages.stage_prepare(map_file, path, os.path.join(tmp, f"{name}_prepare.h5"), **ROLES,
+                                                       **quiet)  # fmt: skip
+
+            def recorded(name):  # row 1 as recorded, every row rendered (assembled below)
+                out = sim.stages.stage_render(preps[name], log=lambda m: None)
+                with h5py.File(out, "r") as h:
+                    g = h["2.1"]
+                    frame = np.repeat(np.arange(len(g["nnz"])), g["nnz"][()])
+                    pixel = g["row"][()].astype(np.int64) * shape[1] + g["col"][()]  # stored as uint16
+                    return frame, pixel, g["intensity"][()]
+
+            # the mask
+            fraction = anri.io.provenance.read_provenance(preps["mask"])["resolved"]["masked_fraction"]
+            self.assertEqual(fraction, np.count_nonzero(masked) / masked.size)
+            fm, pm, cm = recorded("mask")
+            fi, pi, ci = recorded("plain")
+            off = masked.ravel()[pi] == 0
+            self.assertGreater(ci[~off].sum(), 0)  # the unmasked render lights masked pixels
+            keep = imaged11.segment(fi[off], pi[off], ci[off], shape)  # ImageD11's cut and group rule, as recorded
+            self.assertLess(keep.sum(), off.sum())  # some groups cut by the mask's edge
+            np.testing.assert_array_equal(fm, fi[off][keep])
+            np.testing.assert_array_equal(pm, pi[off][keep])
+            np.testing.assert_array_equal(cm, ci[off][keep])
+
+            # the distortion, on the rendered light of row 1 (before the draws)
+            rendered = []
+            for name in ("plain", "spatial"):
+                p = sim.stages.load_prepare(preps[name])
+                row = make_row(p["omega"][1], p["dty"][1])
+                fr, px, v, _ = render_phases([to_device(*ph) for ph in p["phases"]], p["geom"], row, shape, min_value=0.0)
+                rendered.append((np.asarray(fr), np.asarray(px), np.asarray(v, float)))
+            (fa, pa, va), (fb, pb, vb) = rendered
+            self.assertIn("spatial", sim.stages.load_prepare(preps["spatial"])["geom"])
+            self.assertGreater(va.size, 0)
+            np.testing.assert_array_equal(fb, fa)  # one to one: each cell 2 columns down, in the same order
+            np.testing.assert_array_equal(pb, pa - int(shift))
+            n_frames = int(fa.max()) + 1
+            mean = [np.bincount(f, v * (q % shape[1]), n_frames) / np.bincount(f, v, n_frames)
+                    for f, q, v in ((fa, pa, va), (fb, pb, vb))]  # fmt: skip
+            lit = np.bincount(fa, va, n_frames) > 0
+            eps32 = float(np.finfo(np.float32).eps)
+            tol = 2 * float(np.spacing(np.float32(shape[1]))) + 2 * eps32 * shape[1]  # two position ulps; the values'
+            np.testing.assert_allclose(mean[1][lit] - mean[0][lit], -shift, rtol=0, atol=tol)
+
+            # assemble: the DataSet names the mask, and the maps rendered through as e2dx, e2dy
+            asm = sim.stages.stage_assemble(preps["mask"], os.path.join(tmp, "root_m"), "s", "d", log=lambda m: None)
+            ds = imaged11.read_dataset(anri.io.provenance.read_provenance(asm)["resolved"]["dataset_file"])
+            self.assertEqual(ds["maskfile"], os.path.abspath(mask_file))
+            asm = sim.stages.stage_assemble(preps["plain"], os.path.join(tmp, "root_p"), "s", "d", log=lambda m: None)
+            ds = imaged11.read_dataset(anri.io.provenance.read_provenance(asm)["resolved"]["dataset_file"])
+            self.assertEqual((ds["maskfile"], ds["e2dxfile"]), ("", ""))
+            sim.stages.stage_render(preps["spatial"], log=lambda m: None)
+            asm = sim.stages.stage_assemble(preps["spatial"], os.path.join(tmp, "root_s"), "s", "d", log=lambda m: None)
+            ds = imaged11.read_dataset(anri.io.provenance.read_provenance(asm)["resolved"]["dataset_file"])
+            np.testing.assert_array_equal(imaged11.read_spatial(ds)[0], np.full(shape, shift, np.float32))
 
 
 class TestParameterFile(unittest.TestCase):

@@ -67,4 +67,5 @@ class TestFusionBarrier(unittest.TestCase):
             with absent if missing else contextlib.nullcontext():
                 np.testing.assert_array_equal(np.asarray(jax.jit(jax.vmap(f))(x)), want)
                 d = jax.vmap(jax.jacfwd(f))(x)
-                np.testing.assert_allclose(np.asarray(d), dwant, rtol=1e-6)
+                # float32: two positive terms on (0.1, 1), no cancellation, a few roundings each
+                np.testing.assert_allclose(np.asarray(d), dwant, rtol=4 * float(np.finfo(np.float32).eps))

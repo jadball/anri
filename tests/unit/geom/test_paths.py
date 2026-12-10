@@ -14,7 +14,7 @@ class TestAttenuationMap(unittest.TestCase):
         n = m.shape[0]
         grid = np.asarray(anri.geom.scan.recon_positions(n, step))
         at = {tuple(np.round(g[:2], 6)): v for g, v in zip(grid, m.ravel())}
-        self.assertAlmostEqual(at[(4.0, 2.0)], 1.5, places=6)  # (3 x 1 + 1 x 3) / 4
-        self.assertAlmostEqual(at[(-6.0, 0.0)], 5.0, places=6)
+        self.assertEqual(at[(4.0, 2.0)], 1.5)  # (3 x 1 + 1 x 3) / 4: small integers, exact in float32
+        self.assertEqual(at[(-6.0, 0.0)], 5.0)
         self.assertEqual(int((m > 0).sum()), 2)
         np.testing.assert_array_equal(m[[0, -1]], 0)  # an empty border

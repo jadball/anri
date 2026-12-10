@@ -2,7 +2,9 @@ import os
 import tempfile
 import unittest
 
+import h5py
 import jax
+import jax.numpy as jnp
 import numpy as np
 
 from anri.calib import fit, rings
@@ -18,12 +20,42 @@ SI = (np.array([5.43094, 5.43094, 5.43094, 90.0, 90.0, 90.0]), 227)
 
 
 def _image(width: float = 0.03) -> np.ndarray:
-    """Silicon's powder rings on the detector, Gaussian in 2theta (width in degrees), seen from the true geometry."""
+    """Silicon's powder rings on the detector, Gaussian in 2theta (width in degrees), seen from the true geometry.
+
+    A pixel records the rings' intensity per unit (2theta, eta) times its own (2theta, eta) area, which grows with
+    2theta: a sector's mean 2theta over those counts is then the profile's mean. The profile's value at the pixel's
+    centre alone weights the outer side of each ring more and pulls the fitted distance by twice its error.
+    """
     s, f = (a.ravel().astype(float) for a in np.mgrid[0:1024, 0:1024])
-    tth = np.asarray(rings.pixel_tth_eta(s, f, fit.base_pars(TRUE))[0])
+    pars = fit.base_pars(TRUE)
+
+    def tth_eta(x):
+        t, e = rings.pixel_tth_eta(x[:1], x[1:], pars)
+        return jnp.concatenate([t, e])
+
+    jac = np.asarray(jax.vmap(jax.jacfwd(tth_eta))(jnp.stack([s, f], 1)))
+    area = np.abs(np.linalg.det(np.nan_to_num(jac)))  # eta is undefined on the beam's own pixel
+    tth = np.asarray(rings.pixel_tth_eta(s, f, pars)[0])
     t = np.degrees(2 * np.arcsin(rings.ring_ds(*SI, TRUE["wavelength"], 30.0) * TRUE["wavelength"] / 2))
-    img = np.exp(-0.5 * ((tth[:, None] - t[None]) / width) ** 2).sum(1)
+    img = np.exp(-0.5 * ((tth[:, None] - t[None]) / width) ** 2).sum(1) * area / np.median(area)
     return np.where(img > 1e-3, img, 0.0).reshape(1024, 1024)
+
+
+def _within_errors(test, pars: dict, cov: np.ndarray, n: float = 5.0):
+    """Each fitted parameter within n of its own standard errors of the truth.
+
+    The image is noiseless, but sampled at pixel centres: a pixel (0.057 degrees at 150 mm) is wider than the rings
+    (0.03), so each sector's mean misses its ring by a sampling error (1e-3 degrees rms here), which the fit's
+    covariance (chi^2 from those residuals) measures. Only those errors bound the fit, not a fixed number.
+    """
+    for k, s in zip(rings.FREE, np.sqrt(np.diag(cov))):
+        test.assertLess(abs(pars[k] - TRUE[k]), n * s, k)
+
+
+def _distance_bound(tol: float) -> float:
+    """Largest relative distance error that keeps the outermost ring (30 degrees) within tol degrees of its window."""
+    t = np.radians(30.0)
+    return np.tan(t + np.radians(tol)) / np.tan(t) - 1
 
 
 def _start() -> dict:
@@ -38,13 +70,10 @@ class TestFitRings(unittest.TestCase):
         px = rings.lit_pixels(_image())
         ds = rings.ring_ds(*SI, TRUE["wavelength"], 30.0)
         res = rings.fit_rings(px, ds, _start(), log=lambda _: None)
-        self.assertLess(abs(res["pars"]["distance"] / TRUE["distance"] - 1), 2e-5)
-        for k in ("y_center", "z_center"):
-            self.assertLess(abs(res["pars"][k] - TRUE[k]), 0.02, k)
-        for k in ("tilt_y", "tilt_z"):
-            self.assertLess(abs(res["pars"][k] - TRUE[k]), 2e-5, k)
+        _within_errors(self, res["pars"], res["cov"])
         o = rings.ring_offsets(px, ds, res["pars"], 0.05, sep=0.2)  # straight rings: sectors on their ring
-        self.assertLess(np.nansum(np.abs(o["offset"]) * o["intensity"]) / o["intensity"].sum(), 2e-3)
+        # the sectors' mean absolute offset is no larger than their rms (Jensen), the fit's sampling error
+        self.assertLess(np.nansum(np.abs(o["offset"]) * o["intensity"]) / o["intensity"].sum(), res["rms"])
 
     def test_search_from_far(self):
         """From a centre 70 pixels and a distance 8% off, beyond any ring assignment, the search comes back."""
@@ -53,11 +82,15 @@ class TestFitRings(unittest.TestCase):
         p = dict(fit.base_pars(TRUE), y_center=TRUE["y_center"] + 40.0, z_center=TRUE["z_center"] - 60.0,
                  distance=TRUE["distance"] * 1.08)  # fmt: skip
         p, _ = rings.find_centre(px, p, log=lambda _: None)
-        self.assertLess(np.hypot(p["y_center"] - TRUE["y_center"], p["z_center"] - TRUE["z_center"]), 1.5)
+        # the last grid's step (0.5 px), plus how far the tilts move a ring's centre: an ellipse's centre is
+        # R^2 / L tilt from the beam's, to first order, largest for the outermost ring (R = L tan 30 degrees)
+        shift = TRUE["distance"] * np.tan(np.radians(30.0)) ** 2 * max(abs(TRUE["tilt_y"]), abs(TRUE["tilt_z"]))
+        for k in ("y_center", "z_center"):
+            self.assertLessEqual(abs(p[k] - TRUE[k]), 0.5 + shift / TRUE["y_size"], k)
         p, _ = rings.find_distance(px, ds, p, log=lambda _: None)
-        self.assertLess(abs(p["distance"] / TRUE["distance"] - 1), 2e-3)
+        self.assertLess(abs(p["distance"] / TRUE["distance"] - 1), _distance_bound(0.1))  # its default window
         res = rings.fit_rings(px, ds, p, log=lambda _: None)
-        self.assertLess(abs(res["pars"]["y_center"] - TRUE["y_center"]), 0.02)
+        _within_errors(self, res["pars"], res["cov"])
 
     def test_stage_on_an_image(self):
         """stage_rings on a dense image writes a geometry that write_pars turns into a pars.json."""
@@ -77,12 +110,15 @@ class TestFitRings(unittest.TestCase):
             fabio.edfimage.EdfImage(data=_image().astype(np.float32)).write(img)
             out = stage_rings(img, os.path.join(tmp, "si_rings.h5"), parfile=parfile, log=lambda _: None)
             pars = io.read_pars_json(write_pars(out, os.path.join(tmp, "fitted")))[0]
+            with h5py.File(out, "r") as h:
+                cov = h["cov"][()]
             d = read_rings(out)  # what the plots draw: the searches and the rings' offsets
             log = read_provenance(out)["log"]  # the stage keeps its log, though nothing was printed
         self.assertEqual(len(d["centre"]["levels"]), 3)
-        self.assertAlmostEqual(d["distance"][np.argmax(d["score"])] / TRUE["distance"], 1.0, delta=0.01)
+        # the stage searches with its first window (tols[0] = 0.2 degrees): the score is flat while every ring is
+        # inside its window, so it places the distance only to within that window
+        self.assertLess(abs(d["distance"][np.argmax(d["score"])] / TRUE["distance"] - 1), _distance_bound(0.2))
         self.assertEqual(d["offset"].shape, (len(d["tth"]), 360))
-        self.assertLess(abs(pars["distance"] / TRUE["distance"] - 1), 2e-5)
-        self.assertLess(abs(pars["y_center"] - TRUE["y_center"]), 0.02)
+        _within_errors(self, pars, cov)
         self.assertEqual(pars["wavelength"], TRUE["wavelength"])  # not fitted
         self.assertIn(f"-> {out}", log[-1])

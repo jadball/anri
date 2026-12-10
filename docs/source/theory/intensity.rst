@@ -161,11 +161,32 @@ The profile is even, and so are the trapezoid and the cube's height, so
 
 **Proof:** ``tests/theory/test_intensity.py::test_profile_even``.
 
-**Anri's rule:** :math:`P_1` and :math:`P_2` are evaluated at :math:`-|x|`, :math:`W` at :math:`-|u|` and a cube's share at
-:math:`-|\Delta z|`, each through a select whose two branches are both exact, so that every derivative is right at 0
-(:math:`-|x|` itself has a second derivative of 0 there). Far out, :math:`P_1 \to 1` and :math:`P_2` grows like
-:math:`x`, and :eq:`int-chord`'s four terms cancel to the tail's light: evaluated directly at :math:`u = 8\sigma`, they
-lost every digit in float32 and two in float64.
+The ramps themselves are odd or even about their polynomial parts, :math:`\Phi(y/\sigma) + \Phi(-y/\sigma) = 1` and
+
+.. math::
+    :label: int-ramp-even
+
+    R_1(y) - R_1(-y) = y, \qquad R_2(y) + R_2(-y) = \tfrac{1}{2}\,(y^2 + \sigma^2).
+
+**Proof:** ``tests/theory/test_intensity.py::test_ramp_even``.
+
+**Code:** :func:`anri.geom.beam.chord_weight`, :func:`anri.geom.beam.beam_weight`.
+
+**Anri's rule:** :math:`W` is evaluated at :math:`-|u|` and a cube's share at :math:`-|\Delta z|`, and each sum
+:math:`\sum_i c_i P_k(x_i)` of the profile they take (:eq:`int-chord`'s four terms, :eq:`int-chord-mean`'s mass, the
+cube's share) edge by edge: the flat top as its two edges, :math:`P_k(x) = [R_k(x + w/2) - R_k(x - w/2)]/w`, the
+Gaussian as one, :math:`P_k = R_{k-1}` (:math:`R_0 = \Phi(\cdot/\sigma)`). Each edge's :math:`\sum_i c_i R_k(y_i)` takes
+every :math:`R_k` at :math:`-|y_i|` (:eq:`int-ramp-even`), where it is a tail, plus the polynomial parts of the points
+past the edge (:math:`y_i > 0`). The sums annihilate the polynomials of degree below :math:`k`, so when every point is
+past the edge those parts are exactly :math:`\sum_i c_i y_i^k / k!`, taken in closed form (:math:`A^2 - B^2` for the
+four terms, :math:`2t` for the mass over :math:`[u - t, u + t]`, the cube's side for its share, 0 for the Gaussian);
+otherwise the points straddle the edge, within the sum's span of it, and the parts are small. Each select has two
+exact branches, so every derivative is right at 0 (:math:`-|x|` itself has a second derivative of 0 there). No term is
+then larger than :math:`(A + \sigma)^2`. Evaluated whole, :math:`P_2` grows like :math:`x` far out, and to about
+:math:`w/8` inside a flat top of width :math:`w`, and the four terms cancel to what they hold: directly at
+:math:`u = 8\sigma` they lost every digit in float32 and two in float64; at the centre of a flat top much wider than
+the voxel they lost :math:`\epsilon\, w^2 / (8 (A^2 - B^2))` of :math:`W` (:math:`3 \times 10^{-11}` in float64 for
+:math:`w = 1000\,a`, :math:`5 \times 10^{-4}` in float32 for :math:`w = 200\,a`, :math:`\sigma = a/5`).
 
 The four-term difference also cancels near :math:`\omega = 0°, 90°, \ldots`, where :math:`A - B \to 0`. Since
 :math:`\partial_t P_2(u \pm t) = \pm P_1(u \pm t)`, :eq:`int-chord` is the mean over :math:`t \in [B, A]` of the
@@ -194,7 +215,7 @@ Legendre polynomial; Leibniz's rule for the derivatives; :math:`\max|\varphi^{(k
 :math:`\mathrm{He}_{k+1}`), ``tests/theory/test_intensity.py::test_chord_weight_near_box_code``.
 
 **Anri's rule:** below :math:`L = 2.5\sigma` (float32) or :math:`0.5\sigma` (float64) the weight is the 6-point mean;
-above, the four-term form, whose rounding of :math:`P_2` (tens of operations, values up to :math:`A + \sigma`) is
+above, the four-term form, whose rounding of :math:`P_2` (tens of operations on terms of the voxel's size, :eq:`int-ramp-even`) is
 amplified by :math:`1/L`, and by a further :math:`1/L` for each omega derivative. The switch balances the second
 derivatives (the beam fold, :eq:`int-fold`, takes two): at it the mean's error and its first two :math:`L`-derivatives
 are at most :math:`2.6 \times 10^{-8}`, :math:`1.7 \times 10^{-7}/\sigma` and :math:`1.1 \times 10^{-6}/\sigma^2` of
@@ -242,35 +263,72 @@ The beam's weight within a peak
 -------------------------------
 
 A voxel off the axis moves across the beam as omega turns, so within a peak's omega profile (often narrower than a
-frame) the beam's weight changes. The renderer expands :math:`\log w_{\text{beam}}` to second order in omega about the
-centroid, :math:`q(\omega) = \exp(\ell + \beta d + \tfrac{1}{2}\gamma d^2)` with :math:`d = \omega - \mu_\omega` (by automatic
+frame) the beam's weight changes. The renderer expands :math:`\log w_{\text{beam}}` to second order in omega,
+:math:`q(\omega) = \exp(\ell + \beta d + \tfrac{1}{2}\gamma d^2)` with :math:`d = \omega - c` (by automatic
 differentiation, any profile, along the scan's path: at each omega the dty the scan had there, :eq:`int-dty-motion`), and
-multiplies the peak's Gaussian by it:
+multiplies the peak's Gaussian by it. Written about the profile's centre :math:`\mu_\omega`, the same quadratic has
+
+.. math::
+    :label: int-fold-shift
+
+    \ell_\mu = \ell + \beta\delta + \tfrac{1}{2}\gamma\delta^2, \qquad \beta_\mu = \beta + \gamma\delta, \qquad
+    \delta = \mu_\omega - c,
+
+**Proof:** ``tests/theory/test_intensity.py::test_beam_fold`` (the quadratic expanded about :math:`\mu_\omega`).
+
+The product integrates to
 
 .. math::
     :label: int-fold
 
     \int N(\omega; \mu_\omega, \Sigma_{\omega\omega})\, q(\omega)\, d\omega
-    = e^{\ell + \beta^2 \Sigma'_{\omega\omega}/2} \sqrt{\frac{\Sigma'_{\omega\omega}}{\Sigma_{\omega\omega}}},
+    = e^{\ell_\mu + \beta_\mu^2 \Sigma'_{\omega\omega}/2} \sqrt{\frac{\Sigma'_{\omega\omega}}{\Sigma_{\omega\omega}}},
     \qquad
     \Sigma'_{\omega\omega} = \frac{1}{1/\Sigma_{\omega\omega} - \gamma},
     \qquad
-    \mu'_\omega = \mu_\omega + \Sigma'_{\omega\omega}\beta.
+    \mu'_\omega = \mu_\omega + \Sigma'_{\omega\omega}\beta_\mu.
 
 Slow and fast keep their regression on omega (slopes :math:`\kappa_s`, :math:`\kappa_f`), so
 :math:`\Sigma'_{s\omega} = \kappa_s \Sigma'_{\omega\omega}`, :math:`\Sigma'_{ss} = \Sigma_{ss} - \kappa_s^2(\Sigma_{\omega\omega} - \Sigma'_{\omega\omega})`
 (likewise for fast, and :math:`\Sigma'_{sf} = \Sigma_{sf} - \kappa_s\kappa_f(\Sigma_{\omega\omega} - \Sigma'_{\omega\omega})`), and
 the centroid moves by :math:`\kappa_s (\mu'_\omega - \mu_\omega)` on the detector.
 
-**Proof:** ``tests/theory/test_intensity.py::test_beam_fold`` (the Gaussian integral, the new mean and variance, the
-conditional kept), ``tests/theory/test_intensity.py::test_beam_fold_code`` (the code's fold against :eq:`int-fold`, from its
-own :math:`\ell, \beta, \gamma`).
+**Proof:** ``tests/theory/test_intensity.py::test_beam_fold`` (the quadratic moved, the Gaussian integral, the new mean
+and variance, the conditional kept), ``tests/theory/test_intensity.py::test_beam_fold_code`` (the code's fold against
+:eq:`int-fold-shift` and :eq:`int-fold`, from its own :math:`c, \ell, \beta, \gamma`).
 
 **Code:** :func:`anri.fwd.render.render_peaks`.
 
-It is exact for a log-quadratic weight: a Gaussian beam, a voxel small compared with it, and motion across the beam linear
-over the peak. The renderer clamps :math:`\gamma \le 0` (the fold never widens a peak: at a square voxel's kinks the point
-curvature can come out large and positive) and :math:`|\beta| \le 3/\sqrt{\Sigma'_{\omega\omega}}`.
+It is exact for a log-quadratic weight (a Gaussian beam, a voxel small compared with it, and motion across the beam
+linear over the peak), whatever :math:`c`. Otherwise the expansion is only right near :math:`c`, so :math:`c` is where
+the peak's light is: the maximum of :math:`N(\omega)\,w_{\text{beam}}(\omega)` (Laplace's method), found by Newton's
+method on its logarithm from :math:`c_0 = \mu_\omega`,
+
+.. math::
+    :label: int-fold-centre
+
+    c_{k+1} = c_k + \frac{\beta(c_k) - (c_k - \mu_\omega)/\Sigma_{\omega\omega}}{1/\Sigma_{\omega\omega} - \gamma(c_k)},
+    \qquad
+    \beta(c) = \frac{c - \mu_\omega}{\Sigma_{\omega\omega}} \;\Rightarrow\; \mu'_\omega = c,
+
+each step limited to :math:`5\sqrt{\Sigma_{\omega\omega}}`, the expansion kept the one at :math:`c_7` (eight evaluations).
+At the maximum the folded profile is centred on it. A Gaussian or flat-top beam across a square or column voxel is
+log-concave in the voxel's offset (each is a convolution of log-concave functions), so with motion linear over the
+peak the product has a single maximum. About the profile's centre instead, the expansion fails exactly where a row's
+light comes from the profile's tail, at the beam's edge: there rows were rendered 13% to 100% too dark (below).
+
+**Proof:** ``tests/theory/test_intensity.py::test_fold_centre`` (Newton's step for the logarithm, and the folded mean at
+its fixed point).
+
+**Measured:** the slope of :math:`\log(N w_{\text{beam}})` at :math:`c_7`, in rows holding more than :math:`e^{-30}` of the
+light of the row through the voxel, below :math:`6 \times 10^{-8}` per sd of the profile: voxels of 0.25 to 1 µm, 5 to
+200 µm off the axis, Gaussian beams of 0.1 and 0.5 µm sd and a 2 µm flat top, spreads of 0 to 10°, rows up to 3 times
+the beam and voxel's size off the voxel. Six evaluations left up to 0.02 (a 2° spread through a 0.1 µm beam, where
+the steps converge slowly); steps limited to 2 sd needed eight, limited to 5 sd or not at all, six below a 2° spread and eight
+at 2° and 10°.
+
+The renderer clamps :math:`\gamma \le 0` (the fold never widens a peak: at a square voxel's kinks the point curvature
+can come out large and positive), in the steps and in the expansion kept.
 
 Each frame :math:`f` then keeps the residual of the true weight against the expansion, at the mean omega
 :math:`\bar\omega_f` of the peak's mass in it and at the dty the scan had there, :math:`y(\bar\omega_f)`
@@ -289,6 +347,22 @@ holds neither, so the beam's weight enters once, through the fold and the residu
 **Definition:** Anri's per-frame weight. It is exact when :math:`w_{\text{beam}}/q` is constant over each frame's share of
 the peak (a weight log-quadratic along the scan's path), and right to first order in the residual's variation within a
 frame otherwise.
+
+**Measured:** against each voxel's Gaussian times the beam's weight along its path, integrated over omega
+(``tests/unit/fwd/test_render.py::TestSinglePeak::test_id11_labelling``: a 10 × 10 grain of 1 µm voxels, a beam of
+0.5 µm sd, 0.05° frames, peaks of 0.06° sd), the rendered centroid of each row's peak is right to :math:`10^{-9}`
+pixel in rows through the grain, and to :math:`1.2 \times 10^{-7}` pixel and :math:`4 \times 10^{-9}°` in a row at
+the beam's edge lighting 0.6% of it: below :math:`2 \times 10^{-7}` pixel and :math:`10^{-8}°`.
+For a weight that is not log-quadratic (``tests/unit/fwd/test_render.py::TestBeamWithinFrame``: a 0.25 µm voxel
+50 µm off the axis in a beam of 0.1 µm sd, a peak of 0.03° spread, 0.1° frames, rows up to 3 beam sd from the voxel),
+each frame's intensity against the profile times the beam's weight integrated over the frame is right to
+:math:`4 \times 10^{-4}` of the brightest frame's and the peak's total to :math:`2 \times 10^{-4}`; in a fly scan
+moving one beam sd per frame, to :math:`5 \times 10^{-3}` and :math:`4 \times 10^{-3}`. The error is the residual's
+variation within a frame: in frames 8 times finer it is about 30 times smaller. With an orientation spread
+(``tests/unit/fwd/test_render.py::TestOrientationSpread::test_off_axis_rows``: a 1 µm voxel 50 µm off the axis, a
+0.1 µm sd beam, a 0.25° spread, 0.05° frames), each row's light is within :math:`5 \times 10^{-4}` of the profile
+times the beam's weight integrated over omega, in the outermost rows too, lit only by the profile's tail (:math:`2
+\times 10^{-5}` of the brightest row's): below :math:`10^{-3}`.
 
 **Code:** :func:`anri.fwd.render.render_peaks`.
 
