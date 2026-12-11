@@ -159,7 +159,8 @@ def test_poni_pointer(tmp_path):
         table = pyfai.read_poni(str(tmp_path / "a.poni"), "eiger", centre_offset=offset)["detector"]["eiger"]
         assert table["pose"]["centre"]["value"] == pytest.approx([4.0 - offset, 8.0 - offset], abs=1e-9)
         assert table["spatial"] == {"kind": "nexus", "file": str(tmp_path / "newSpatial.h5"),
-                                    "group": "entry_0000/pyFAI/Eiger2_CdTe_4M", "centre_offset": offset}  # fmt: skip
+                                    "group": "entry_0000/pyFAI/Eiger2_CdTe_4M", "centre_offset": offset,
+                                    "orientation": 3}  # fmt: skip
     from anri.io import spatial
 
     with pytest.raises(ValueError, match="not near"):
@@ -175,6 +176,28 @@ def test_poni_pointer(tmp_path):
     assert table["shape"] == [6, 8]
     dx, dy = spatial.read(table["spatial"], shape=table["shape"])
     assert dx.shape == (6, 8) and not dx.any() and not dy.any()
+
+
+def test_poni_cli(tmp_path):
+    """``python -m anri.io poni`` writes a parameter file's detector as a PONI file and its corner file, and
+    refuses to overwrite either (write_poni's FileExistsError, the PONI file or the corner file)."""
+    from anri.io.__main__ import main
+
+    _corner_file(str(tmp_path / "newSpatial.h5"), (10, 20), 0.0)
+    text = ('poni_version: 2.1\\nDetector: NexusDetector\\nDetector_config: {"filename": "newSpatial.h5", '
+            '"orientation": 3}\\nDistance: 0.1\\nPoni1: 0.0003\\nPoni2: 0.0006\\nRot1: 0\\nRot2: 0\\nRot3: 0\\n')  # fmt: skip
+    (tmp_path / "a.poni").write_text(text.replace("\\n", "\n"))
+    tables = pyfai.read_poni(str(tmp_path / "a.poni"), "eiger", centre_offset=0.0)
+    (tmp_path / "a.toml").write_text(params.dumps_tables(params.relative(tables, str(tmp_path))))
+    out = str(tmp_path / "w.poni")
+    main(["poni", str(tmp_path / "a.toml"), "--out", out])
+    assert (tmp_path / "w_corners.h5").exists()
+    with pytest.raises(SystemExit, match="exists"):
+        main(["poni", str(tmp_path / "a.toml"), "--out", out])
+    (tmp_path / "w.poni").unlink()
+    with pytest.raises(SystemExit, match="w_corners.h5 exists"):
+        main(["poni", str(tmp_path / "a.toml"), "--out", out])
+    assert not (tmp_path / "w.poni").exists()
 
 
 def test_gonio_offsets(tmp_path):

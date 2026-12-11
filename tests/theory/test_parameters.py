@@ -1,6 +1,7 @@
 """Proofs of docs/source/theory/parameters.rst: the SI's hc, a group's covariance under a change of units, and the
 rotation about the beam (the detector, the goniometer's stack, the polarisation factor), ImageD11's parameters, and
-other programs' geometry (a detector placed by vectors, another lab, pyFAI's half pixel)."""
+other programs' geometry (a detector placed by vectors, another lab, pyFAI's half pixel, its oriented detector files
+and the PONI file anri writes)."""
 
 import json
 
@@ -349,6 +350,132 @@ def test_pyfai_code(tmp_path):
         want = np.array([evaluate(_pyfai_page(s, f, n, p, poni, L, rot, flip), {}).reshape(-1) for s, f in pixels])
         np.testing.assert_allclose(_lab_points(tables["detector"]["d"], pixels), want, **tol(150000.0, 64))
         assert tables["beam"]["wavelength"]["value"] == 1.5e-11 * 1e10
+
+
+def _pyfai_rotation(r1, r2, r3) -> sp.Matrix:
+    """par-pyfai's R_3 R_2 R_1."""
+    c1, s1, c2, s2, c3, s3 = sp.cos(r1), sp.sin(r1), sp.cos(r2), sp.sin(r2), sp.cos(r3), sp.sin(r3)
+    R1 = sp.Matrix([[1, 0, 0], [0, c1, s1], [0, -s1, c1]])
+    R2 = sp.Matrix([[c2, 0, -s2], [0, 1, 0], [s2, 0, c2]])
+    R3 = sp.Matrix([[c3, -s3, 0], [s3, c3, 0], [0, 0, 1]])
+    return R3 * R2 * R1
+
+
+_FLIP_OF = {1: (True, True), 2: (True, False), 3: (False, False), 4: (False, True)}  # par-pyfai, from its definition
+
+
+def test_pyfai_oriented():
+    """par-pyfai-oriented: raw pixel d, displaced to d + Delta, is at phi(d + Delta) along pyFAI's d' = phi(d), so the
+    file's map m(d') = phi(d + Delta) - d' (its mean corner over p, less o and d') is sigma Delta(d), and the index of
+    raw pixel d is found again from d' (phi(phi(d)) = d)."""
+    d, D, N = sp.symbols("d Delta N", real=True)
+    for flip, sigma in ((False, 1), (True, -1)):
+        phi = (lambda u: N - 1 - u) if flip else (lambda u: u)
+        m = phi(d + D) - phi(d)
+        assert is_zero(sigma * m - D)
+        assert is_zero(phi(phi(d)) - d)
+
+
+def test_pyfai_write():
+    """par-pyfai-write: R_3 R_2 R_1's entries give its angles (cos r2 > 0), and par-pyfai at the written distance and
+    point of normal incidence puts every pixel (s, f) at anri's O + s s_step + f f_step, in each orientation, for any
+    rotation R and any O (steps of length 10^6 p along R's columns, as frm-det's are)."""
+    r1, r2, r3 = sp.symbols("r1 r2 r3", real=True)
+    R = _pyfai_rotation(r1, r2, r3)
+    assert is_zero(R[2, 0] - sp.sin(r2))
+    assert is_zero(R[2, 1] + sp.cos(r2) * sp.sin(r1)) and is_zero(R[2, 2] - sp.cos(r2) * sp.cos(r1))
+    assert is_zero(R[1, 0] - sp.cos(r2) * sp.sin(r3)) and is_zero(R[0, 0] - sp.cos(r2) * sp.cos(r3))
+    assert is_zero(R.col(0).cross(R.col(1)) - R.col(2))
+    M = sp.Matrix([[0, 0, 1], [0, -1, 0], [1, 0, 0]])
+    p1, p2, N1, N2, s, f = sp.symbols("p1 p2 N1 N2 s f", positive=True)
+    O = sp.Matrix(sp.symbols("O1 O2 O3", real=True))
+    for flip in _FLIP_OF.values():
+        sig = [-1 if x else 1 for x in flip]
+        k = [N - 1 if x else 0 for N, x in zip((N1, N2), flip)]
+        s_step, f_step = 10**6 * p1 * sig[0] * M * R.col(0), 10**6 * p2 * sig[1] * M * R.col(1)
+        u = R.T * M.T * O / 10**6
+        poni = [(k[0] + sp.Rational(1, 2)) * p1 - u[0], (k[1] + sp.Rational(1, 2)) * p2 - u[1]]
+        d = [N1 - 1 - s if flip[0] else s, N2 - 1 - f if flip[1] else f]
+        t = R * sp.Matrix([(d[0] + sp.Rational(1, 2)) * p1 - poni[0], (d[1] + sp.Rational(1, 2)) * p2 - poni[1], u[2]])
+        assert is_zero(10**6 * M * t - (O + s * s_step + f * f_step))
+
+
+def _oriented_corners(path, dx, dy, p, orientation) -> np.ndarray:
+    """par-pyfai-oriented's file, built from its statement: the array's index d' holds raw pixel phi(d'), its corners at
+    phi(d + Delta) + {0, 1} along each axis, in metres (float32, as pyFAI's); returns the corners."""
+    import h5py
+
+    flip = _FLIP_OF[orientation]
+    n = dx.shape
+    corners = np.zeros((*n, 4, 3), np.float32)
+    for i in range(n[0]):
+        for j in range(n[1]):
+            s = n[0] - 1 - i if flip[0] else i  # raw pixel of d' = (i, j)
+            f = n[1] - 1 - j if flip[1] else j
+            u = [s + float(dy[s, f]), f + float(dx[s, f])]
+            u = [n[0] - 1 - u[0] if flip[0] else u[0], n[1] - 1 - u[1] if flip[1] else u[1]]
+            for c, (a, b) in enumerate(((0, 0), (1, 0), (1, 1), (0, 1))):
+                corners[i, j, c, 1], corners[i, j, c, 2] = (u[0] + a) * p, (u[1] + b) * p
+    with h5py.File(path, "w") as h:
+        g = h.create_group("entry_0000/pyFAI/Detector")
+        g["pixel_size"], g["pixel_corners"], g["max_shape"], g["orientation"] = [p, p], corners, list(n), orientation
+    return corners
+
+
+def test_pyfai_write_code(tmp_path):
+    """write_poni against par-pyfai-write: a generic detector's PONI file, read (read_poni) and written again in each
+    orientation, is the same file, and par-pyfai at the written values puts the pixels where the detector table does
+    (64 ulps of L in micrometres, as test_pyfai_code). With a distortion file in each orientation's frame
+    (par-pyfai-oriented): read_poni's maps are the displacements (float32 corners of up to N pixels: 4 N ulps of
+    float32), and write_poni writes the same corners again (both float32 from the same maps: 2 ulps of N p)."""
+    import h5py
+
+    from anri.io import pyfai, spatial
+
+    n, p = (20, 30), (sp.Rational(75, 10**6), sp.Rational(70, 10**6))
+    given = {"distance": 0.15, "poni1": 0.0071, "poni2": 0.0102, "rot1": 0.02, "rot2": -0.03, "rot3": 0.05}
+    pixels = [(3, 7), (15, 12), (19, 29)]
+    for orientation, flip in _FLIP_OF.items():
+        config = {"pixel1": 75e-6, "pixel2": 70e-6, "max_shape": list(n), "orientation": orientation}
+        src = tmp_path / f"o{orientation}.poni"
+        src.write_text("poni_version: 2.1\nDetector: Detector\nDetector_config: " + json.dumps(config) +
+                       "\nDistance: 0.15\nPoni1: 0.0071\nPoni2: 0.0102\nRot1: 0.02\nRot2: -0.03\nRot3: 0.05\n"
+                       "Wavelength: 1.5e-11\n")  # fmt: skip
+        tables = pyfai.read_poni(str(src), "d")
+        out = pyfai.read_text(pyfai.write_poni(tables, "d", str(tmp_path / f"w{orientation}.poni")))
+        assert out["detector"] == "Detector" and out["detector_config"]["orientation"] == orientation
+        assert out["detector_config"]["max_shape"] == list(n)
+        np.testing.assert_allclose(out["detector_config"]["pixel1"], 75e-6, **tol(75e-6, 4))
+        np.testing.assert_allclose(out["detector_config"]["pixel2"], 70e-6, **tol(70e-6, 4))
+        for key, value in given.items():
+            np.testing.assert_allclose(float(out[key]), value, **tol(0.15 if key == "distance" else 1.0, 64))
+        np.testing.assert_allclose(float(out["wavelength"]), 1.5e-11, **tol(1.5e-11, 4))
+        written = [sp.Float(out[k], 30) for k in ("poni1", "poni2", "distance", "rot1", "rot2", "rot3")]
+        want = np.array([evaluate(_pyfai_page(s, f, n, p, written[:2], written[2], written[3:], flip), {}).reshape(-1)
+                         for s, f in pixels])  # fmt: skip
+        np.testing.assert_allclose(_lab_points(tables["detector"]["d"], pixels), want, **tol(150000.0, 64))
+
+        r = rng(orientation)
+        dx, dy = r.uniform(-0.4, 0.4, n), r.uniform(-0.4, 0.4, n)
+        corners = _oriented_corners(str(tmp_path / f"c{orientation}.h5"), dx, dy, 75e-6, orientation)
+        src.write_text(src.read_text().replace("Detector: Detector\nDetector_config: " + json.dumps(config),
+                                               "Detector: NexusDetector\nDetector_config: " +
+                                               json.dumps({"filename": f"c{orientation}.h5", "orientation": orientation})))  # fmt: skip
+        tables = pyfai.read_poni(str(src), "d", centre_offset=0.5)
+        assert tables["detector"]["d"]["spatial"]["orientation"] == orientation
+        got_dx, got_dy = spatial.read(tables["detector"]["d"]["spatial"], shape=n)
+        ulp32 = 4 * max(n) * float(np.finfo(np.float32).eps)
+        np.testing.assert_allclose(got_dx, dx, rtol=0, atol=ulp32)
+        np.testing.assert_allclose(got_dy, dy, rtol=0, atol=ulp32)
+        path = pyfai.write_poni(tables, "d", str(tmp_path / f"wd{orientation}.poni"))
+        out = pyfai.read_text(path)
+        assert out["detector"] == "NexusDetector" and out["detector_config"]["orientation"] == orientation
+        for key, value in given.items():
+            np.testing.assert_allclose(float(out[key]), value, **tol(0.15 if key == "distance" else 1.0, 64))
+        with h5py.File(out["detector_config"]["filename"], "r") as h:
+            back = h["entry_0000/pyFAI/d/pixel_corners"][()]
+            assert int(h["entry_0000/pyFAI/d/orientation"][()]) == orientation
+        np.testing.assert_allclose(back, corners, rtol=0, atol=2 * max(n) * 75e-6 * float(np.finfo(np.float32).eps))
 
 
 def test_dct_code(tmp_path):
