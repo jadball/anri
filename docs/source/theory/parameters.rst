@@ -834,6 +834,7 @@ A detector's table names its distortion file, and says what kind it is; the file
     kind = "nexus"              # "nexus", "edf" or "spline"
     file = "newSpatial.h5"      # for "edf": file = ["e2dx.edf", "e2dy.edf"], dx along fast, dy along slow
     centre_offset = 0.0         # "nexus" only: where an undistorted pixel d's corners centre, less d, in pixels
+    orientation = 3             # "nexus" only, optional: pyFAI's orientation of the file (par-pyfai-oriented)
 
 The path is relative to the TOML file that names it. Each kind is read into anri's maps (:eq:`det-spatial`): raw
 pixel :math:`(s, f)` is at :math:`(s + \Delta s, f + \Delta f)` on the ideal detector, zero where undistorted, with
@@ -901,15 +902,73 @@ measured.
   the map's cross-check holds. A spline, or no distortion, is :math:`o = \frac12`.
 
 **Distortion, then the flip.** In anri the order is fixed: a distortion map belongs to the raw pixels, as the sensor
-reads them out (:eq:`det-spatial`), and the o-matrix of :eq:`frm-det` acts on the corrected position. A map written in
-flipped pixels must be flipped back twice over: its index (which raw pixel it belongs to) and the sign of its
-displacement along a flipped axis. pyFAI does not keep one order. For a detector of orientation 2 with explicit
-corners (pyFAI 2026.9.0), the corners it stores already hold flipped positions, and its ``calc_cartesian_positions``
-looks them up by the flipped index as well: the flip is applied twice, so the raw pixel :math:`d` comes out at
-:math:`d + \frac12` (unflipped), and a distortion given for raw pixel 1 of 4 lands on raw pixel 2, its mirror, both in
-memory and after the file is saved and read back. For a spline, pyFAI evaluates it at the flipped pixel. So a PONI
-file's distortion is read for orientation 3 (no flip) only, and the others are refused rather than pick which of
-pyFAI's readings was meant.
+reads them out (:eq:`det-spatial`), and the o-matrix of :eq:`frm-det` acts on the corrected position. pyFAI keeps a
+detector file in its own oriented frame: the corner array's index is pyFAI's :math:`d' = \varphi(d)` and its
+coordinates are along :math:`d'`, with :math:`\varphi_i(x) = N_i - 1 - x` along an axis the orientation flips and
+:math:`\varphi_i(x) = x` otherwise. So a file's map :math:`m(d') = \bar{c}(d')/p - o - d'`, read as for orientation 3,
+belongs to raw pixel :math:`\varphi(d')`, and along a flipped axis its sign is reversed:
+
+.. math::
+    :label: par-pyfai-oriented
+
+    \Delta_i(d) = \sigma_i\, m_i(\varphi(d)), \qquad \sigma_i = -1 \text{ along a flipped axis}, \ +1 \text{ otherwise},
+
+since raw pixel :math:`d`, displaced to :math:`d + \Delta(d)`, is at :math:`\varphi(d + \Delta(d)) + o =
+d' - \sigma\Delta(d) + o` along :math:`d'`: :eq:`par-pyfai` evaluated at the displaced raw pixel. The orientation that
+applies is the PONI file's ``Detector_config`` one where it gives one (pyFAI's ``NexusDetector`` takes it over the
+file's), else the file's; the pointer records it (``orientation``), and a nexus file of a flipped orientation is read
+only with it: ImageD11, which knows no orientation, misreads such a file (below), and its reader refuses one.
+
+**Definition:** pyFAI's detector files, from its source (``NexusDetector.load``, ``Detector.calc_cartesian_positions``).
+**Measured:** pyFAI 2026.9 on a 6 x 8 detector with random displacements up to 0.4 pixel, in each orientation, its
+corners written as files by h5py in the four ways a file could be indexed and placed (raw or flipped index, raw or
+flipped coordinates): only the flipped index with flipped coordinates puts every pixel where :eq:`par-pyfai` at the
+displaced raw pixel does (2θ to 1e-8°, χ to 4e-7°, float32 corners) in orientations 1, 2 and 4; in orientation 3 all
+four are the same file. Corners given to pyFAI's ``set_pixel_corners`` in raw order are taken as already oriented,
+so a map made for raw pixel 1 of 4 lands on raw pixel 2: a file must be written in the oriented frame.
+**Proof:** ``tests/theory/test_parameters.py::test_pyfai_oriented``, ``tests/theory/test_parameters.py::test_pyfai_write_code``;
+``tests/reference/test_pyfai.py`` checks it against pyFAI in each orientation.
+
+**Code:** :func:`anri.io.spatial.read` (a pointer's ``orientation``), :func:`anri.io.pyfai.read_poni`,
+:func:`anri.io.pyfai.write_poni`.
+
+Writing a PONI file
+^^^^^^^^^^^^^^^^^^^
+
+The inverse of :eq:`par-pyfai`, with the distortion as a detector file in pyFAI's frame (:eq:`par-pyfai-oriented`).
+Given anri's pixel steps :math:`\vec{s}`, :math:`\vec{f}` and the centre :math:`\vec{O}` of pixel (0, 0) in the lab
+(:eq:`frm-det`, micrometres), :math:`\matr{M}` the map :math:`\vec{t} \mapsto \vec{v}_l` of :eq:`par-pyfai`, and
+for an orientation its flips :math:`\sigma_i` and :math:`k_i = N_i - 1` where :math:`\sigma_i = -1` (else 0),
+:eq:`par-pyfai` puts every pixel where anri does when
+
+.. math::
+    :label: par-pyfai-write
+
+    \matr{R}\hat{e}_1 = \frac{\sigma_1 \matr{M}^T\vec{s}}{10^6 p_1}, \quad
+    \matr{R}\hat{e}_2 = \frac{\sigma_2 \matr{M}^T\vec{f}}{10^6 p_2}, \quad
+    \matr{R}\hat{e}_3 = \matr{R}\hat{e}_1 \times \matr{R}\hat{e}_2, \qquad
+    \vec{u} = \frac{\matr{R}^T\matr{M}^T\vec{O}}{10^6}, \quad
+    \text{poni}_i = (k_i + \tfrac12)p_i - u_i, \quad L = u_3,
+    \\
+    \sin r_2 = R_{31}, \quad \tan r_1 = -R_{32}/R_{33}, \quad \tan r_3 = R_{21}/R_{11} \quad (\cos r_2 > 0),
+
+the angles because :math:`\matr{R}_3\matr{R}_2\matr{R}_1` has :math:`R_{31} = \sin r_2`, :math:`(R_{32}, R_{33}) =
+\cos r_2 (-\sin r_1, \cos r_1)` and :math:`(R_{21}, R_{11}) = \cos r_2 (\sin r_3, \cos r_3)`. Flipping both axes
+leaves :math:`\matr{R}\hat{e}_3` alone and flipping one reverses it, so of the four orientations two give
+:math:`L > 0`, a half turn about the normal apart; the one that turns least (the larger trace of :math:`\matr{R}`) is
+written, as :eq:`par-det-basis` chooses. An o-matrix of (-1, 0, 0, -1) (the ID11 and ID03 Eigers) is orientation 2:
+pyFAI's orientation 3 is anri's (1, 0, 0, -1). The steps are orthogonal (:eq:`frm-det`), so :math:`\matr{R}` is a
+rotation. A distortion map is written as pyFAI's corners, at :math:`o = \frac12`: the array's index :math:`d'`
+holds raw pixel :math:`\varphi(d')`, its corners at :math:`\varphi(d + \Delta(d)) + \{0, 1\}` along each axis, in
+metres, float32 (pyFAI's bilinear interpolation takes nothing else: about :math:`10^{-4}` pixel at the
+far edge of a 16 cm detector); the PONI names that file.
+
+**Proof:** ``tests/theory/test_parameters.py::test_pyfai_write`` (the identity: :eq:`par-pyfai` at the written values
+is anri's pixel, for any rotation and each orientation), ``tests/theory/test_parameters.py::test_pyfai_write_code``
+(a PONI file read and written again, in each orientation, with and without a distortion file: the same file, and
+every pixel where :eq:`par-pyfai` puts it).
+
+**Code:** :func:`anri.io.pyfai.write_poni`.
 
 .. _par-mask:
 
