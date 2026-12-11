@@ -467,6 +467,87 @@ def test_fluorescence_table():
     assert 2 * max(lines.values()) == 62
 
 
+# ---------------------------------------------------------------------------------------------- det-halo
+
+
+def test_halo_substitution():
+    """det-halo, first line: with z' - z = r tan(phi), the depth integral of a K photon's absorption density
+    mu e^(-mu R) / (4 pi R^2) dz' becomes mu / (4 pi r) e^(-mu r / cos(phi)) d(phi), between the screen's faces."""
+    r, mu, T, z = sp.symbols("r mu T z", positive=True)
+    ph = sp.symbols("phi", real=True)
+    zp = z + r * sp.tan(ph)
+    R2 = r**2 + (zp - z) ** 2
+    assert is_zero(R2 - (r / sp.cos(ph)) ** 2)  # R = r / cos(phi), as cos(phi) > 0 on (-pi/2, pi/2)
+    R = r / sp.cos(ph)
+    integrand = mu * sp.exp(-mu * R) / (4 * sp.pi * R**2) * sp.diff(zp, ph)
+    assert is_zero(integrand - mu / (4 * sp.pi * r) * sp.exp(-mu * r / sp.cos(ph)))
+    # the faces: z' = 0 at phi_1 = -atan(z / r), z' = T at phi_2 = atan((T - z) / r)
+    assert is_zero(zp.subs(ph, -sp.atan(z / r)))
+    assert is_zero(zp.subs(ph, sp.atan((T - z) / r)) - T)
+
+
+def test_halo_escape():
+    """det-halo, second line: of K photons emitted isotropically at depth d above a face, (1 - E_2(mu d)) / 2 are
+    absorbed before reaching it: half go that way, uniform in c = cos(theta), each absorbed within d / c with
+    probability 1 - e^(-mu d / c); and the integral of e^(-x / c) over c in (0, 1) is E_2(x) (t = 1 / c)."""
+    x, c, t = sp.symbols("x c t", positive=True)
+    # E_2(x) = int_1^oo e^(-x t) / t^2 dt (its definition, sympy's expint(2, x)); with t = 1 / c, dt = -dc / c^2 and t from 1 to oo is c from 1 to 0
+    e2 = sp.exp(-x * t) / t**2
+    assert is_zero(e2.subs(t, 1 / c) * (1 / c**2) - sp.exp(-x / c))
+    # the hemisphere: directions uniform in c on [-1, 1] (density 1/2); towards the face, c in (0, 1]
+    kept = sp.Rational(1, 2) * (1 - sp.Integral(sp.exp(-x / c), (c, 0, 1)))
+    with mpmath.workdps(30):
+        for xv in (mpmath.mpf("0.05"), mpmath.mpf("0.5"), mpmath.mpf(3)):
+            direct = mpmath.quad(lambda cc, xv=xv: (1 - mpmath.exp(-xv / cc)) / 2, [0, 1])
+            assert abs(direct - (1 - mpmath.expint(2, xv)) / 2) < mpmath.mpf(10) ** -25
+            assert abs(sp.N(kept.subs(x, sp.Float(str(xv), 30)), 30) - direct) < mpmath.mpf(10) ** -25
+    # and the plane's integral of k_l is that share, from both faces: one depth, one line, 30 digits
+    with mpmath.workdps(30):
+        mu, T, z = mpmath.mpf("0.004"), mpmath.mpf(73), mpmath.mpf(20)
+
+        def k(r):
+            return mu / (4 * mpmath.pi * r) * mpmath.quad(lambda p: mpmath.exp(-mu * r / mpmath.cos(p)),
+                                                          [-mpmath.atan(z / r), 0, mpmath.atan((T - z) / r)])  # fmt: skip
+
+        plane = mpmath.quad(lambda r: 2 * mpmath.pi * r * k(r), [0, 1, 100, 1000, mpmath.inf])
+        share = 1 - (mpmath.expint(2, mu * z) + mpmath.expint(2, mu * (T - z))) / 2
+        assert abs(plane / share - 1) < mpmath.mpf(10) ** -20
+
+
+def _halo_reference(r: float, T: float, primary: float, lines: tuple) -> float:
+    """The halo h(r) of det-halo in 30 digits, from the depth integral in z' (not the angle form the code uses)."""
+    with mpmath.workdps(30):
+        r, T, mu = mpmath.mpf(r), mpmath.mpf(T), 1 / mpmath.mpf(primary)
+        norm = 1 - mpmath.exp(-mu * T)
+        num = den = mpmath.mpf(0)
+        for w, ell in lines:
+            ml = 1 / mpmath.mpf(ell)
+
+            def p(z):
+                return mu * mpmath.exp(-mu * z) / norm
+
+            def k(z, ml=ml):
+                def R(zp):
+                    return mpmath.sqrt(r**2 + (zp - z) ** 2)
+
+                return mpmath.quad(lambda zp: ml * mpmath.exp(-ml * R(zp)) / (4 * mpmath.pi * R(zp) ** 2), [0, z, T])
+
+            num += w * mpmath.quad(lambda z: p(z) * k(z), [0, T])
+            den += w * mpmath.quad(lambda z, ml=ml: p(z) * (1 - (mpmath.expint(2, ml * z) + mpmath.expint(2, ml * (T - z))) / 2),
+                                   [0, T])  # fmt: skip
+        return float(num / den)
+
+
+def test_halo_code():
+    """halo_kernel (Gauss-Legendre in z and phi) against det-halo's double integral, for two lines. Its tolerance is
+    the quadrature's measured bound on the page (4e-8 relative at 0.01 to 20 pixels), not rounding."""
+    from anri.calib.detector import halo_kernel
+
+    T, primary, lines = 73.0, 117.9, ((0.7450 * 42.9, 310.0), (0.1484 * 48.6, 431.0))  # the Frelon's P43, um
+    for r in (0.5, 46.2, 400.0):
+        assert abs(halo_kernel(r, T, primary, lines)[0] / _halo_reference(r, T, primary, lines) - 1) < 1e-7
+
+
 # ---------------------------------------------------------------------------------------------- det-count
 
 

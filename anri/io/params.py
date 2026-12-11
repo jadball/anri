@@ -1102,7 +1102,10 @@ def response(tables: dict, name: str | None = None) -> dict:
         "polarisation" (the degree of horizontal polarisation), "optics" (the optics table's name, the convergence's),
         "shape" ((slow, fast) pixels), "sensor" ((absorption length, thickness), um, from the detector's ``sensor``
         table), "threshold" and "upper_threshold" (the detector's counting thresholds, keV),
-        "psf" (the core's sd, px), "psf_wing" ((fraction, sd px), or None for a core alone), "max_rate" (the
+        "psf" (the core's sd, px), "psf_wing" ((fraction, sd px), or None for a core alone), "psf_halo" (the share of
+        the light in a phosphor's K-fluorescence halo, or None), "fluorescence" (the sensor's K lines: "energy" (keV),
+        "yield" (that line's photons per K vacancy), "absorption" (its absorption length in the sensor, um) and "edge"
+        (its element's K edge, keV), each a tuple over the lines; or None), "max_rate" (the
         counter's linear range, counts / s per pixel) and "max_value" (an integrating detector's, ADU per pixel and
         frame)
     """
@@ -1123,11 +1126,27 @@ def response(tables: dict, name: str | None = None) -> dict:
         msg = "a detector's psf has a wing and its fraction, or neither"
         raise KeyError(msg)
     wing = None if "wing" not in psf else (get(psf, "fraction", "1"), get(psf, "wing", "px"))
+    if "halo" in psf and "wing" in psf:
+        msg = "a detector's psf has a wing or a halo (a phosphor's K fluorescence), not both"
+        raise KeyError(msg)
     sensor = det.get("sensor") or {}
     if ("absorption" in sensor) != ("thickness" in sensor):
         msg = "a detector's sensor has its absorption length and thickness, or neither"
         raise KeyError(msg)
     sensor_um = None if "absorption" not in sensor else (get(sensor, "absorption", "um"), get(sensor, "thickness", "um"))
+    keys = ("fluorescence_energy", "fluorescence_yield", "fluorescence_absorption", "fluorescence_edge")
+    given = [k in sensor for k in keys]
+    if any(given) and not all(given):
+        msg = f"a detector's sensor has its K lines' {', '.join(keys)}, all or none"
+        raise KeyError(msg)
+    lines = None
+    if all(given):
+        units = ("keV", "1", "um", "keV")
+        lines = {k.removeprefix("fluorescence_") if hasattr(k, "removeprefix") else k[len("fluorescence_"):]:
+                 tuple(float(x) for x in np.atleast_1d(value_in(sensor[k], u))) for k, u in zip(keys, units)}  # fmt: skip
+        if len({len(v) for v in lines.values()}) != 1:
+            msg = f"the sensor's {', '.join(keys)} differ in length"
+            raise KeyError(msg)
     return {"bandwidth": get(beam, "bandwidth", "1"), "convergence": get(optics, "convergence", "rad"),
             "optics": optics_name,
             "profile": beam.get("profile"), "size": get(beam, "size", "um"), "fwhm": get(beam, "fwhm", "um"),
@@ -1135,7 +1154,7 @@ def response(tables: dict, name: str | None = None) -> dict:
             "shape": None if "shape" not in det else tuple(int(x) for x in det["shape"]),
             "sensor": sensor_um, "threshold": get(det, "threshold", "keV"),
             "upper_threshold": get(det, "upper_threshold", "keV"), "psf": get(psf, "core", "px"),
-            "psf_wing": wing, "max_rate": get(det, "max_rate", "1/s"), "max_value": get(det, "max_value", "ADU")}  # fmt: skip
+            "psf_wing": wing, "psf_halo": get(psf, "halo", "1"), "fluorescence": lines, "max_rate": get(det, "max_rate", "1/s"), "max_value": get(det, "max_value", "ADU")}  # fmt: skip
 
 
 def given(name: str, option: T | None, file: dict, log: Callable | None = None) -> T:

@@ -288,4 +288,5 @@ def plot_detector_profile(fig: Figure, d: dict) -> None:
     ax[1].set(xscale="log", xlabel=what, ylabel="spots")
     ax[1].legend(fontsize=8)
     fig.suptitle(f"bandwidth {2.3548 * f['bandwidth']:.3g} FWHM, convergence ({f['ky']:.2g}, {f['kz']:.2g}) rad; "
-                 f"core {f['core']:.3f} px, wing {f['wing']:.2f} px ({f['fraction']:.3f})", fontsize=10)  # fmt: skip
+                 f"core {f['core']:.3f} px, " + (f"wing {f['wing']:.2f} px ({f['fraction']:.3f})" if "wing" in f
+                                                   else f"halo {f['fraction']:.3f}"), fontsize=10)  # fmt: skip

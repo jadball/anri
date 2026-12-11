@@ -240,6 +240,91 @@ depends on the energy through where they are absorbed, and is measured, not deri
 
 The detector stage measures it on a silicon rotation (:ref:`theory_detector_stage`).
 
+.. _theory_detector_halo:
+
+A phosphor's K-fluorescence halo
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+An integrating detector behind a phosphor (the Frelon's P43, :math:`\mathrm{Gd_2O_2S{:}Tb}`) has a wing for the same
+reason, but no threshold: above the Gd K edge (50.24 keV) most photons absorbed in the screen are absorbed by a Gd K
+shell, and 93 % of those vacancies emit a K photon (42-50 keV). Its absorption length in the screen (300-460 µm) is
+several times the screen's thickness, so it travels up to many pixels before it is absorbed, or escapes. Wherever it
+is absorbed the screen makes light in proportion to its energy. The halo is the distribution of that light around
+where the incident photon stopped. Its shape follows from the screen's thickness :math:`T`, the incident photon's
+absorption length :math:`1/\mu`, and each line's energy :math:`E_l`, yield :math:`y_l` (photons per K vacancy) and
+absorption length :math:`1/\mu_l`. Those are the detector's, supplied with it (the sensor's ``fluorescence_*`` keys);
+only the halo's share of the light :math:`f` is fitted.
+
+An incident photon at normal incidence stops at depth :math:`z` with density
+:math:`p(z) = \mu e^{-\mu z} / (1 - e^{-\mu T})` on :math:`[0, T]`. A K photon emitted there isotropically is absorbed at
+depth :math:`z'` and lateral distance :math:`r` with density :math:`\mu_l e^{-\mu_l R} / (4\pi R^2)` per unit volume,
+:math:`R^2 = r^2 + (z' - z)^2`. Integrated over the screen's depth, with :math:`z' - z = r \tan\phi`, its light per
+unit area at :math:`r` is
+
+.. math::
+    :label: det-halo
+
+    k_l(r \mid z) = \int_0^T \frac{\mu_l e^{-\mu_l R}}{4\pi R^2}\, dz'
+    = \frac{\mu_l}{4\pi r} \int_{\phi_1}^{\phi_2} e^{-\mu_l r / \cos\phi}\, d\phi,
+    \qquad \phi_1 = -\arctan\frac{z}{r},\ \ \phi_2 = \arctan\frac{T - z}{r},
+
+    \int_0^\infty 2\pi r\, k_l(r \mid z)\, dr = 1 - \tfrac{1}{2} E_2(\mu_l z) - \tfrac{1}{2} E_2(\mu_l (T - z)),
+    \qquad
+    h(r) = \frac{\sum_l w_l \int_0^T p(z)\, k_l(r \mid z)\, dz}
+                {\sum_l w_l \int_0^T p(z) \left(1 - \tfrac{1}{2} E_2(\mu_l z) - \tfrac{1}{2} E_2(\mu_l (T - z))\right) dz},
+    \qquad w_l = y_l E_l,
+
+with :math:`E_2(x) = \int_1^\infty e^{-xt} t^{-2}\, dt`. The second line is the share of a line's photons absorbed in the
+screen: half go down, half up, and :math:`\tfrac{1}{2}(1 - E_2(\mu_l d))` of a hemisphere is absorbed within a depth
+:math:`d`. The halo :math:`h` integrates to one over the plane.
+
+**Proof:** ``tests/theory/test_detector.py::test_halo_substitution`` (the change of variable),
+``tests/theory/test_detector.py::test_halo_escape`` (the absorbed share, through :math:`E_2`),
+``tests/theory/test_detector.py::test_halo_code`` (:func:`anri.calib.detector.halo_kernel` against the double integral
+in 30 digits).
+
+**Code:** :func:`anri.calib.detector.halo_kernel`.
+
+The point spread is the core, with the halo's light
+around it, each blurred by the core (the light's spread in the screen and the taper's):
+
+.. math::
+    :label: det-halo-psf
+
+    \text{psf} = (1 - f)\, G_{\sigma_c} + f\, G_{\sigma_c} \ast h
+    \approx (1 - f)\, G_{\sigma_c} + f \sum_m a_m\, G_{\sqrt{\sigma_c^2 + s_m^2}},
+    \qquad \sum_m a_m = 1,\ a_m \ge 0,
+
+with :math:`h \approx \sum_m a_m G_{s_m}` on fixed sds :math:`s_m` (0.05 to 12.8 pixels, doubling), so the renderer draws
+it as a mixture (:eq:`det-psf-mix`, :eq:`det-psf`).
+
+**Definition:** for the mixture: the halo convolved with the core (:eq:`det-psf`), and :math:`h` fitted.
+
+**Code:** :func:`anri.calib.detector.halo_mixture`, ``anri.calib.detector._model_chunk``.
+
+**Measured:** Gauss-Legendre quadrature with 48 nodes in :math:`z` and :math:`\phi` is within :math:`4 \times 10^{-8}`
+(relative) of the double integral at 0.01 to 20 pixels for the Frelon's screen (73 µm at 6.6 g/cm³, 54 keV). The
+mixture's encircled energy is within 0.01 of the halo's at every radius from 0.005 to 100 pixels
+(:func:`anri.calib.detector.halo_mixture` returns the difference; the detector stage logs it). Its sds are fixed, its
+shares non-negative: a fit by non-negative least squares, not an identity.
+
+Assumptions, each a bound on what it leaves out:
+
+- **Normal incidence.** A photon at :math:`2\theta` from the normal goes :math:`1/\cos 2\theta` further for the same depth:
+  within 3.5 % in :math:`\mu` up to 15°. The halo around the stopping point is unchanged; where it stops along the
+  ray is the sensor's parallax (:ref:`theory_detector_sensor`).
+- **Light in proportion to the energy absorbed**, wherever in the screen, so :math:`w_l = y_l E_l`. Weights
+  common to every line (the share of photons absorbed by a K shell, the K edge's jump) go into :math:`f`.
+- **One core at both sites.** A K photon absorbed deeper makes light that spreads differently on its way to the taper:
+  the halo's light is blurred by the core of the incident light.
+- **Only K lines leave.** L lines (6-8 keV) stop within a few µm, inside the core; Compton scattering and the
+  photoelectron's range (a few µm at 4 keV) too.
+- **Integrating only.** A photon counter counts by the thresholds instead (:eq:`det-threshold`); the stage refuses a
+  halo with its Poisson likelihood.
+
+Predicted for the Frelon at 54 keV, by Monte Carlo over the same model: 0.29 of the light in the halo, its encircled
+energy reaching a half at 1.2 pixels and 90 % at 6.5 pixels. The fitted :math:`f` measures it.
+
 .. _theory_detector_sensor:
 
 A thick sensor
