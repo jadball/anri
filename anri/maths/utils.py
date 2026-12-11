@@ -136,10 +136,16 @@ def fusion_barrier(x: Any) -> Any:  # noqa: ANN401
 
     ``jax.lax.optimization_barrier``: XLA:GPU's priority fusion otherwise copies a long chain that many kernels use
     into each of them, and its compile time grows with the copies. No value changes. Older JAX (e.g. 0.4.30) has no
-    public barrier: there x is returned as it is, which changes only how the program is split into kernels.
+    public barrier, and some later versions (0.4.35) have no rule to batch it (``vmap`` raises NotImplementedError while
+    tracing): there x is returned as it is, which changes only how the program is split into kernels.
     """
     barrier = getattr(jax.lax, "optimization_barrier", None)
-    return x if barrier is None else barrier(x)
+    if barrier is None:
+        return x
+    try:
+        return barrier(x)
+    except NotImplementedError:  # no batching rule (e.g. JAX 0.4.35): raised while tracing under vmap
+        return x
 
 
 def float64() -> AbstractContextManager:
