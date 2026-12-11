@@ -19,8 +19,10 @@ from functools import partial
 import jax
 import jax.numpy as jnp
 import numpy as np
+from jax.sharding import Mesh, NamedSharding, PartitionSpec
 from jax.typing import ArrayLike
 
+import anri.utils
 from anri.geom.scan import dty_to_row
 from anri.maths.utils import float64
 
@@ -217,7 +219,8 @@ def _fit_chunk(P: jax.Array, N: jax.Array, Bm: jax.Array, w: jax.Array, base: ja
 
 
 def fit_profiles(P: ArrayLike, N: ArrayLike, Bm: np.ndarray, w: ArrayLike, base: np.ndarray, grow: int, half: int,
-                 rel: float, z: float = BG_Z, chunk: int = FIT_CHUNK) -> dict:  # fmt: skip
+                 rel: float, z: float = BG_Z, chunk: int = FIT_CHUNK, mesh: Mesh | None = None,
+                 log: Callable | None = None) -> dict:  # fmt: skip
     """Fit each 2theta profile's background, lines excluded by width (:eq:`raw-profile-fit`).
 
     A bin is a line when it stands above the running median of the rate (over +-``half`` bins, off ``base``) by
@@ -244,6 +247,13 @@ def fit_profiles(P: ArrayLike, N: ArrayLike, Bm: np.ndarray, w: ArrayLike, base:
         The background's relative scatter from bin to bin beyond Poisson (:func:`profile_scatter`)
     z
         The threshold, in standard deviations
+    chunk
+        Profiles per call (one compile), rounded up to a multiple of the devices
+    mesh
+        The devices a chunk's profiles are split over (default :func:`anri.utils.mesh`: every device). The profiles
+        are independent, so the result does not depend on it.
+    log
+        Progress, about every 10% of the chunks
 
     Returns
     -------
@@ -254,23 +264,33 @@ def fit_profiles(P: ArrayLike, N: ArrayLike, Bm: np.ndarray, w: ArrayLike, base:
     P = np.asarray(P, np.float32)
     n, T = P.shape
     Nf, wf = np.asarray(N, np.float32), np.asarray(w, np.float32)
-    per = Nf.ndim == 2
-    Bj, base_j = jnp.asarray(Bm, jnp.float32), jnp.asarray(base)
-    chunk = min(chunk, n)
+    mesh = anri.utils.mesh() if mesh is None else mesh
+    nd = mesh.size
+    rows, rep = NamedSharding(mesh, PartitionSpec("d")), NamedSharding(mesh, PartitionSpec())
+    Bj, base_j = jax.device_put(jnp.asarray(Bm, jnp.float32), rep), jax.device_put(jnp.asarray(base), rep)
+    chunk = -(-min(chunk, n) // nd) * nd  # each device the same share of every chunk
+    n_chunks = -(-n // chunk)
+    every = max(1, n_chunks // 10)
+    t0 = time.perf_counter()
     outs = []
-    for s in range(0, n, chunk):
+    for i, s in enumerate(range(0, n, chunk)):
         m = min(chunk, n - s)
 
         def pad(a: np.ndarray, m: int = m, s: int = s) -> jax.Array:
             b = np.zeros((chunk, T), np.float32)
             b[:m] = a[s : s + m]
-            return jnp.asarray(b)
+            return jax.device_put(b, rows)
 
-        Nc = pad(Nf) if per else jnp.asarray(Nf)
-        wc = pad(wf) if wf.ndim == 2 else jnp.asarray(wf)
-        r = _fit_chunk(pad(P), Nc, Bj, wc, base_j, float(z), float(rel), int(grow), int(half))
-        outs.append([np.asarray(x)[:m] for x in r])
-    coef, empty, kept, lines = (np.concatenate([o[i] for o in outs]) for i in range(4))
+        Nc = pad(Nf) if Nf.ndim == 2 else jax.device_put(Nf, rep)
+        wc = pad(wf) if wf.ndim == 2 else jax.device_put(wf, rep)
+        outs.append((m, _fit_chunk(pad(P), Nc, Bj, wc, base_j, float(z), float(rel), int(grow), int(half))))
+        if i >= 2:  # at most three chunks in flight: the next is copied while one runs, and the inputs stay small
+            jax.block_until_ready(outs[i - 2][1])
+        if log is not None and n_chunks > 1 and ((i + 1) % every == 0 or i + 1 == n_chunks):
+            jax.block_until_ready(outs[-1][1])
+            log(f"background fit: {i + 1} of {n_chunks} chunks of {chunk} profiles on {nd} devices, "
+                f"{time.perf_counter() - t0:.0f} s")  # fmt: skip
+    coef, empty, kept, lines = (np.concatenate([np.asarray(r[k])[:m] for m, r in outs]) for k in range(4))
     return {"coef": coef, "empty": empty, "kept": kept, "lines": lines}
 
 
@@ -524,7 +544,7 @@ def raw_histograms(
                 detector=detector, saturation=saturation)  # fmt: skip
 
     t1 = time.perf_counter()
-    fit = fit_profiles(P, N_t, Bm, w_t, base, grow, half, rel)
+    fit = fit_profiles(P, N_t, Bm, w_t, base, grow, half, rel, log=log)
     bad = np.flatnonzero(fit["empty"])
     if len(bad):  # a spline without data in a frame: the mean profile, scaled by one amplitude, instead
         amp = fit_profiles(P[bad], N_t, lbar[:, None], w_t, base, grow, half, rel)

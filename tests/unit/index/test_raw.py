@@ -5,8 +5,10 @@ import tempfile
 import unittest
 
 import h5py
+import jax
 import jax.numpy as jnp
 import numpy as np
+from jax.sharding import Mesh
 
 import anri.index as ix
 import anri.io
@@ -54,6 +56,26 @@ class TestFitProfiles(unittest.TestCase):
         flat = g.poisson(N * n * (0.1 + 0.005 * (tc - t0))).astype(float)
         rel, poisson = ix.raw.profile_scatter(flat, N * n, base, 25)
         self.assertLess(rel, 0.5 * poisson)
+
+    def test_devices_and_chunks_agree(self):
+        """The profiles are independent: split over every device, in chunks that pad the last, or on one device in
+        one call, the fit is the same bit for bit; progress is logged once per chunk when there are few."""
+        g = np.random.default_rng(2)
+        T, n, h = 200, 37, 0.02
+        Bm = ix.raw.spline_basis(4.0, T, h, 1.0)
+        N = g.integers(500, 1500, (n, T)).astype(float)  # per profile: padded and split like the counts
+        P = g.poisson(N * 0.1).astype(float)
+        base = np.zeros(T, bool)
+        one = Mesh(np.array(jax.devices()[:1]), ("d",))
+        lines = []
+        a = ix.raw.fit_profiles(P, N, Bm, 1.0 / N, base, 3, 10, 0.0, mesh=one)
+        before = ix.raw._fit_chunk._cache_size()
+        b = ix.raw.fit_profiles(P, N, Bm, 1.0 / N, base, 3, 10, 0.0, chunk=10, log=lines.append)
+        self.assertLessEqual(ix.raw._fit_chunk._cache_size() - before, 1)  # one compile for every chunk
+        self.assertGreater(len(jax.devices()), 1)  # conftest's anri.utils.setup: several CPU devices
+        for k in a:
+            np.testing.assert_array_equal(a[k], b[k])
+        self.assertEqual(len(lines), -(-n // (-(-10 // len(jax.devices())) * len(jax.devices()))))
 
 
 def _write_raw(tmp, n_rows=2, n_fr=360):
