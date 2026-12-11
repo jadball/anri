@@ -282,4 +282,8 @@ def _write_corners(path: str, name: str, dx: np.ndarray, dy: np.ndarray, pixel: 
         g["orientation"] = np.int32(orientation)
         g["pixel_size"] = np.array(pixel, np.float64)
         g["pixel_size"].attrs["unit"] = "m"
-        g.create_dataset("pixel_corners", data=corners.astype(np.float32))  # pyFAI takes float32 only.attrs["interpretation"] = "vertex"
+        # float32, the only type pyFAI takes; compressed as pyFAI writes it (gzip 9, shuffle, chunks of 1/16 of each
+        # axis per corner and coordinate): ~30 times smaller than raw for a smooth distortion
+        d = g.create_dataset("pixel_corners", data=corners.astype(np.float32), compression="gzip", compression_opts=9,
+                             shuffle=True, chunks=(-(-n1 // 16), -(-n2 // 16), 1, 1))  # fmt: skip
+        d.attrs["interpretation"] = "vertex"

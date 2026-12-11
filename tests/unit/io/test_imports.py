@@ -191,7 +191,11 @@ def test_poni_cli(tmp_path):
     (tmp_path / "a.toml").write_text(params.dumps_tables(params.relative(tables, str(tmp_path))))
     out = str(tmp_path / "w.poni")
     main(["poni", str(tmp_path / "a.toml"), "--out", out])
-    assert (tmp_path / "w_corners.h5").exists()
+    import h5py
+
+    with h5py.File(tmp_path / "w_corners.h5", "r") as h:  # compressed as pyFAI writes it, and marked as vertices
+        d = h["entry_0000/pyFAI/eiger/pixel_corners"]
+        assert (d.dtype, d.compression, d.shuffle, d.attrs["interpretation"]) == (np.float32, "gzip", True, "vertex")
     with pytest.raises(SystemExit, match="exists"):
         main(["poni", str(tmp_path / "a.toml"), "--out", out])
     (tmp_path / "w.poni").unlink()
