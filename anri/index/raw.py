@@ -276,7 +276,8 @@ def fit_profiles(P: ArrayLike, N: ArrayLike, Bm: np.ndarray, w: ArrayLike, base:
         Profiles per call (one compile), rounded up to a multiple of the devices
     mesh
         The devices a chunk's profiles are split over (default :func:`anri.utils.mesh`: every device). The profiles
-        are independent, so the result does not depend on it.
+        are independent: another mesh or chunk finds the same lines and keeps the same bins, and its coefficients
+        agree to float32 rounding (each program's shape can sum in another order).
     log
         Progress, about every 10% of the chunks
 

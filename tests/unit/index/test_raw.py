@@ -83,25 +83,42 @@ class TestFitProfiles(unittest.TestCase):
         self.assertLess(size, 2_100, f"_fit_chunk has grown to {size} lines of optimised HLO")
 
     def test_devices_and_chunks_agree(self):
-        """The profiles are independent: split over every device, in chunks that pad the last, or on one device in
-        one call, the fit is the same bit for bit; progress is logged once per chunk when there are few."""
-        g = np.random.default_rng(2)
+        """The profiles are independent: over every device, in chunks that pad the last, or on one device in one
+        call, the bins kept and the lines found are the same, and the coefficients agree to float32 rounding.
+
+        Each call sums, in float32, A = sum_t B_t B_t^T w_t N_t^2 and r = sum_t B_t w_t N_t P_t over the T bins
+        kept, in an order that depends on the program's shape, then solves the K x K system. Every term is
+        nonnegative (B-splines, counts, weights), so each entry of A and r errs by at most (T + 3) u of itself
+        (u = 2^-24: T - 1 additions, three products), which in the 2-norm is at most sqrt(K) (T + 3) u of A
+        and (T + 3) u of r; Cholesky-like elimination of a K x K system adds about 3 K u. So each call's
+        coefficients err by at most cond(A) ((T + 3) u (sqrt(K) + 1) + 3 K u) of their norm (to first order), and
+        two calls differ by at most twice that. The profiles here have no noise, so no bin is a line, every bin is
+        kept, and A is known in float64."""
         T, n, h = 200, 37, 0.02
         Bm = ix.raw.spline_basis(4.0, T, h, 1.0)
+        g = np.random.default_rng(2)
         N = g.integers(500, 1500, (n, T)).astype(float)  # per profile: padded and split like the counts
-        P = g.poisson(N * 0.1).astype(float)
+        P = N * (0.1 + 0.01 * np.sin(np.arange(T) / 17.0))  # no noise: no lines
         base = np.zeros(T, bool)
+        nd = len(jax.devices())
+        self.assertGreater(nd, 1)  # conftest's anri.utils.setup: several CPU devices
         one = Mesh(np.array(jax.devices()[:1]), ("d",))
         lines = []
-        a = ix.raw.fit_profiles(P, N, Bm, 1.0 / N, base, 3, 10, 0.0, mesh=one)
+        a = ix.raw.fit_profiles(P, N, Bm, 1.0 / N, base, 3, 10, 0.0, mesh=one)  # one call
         before = ix.raw._fit_chunk._cache_size()
-        b = ix.raw.fit_profiles(P, N, Bm, 1.0 / N, base, 3, 10, 0.0, chunk=10, log=lines.append)
+        b = ix.raw.fit_profiles(P, N, Bm, 1.0 / N, base, 3, 10, 0.0, chunk=10, log=lines.append)  # every device
         self.assertLessEqual(ix.raw._fit_chunk._cache_size() - before, 1)  # one compile for every chunk
-        self.assertGreater(len(jax.devices()), 1)  # conftest's anri.utils.setup: several CPU devices
-        for k in a:
+        self.assertEqual(len(lines), -(-n // (-(-10 // nd) * nd)))
+        np.testing.assert_array_equal(a["lines"], 0)
+        np.testing.assert_array_equal(a["kept"], 1.0)
+        for k in ("empty", "kept", "lines"):
             np.testing.assert_array_equal(a[k], b[k])
-        self.assertEqual(len(lines), -(-n // (-(-10 // len(jax.devices())) * len(jax.devices()))))
-
+        K, u = Bm.shape[1], 2.0**-24
+        A = np.einsum("tk,nt,tl->nkl", Bm, N, Bm)  # w N^2 = N
+        c = np.linalg.solve(A, np.einsum("tk,nt->nk", Bm, P)[..., None])[..., 0]
+        bound = 2 * np.linalg.cond(A) * ((T + 3) * u * (np.sqrt(K) + 1) + 3 * K * u) * np.linalg.norm(c, axis=1)
+        diff = np.linalg.norm(a["coef"] - b["coef"], axis=1)
+        self.assertTrue(np.all(diff <= bound), f"worst {np.max(diff / bound):.3g} of the bound")
 
 def _write_raw(tmp, n_rows=2, n_fr=360):
     """A raw master file and an ImageD11-layout DataSet for it: Poisson background at rate(2theta) x the flux, spots
