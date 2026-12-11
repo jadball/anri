@@ -74,32 +74,47 @@ def beam_offsets(pos_lab: jax.Array, k_in_lab: jax.Array) -> tuple[jax.Array, ja
     return pos_lab @ e_h, pos_lab[2] - rise, rise, cos_alpha
 
 
-def _smoothed(order: int, x: ArrayLike, width: ArrayLike, sigma: ArrayLike) -> jax.Array:
-    """Antiderivative ``order`` of the beam profile: a flat top of ``width`` blurred by a Gaussian of ``sigma``.
+_TWO = (1.0, -1.0)  # P(x_0) - P(x_1)
+_FOUR = (1.0, -1.0, -1.0, 1.0)  # :eq:`int-chord`'s four terms
 
-    Order 1 is the profile's cumulative distribution, order 2 its integral. The profile integrates to 1. For a
-    width much smaller than sigma it is the Gaussian's (the difference quotient below would lose precision).
 
-    Both ends of the flat top are evaluated as one array (callers stack their points too): each call of the ramp
-    integrals inlines a copy of ndtr, and the beam weight is differentiated twice in the renderer.
+def _edge_sum(k: int, y: jax.Array, c: tuple, exact: ArrayLike, sigma: ArrayLike) -> jax.Array:
+    """sum_i c_i R_k(y_i) over axis 0, for one blurred edge: R_0 = Phi(y / sigma), R_1 and R_2 its ramp integrals.
 
-    The ramp integrals are evaluated at ``-|x|`` only, where they are small (:eq:`int-even`: P1(x) = 1 - P1(-x),
-    P2(x) = x + P2(-x)); at large x they grow like x and differences of them would cancel. Selected by a where,
-    whose branches are both exact, so derivatives of every order are right at x = 0 (``-|x|`` would lose the second).
+    Each R_k is taken at -|y_i|, where it is a tail, plus its polynomial part at y_i > 0 (:eq:`int-ramp-even`:
+    R_0(y) = 1 - R_0(-y), R_1(y) = y + R_1(-y), R_2(y) = (y^2 + sigma^2) / 2 - R_2(-y)). The c_i annihilate the
+    polynomials of degree below k, so when every point is past the edge their parts sum to ``exact``, the closed
+    form of sum_i c_i y_i^k / k!; otherwise the points straddle the edge and the parts are small. Both selects have
+    exact branches, so derivatives of every order are right at y = 0.
+    """
+    pos = y > 0
+    yn = jnp.where(pos, -y, y)
+    if k == 0:
+        r, q, sign = ndtr(yn / sigma), jnp.ones_like(y), -1.0
+    elif k == 1:
+        r, q, sign = ramp_integral(yn, sigma), y, 1.0
+    else:
+        r, q, sign = ramp_integral2(yn, sigma), 0.5 * (y**2 + sigma**2), -1.0
+    c = jnp.asarray(c, y.dtype).reshape((-1,) + (1,) * (y.ndim - 1))
+    tails = jnp.sum(c * jnp.where(pos, sign * r, r), axis=0)
+    poly = jnp.sum(c * jnp.where(pos, q, 0.0), axis=0)
+    return tails + jnp.where(jnp.all(pos, axis=0), exact, poly)
+
+
+def _profile_sum(k: int, x: jax.Array, c: tuple, exact: ArrayLike, width: ArrayLike, sigma: ArrayLike) -> jax.Array:
+    """sum_i c_i P_k(x_i) over axis 0 for the beam profile: P_1 its cumulative distribution, P_2 its integral.
+
+    Edge by edge (:eq:`int-ramp-even`): a flat top of ``width`` is its two blurred edges,
+    P_k(x) = [R_k(x + w/2) - R_k(x - w/2)] / w, and a Gaussian (a width below 0.01 sigma) one, P_k = R_{k-1}. The c_i
+    must annihilate the polynomials of degree below k, and ``exact`` is sum_i c_i x_i^k / k! (the flat top's edges'
+    polynomial parts; the Gaussian's are 0). No term is larger than the points' spread about an edge: evaluated whole,
+    P_2 is ~w/8 inside a wide flat top and the sum would cancel it.
     """
     x, width, sigma = jnp.asarray(x), jnp.asarray(width), jnp.asarray(sigma)
     gauss = width < 0.01 * sigma
     w = jnp.where(gauss, 1.0, width)  # double-where: no NaN gradients from either branch
-    pos = x > 0
-    xn = jnp.where(pos, -x, x)
-    ends = jnp.stack([xn + w / 2, xn - w / 2])
-    if order == 1:
-        r = ramp_integral(ends, sigma)
-        p = jnp.where(gauss, ndtr(xn / sigma), (r[0] - r[1]) / w)
-        return jnp.where(pos, 1.0 - p, p)
-    r = ramp_integral2(ends, sigma)
-    p = jnp.where(gauss, ramp_integral(xn, sigma), (r[0] - r[1]) / w)
-    return jnp.where(pos, x + p, p)
+    flat = (_edge_sum(k, x + w / 2, c, exact, sigma) - _edge_sum(k, x - w / 2, c, exact, sigma)) / w
+    return jnp.where(gauss, _edge_sum(k - 1, x, c, 0.0, sigma), flat)
 
 
 def chord_weight(
@@ -110,9 +125,10 @@ def chord_weight(
     The voxel is a square of side ``voxel_size`` rotated by ``omega`` (degrees) and ``u`` across the beam's centre
     (lab y). Its chord along the beam, as a function of lab y, is a trapezoid of area ``voxel_size**2``.
 
-    :eq:`int-chord`, at u <= 0 (the weight is even in u, :eq:`int-even`, and there every term is a tail). Near
+    :eq:`int-chord`, at u <= 0 (the weight is even in u, :eq:`int-even`), each profile sum edge by edge
+    (:func:`_profile_sum`, :eq:`int-ramp-even`), so no term is larger than the voxel. Near
     omega = 0, 90, ... the trapezoid's half-widths a and b meet and its four-term difference cancels, losing
-    ~eps x P2 / (a - b): below (a - b) = 2.5 sigma (float32) or 0.5 sigma (float64) the weight is the mean of the box
+    ~eps x (a + sigma)^2 / (a - b): below (a - b) = 2.5 sigma (float32) or 0.5 sigma (float64) the weight is the mean of the box
     over [b, a] by 6-point Gauss-Legendre instead (:eq:`int-chord-mean`), analytic in a and b: there its error and
     that of its first two omega derivatives are below the four-term form's rounding (the beam fold takes two).
     Double-where so neither branch produces NaN gradients.
@@ -128,14 +144,14 @@ def chord_weight(
     dtype = jnp.result_type(a)
     near = (a - b) < (0.5 if jnp.finfo(dtype).eps < 1e-10 else 2.5) * sigma
     ab = jnp.where(near, 1.0, a - b)
-    s2 = _smoothed(2, jnp.stack([u + a, u + b, u - b, u - a]), width, sigma)
-    trapezoid = height / ab * (s2[0] - s2[1] - s2[2] + s2[3])
+    four = _profile_sum(2, jnp.stack([u + a, u + b, u - b, u - a]), _FOUR, (a - b) * (a + b), width, sigma)
+    trapezoid = height / ab * four
     nodes, weights = (
         np.asarray(x, dtype).reshape((6,) + (1,) * jnp.ndim(a)) for x in np.polynomial.legendre.leggauss(6)
     )
     t = 0.5 * (a + b) + 0.5 * (a - b) * nodes  # [6, ...] the nodes in [b, a]
-    s1 = _smoothed(1, jnp.stack([u + t, u - t]), width, sigma)
-    box_mean = height * jnp.sum(0.5 * weights * (s1[0] - s1[1]), axis=0)
+    mass = _profile_sum(1, jnp.stack([u + t, u - t]), _TWO, 2 * t, width, sigma)  # the profile over [u - t, u + t]
+    box_mean = height * jnp.sum(0.5 * weights * mass, axis=0)
     return jnp.where(near, box_mean, trapezoid)
 
 
@@ -254,6 +270,5 @@ def beam_weight(pos_lab: jax.Array, omega: ArrayLike, geom: dict) -> jax.Array:
     sig_v = jnp.where(geom["voxel_3d"], geom["sig_beam_v"], 1.0) / cos_alpha  # unused for columns
     width_v = geom["width_beam_v"] / cos_alpha
     dz = jnp.where(dz > 0, -dz, dz)  # the cube's share is even in dz (:eq:`int-even`): at dz <= 0, no 1 - 1
-    v = _smoothed(1, jnp.stack([dz + size / 2, dz - size / 2]), width_v, sig_v)
-    v = v[0] - v[1]
+    v = _profile_sum(1, jnp.stack([dz + size / 2, dz - size / 2]), _TWO, size, width_v, sig_v)
     return w * jnp.where(geom["voxel_3d"], v, 1.0)

@@ -300,11 +300,11 @@ class TestGeomFromPars(unittest.TestCase):
                 "tilt_y": 0.0, "tilt_z": 0.0, "o11": 1, "o12": 0, "o21": 0, "o22": -1, "wavelength": 0.2,
                 "wedge": 2.5, "chi": 0.0}  # fmt: skip
         gonio, out = gonio_from_pars(pars, nscope(), "rot", "dty")
-        self.assertAlmostEqual(gonio["offsets"]["tilt_y"], -2.5, places=12)
+        self.assertEqual(gonio["offsets"]["tilt_y"], -2.5)
         self.assertEqual((out["wedge"], out["chi"], out["tilt_x"]), (0.0, 0.0, 0.0))
         with float64():
             axis = anri.geom.instrument.gonio_frame(gonio, 0.0)["R_L"][:, 2]
-        self.assertAlmostEqual(axis_wedge(axis), 2.5, places=10)
+        self.assertEqual(axis_wedge(axis), 2.5)  # measured: exact in float64
         _, out = gonio_from_pars({**pars, "chi": 1.0}, nscope(), "rot", "dty")
         self.assertNotEqual(out["tilt_x"], 0.0)  # chi turns the detector about the beam
         with self.assertRaises(ValueError):

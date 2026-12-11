@@ -22,10 +22,12 @@ class TestQuartzFlyxdm(unittest.TestCase):
         self.assertTrue(np.isnan(self.tmap.UBI[~self.mask]).all())
 
     def test_no_2pi_in_B(self):
-        # B[0, 0] = 1 / (a sin(gamma)) for a hexagonal cell, without 2pi
-        a = self.tmap.phases[0].lattice_parameters[0]
-        B00_expected = 2 / (np.sqrt(3) * a)
-        np.testing.assert_allclose(self.tmap.B[self.mask][:, 0, 0], B00_expected, rtol=5e-3)
+        # B[0, 0] is each voxel's own a* = sqrt(inv(UBI UBI^T)[0, 0]), without 2pi (not the reference lattice's
+        # 2 / (sqrt(3) a): the voxels are strained, by up to 0.16 %). A 3 x 3 inverse of a well conditioned metric and a
+        # square root: a few ulps (measured: 2)
+        U = self.tmap.UBI[self.mask]
+        a_star = np.sqrt(np.linalg.inv(U @ np.swapaxes(U, 1, 2))[:, 0, 0])
+        np.testing.assert_allclose(self.tmap.B[self.mask][:, 0, 0], a_star, rtol=16 * np.finfo(float).eps)
 
     def test_consistent(self):
         UBI = self.tmap.UBI[self.mask]
@@ -54,7 +56,9 @@ class TestAM316L(unittest.TestCase):
     def test_lattice(self):
         a = self.tmap.phases[0].lattice_parameters[0]
         np.testing.assert_allclose(a, 3.5966)
-        np.testing.assert_allclose(self.tmap.B[self.mask][:, 0, 0], 1 / a, rtol=1e-6)  # no 2pi
+        U = self.tmap.UBI[self.mask]  # B[0, 0] is each voxel's own a*, no 2pi (see TestQuartzFlyXDM.test_no_2pi_in_B)
+        a_star = np.sqrt(np.linalg.inv(U @ np.swapaxes(U, 1, 2))[:, 0, 0])
+        np.testing.assert_allclose(self.tmap.B[self.mask][:, 0, 0], a_star, rtol=16 * np.finfo(float).eps)
 
     def test_entries(self):
         from anri.io.imaged11 import entries_from_tensormap

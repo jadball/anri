@@ -49,9 +49,10 @@ class TestLength(unittest.TestCase):
         knots = jnp.array([0.0, 10.0, 20.0])
         log_sd = jnp.log(jnp.array([10.0, 40.0, 20.0]))
         got = np.asarray(detector.length_at(jnp.array([0.0, 5.0, 10.0, 15.0, 20.0, -3.0, 25.0]), knots, log_sd))
-        np.testing.assert_allclose(got, [10.0, 20.0, 40.0, np.sqrt(800.0), 20.0, 10.0, 20.0], rtol=1e-12)
+        eps = np.finfo(float).eps  # the exponential of an interpolated log: a few ulps
+        np.testing.assert_allclose(got, [10.0, 20.0, 40.0, np.sqrt(800.0), 20.0, 10.0, 20.0], rtol=4 * eps)
         one = np.asarray(detector.length_at(jnp.array([0.0, 90.0, 359.0]), jnp.array([0.0]), jnp.log(jnp.array([120.0]))))
-        np.testing.assert_allclose(one, 120.0, rtol=1e-12)  # one knot: one length at every omega
+        np.testing.assert_allclose(one, 120.0, rtol=4 * eps)  # one knot: one length at every omega
 
     def test_beam_nodes(self):
         """The nodes lie on the beam's line, centred where it passes closest to the centre, with the chord's variance
@@ -61,15 +62,17 @@ class TestLength(unittest.TestCase):
         _, _, geom = simulate()
         centre = jnp.array([3.0, -2.0, 1.0])
         pos, w = detector.beam_nodes(jnp.array([0.0, 37.0]), centre, jnp.array([10.0, 25.0]), geom, 0.0)
-        np.testing.assert_allclose(w.sum(1), 1.0, rtol=1e-12)
+        eps = np.finfo(float).eps
+        np.testing.assert_allclose(w.sum(1), 1.0, rtol=w.shape[1] * eps)  # a sum of the nodes' weights
         pos, w = np.asarray(pos), np.asarray(w)
         for p, L in zip(pos, (10.0, 25.0)):
             d = p - p.mean(0)
             u = d[-1] / np.linalg.norm(d[-1])
-            np.testing.assert_allclose(np.cross(d, u), 0.0, atol=1e-9)  # on one line
+            np.testing.assert_allclose(np.cross(d, u), 0.0, atol=8 * eps * np.abs(d).max())  # on one line, to rounding
             mean = (w[0][:, None] * p).sum(0)
-            np.testing.assert_allclose(np.dot(np.asarray(centre) - mean, u), 0.0, atol=1e-9)  # closest to the centre
-            np.testing.assert_allclose((w[0] * (d @ u) ** 2).sum(), L**2 / 12, rtol=1e-12)
+            np.testing.assert_allclose(np.dot(np.asarray(centre) - mean, u), 0.0,
+                                       atol=8 * eps * max(np.abs(centre).max(), np.abs(mean).max()))  # closest to the centre
+            np.testing.assert_allclose((w[0] * (d @ u) ** 2).sum(), L**2 / 12, rtol=16 * eps)  # a weighted sum of squares
 
 
 class TestRate(unittest.TestCase):
@@ -78,7 +81,7 @@ class TestRate(unittest.TestCase):
         lam = np.ones((1, 3, 5, 5))
         lam[0, :, 2, 2] += [10.0, 20.0, 10.0]
         rate = detector.peak_rate(lam, np.array([1.0]), np.array([0.01]), 0.002, 0.05)
-        self.assertAlmostEqual(float(rate[0]), 40.0 / (np.sqrt(2 * np.pi) * 0.01 * 0.002 / 0.05))
+        np.testing.assert_allclose(float(rate[0]), 40.0 / (np.sqrt(2 * np.pi) * 0.01 * 0.002 / 0.05), rtol=4 * np.finfo(float).eps)
 
 
 class TestOmegaSpread(unittest.TestCase):
@@ -90,8 +93,8 @@ class TestOmegaSpread(unittest.TestCase):
         a = detector.omega_spread(ubi, np.zeros(3), h, br, geom, 0.0, 1e-4, 0.0, 0.0)
         b = detector.omega_spread(ubi, np.zeros(3), h, br, geom, 0.0, 2e-4, 0.0, 0.0)
         ok = np.isfinite(a)
-        np.testing.assert_allclose(zero[ok], 0.0, atol=1e-12)
-        np.testing.assert_allclose(b[ok], 2 * a[ok], rtol=1e-9)
+        np.testing.assert_array_equal(zero[ok], 0.0)
+        np.testing.assert_array_equal(b[ok], 2 * a[ok])  # sd linear in the bandwidth: doubling is exact in binary
 
 
 class TestHold(unittest.TestCase):
@@ -140,9 +143,13 @@ class TestSolve(unittest.TestCase):
         step = np.zeros(n)
         step[keep] = -np.linalg.solve(H[np.ix_(keep, keep)], gg[keep])
         dt, ds, S = detector._solve(g, F, ns, 0.0)
-        np.testing.assert_allclose(dt, step[:ns], rtol=1e-9, atol=1e-12)
-        np.testing.assert_allclose(ds.ravel(), step[ns:], rtol=1e-9, atol=1e-12)
-        np.testing.assert_allclose(np.linalg.inv(S), np.linalg.inv(H[np.ix_(keep, keep)])[:ns, :ns], rtol=1e-9)
+        # two solves of one system: each to its forward error, condition number x eps
+        Hk = H[np.ix_(keep, keep)]
+        tol = 2 * np.linalg.cond(Hk) * np.finfo(float).eps
+        np.testing.assert_allclose(dt, step[:ns], rtol=0, atol=tol * np.abs(step).max())
+        np.testing.assert_allclose(ds.ravel(), step[ns:], rtol=0, atol=tol * np.abs(step).max())
+        Ci = np.linalg.inv(Hk)[:ns, :ns]
+        np.testing.assert_allclose(np.linalg.inv(S), Ci, rtol=0, atol=tol * np.abs(Ci).max())
 
     def test_damped_step_descends(self):
         """A damped step is a descent direction: the damped matrix stays positive definite."""

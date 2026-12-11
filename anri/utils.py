@@ -40,8 +40,11 @@ def setup(n_cpu: int = 4, preallocate: bool = False, cache_dir: str | None = Non
         then skip compiling (e.g. 19 of 54 s of ``python -m anri.calib fit`` on the Ni phantom). Default
         ``JAX_COMPILATION_CACHE_DIR`` if set, else ``~/.cache/anri/jax``; "" turns it off. An entry's key is a hash
         of the compiled program, its options and the JAX version, so a changed function compiles again. Only
-        compiles over 1 s are kept. The cache is cut to 2 GB (least recently used first) if JAX supports it and the
-        ``filelock`` package is installed; otherwise it grows: delete the folder to empty it.
+        compiles over 1 s are kept. The cache is cut to 2 GB (least recently used first) if JAX supports it, the
+        ``filelock`` package is installed and ``JAX_COMPILATION_CACHE_MAX_SIZE`` is not set; otherwise it grows: delete
+        the folder to empty it. The cut costs every write a listing of the whole cache (~13 us a file, 0.65 s at
+        50,000 files), which is nothing beside a compile of seconds but dominates many small ones: the tests, which keep
+        every compile, set ``JAX_COMPILATION_CACHE_MAX_SIZE=-1``.
 
     Notes
     -----
@@ -85,8 +88,13 @@ def setup(n_cpu: int = 4, preallocate: bool = False, cache_dir: str | None = Non
         )
     if cache_dir:
         jax.config.update("jax_compilation_cache_dir", cache_dir)
-        # a size limit needs the filelock package: without it JAX would turn the whole cache off
-        if "jax_compilation_cache_max_size" in jax.config.values and importlib.util.find_spec("filelock"):
+        # a size limit needs the filelock package: without it JAX would turn the whole cache off. With a limit, every
+        # write lists the whole cache (~13 us a file): JAX_COMPILATION_CACHE_MAX_SIZE=-1 turns it off (the tests do)
+        if (
+            "jax_compilation_cache_max_size" in jax.config.values
+            and "JAX_COMPILATION_CACHE_MAX_SIZE" not in os.environ
+            and importlib.util.find_spec("filelock")
+        ):
             jax.config.update("jax_compilation_cache_max_size", 2 << 30)
 
 

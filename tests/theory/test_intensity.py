@@ -339,6 +339,16 @@ def test_chord_convolution():
     assert is_zero(sp.integrate(R1(v - c, s), (c, -w / 2, w / 2)) - (R2(v + w / 2, s) - R2(v - w / 2, s)))
 
 
+def test_ramp_even():
+    """:eq:`int-ramp-even`: Phi(y) + Phi(-y) = 1, R1(y) - R1(-y) = y and R2(y) + R2(-y) = (y^2 + sigma^2) / 2, from the
+    ramps' definitions (phi is even)."""
+    y = sp.symbols("y", real=True)
+    s = sp.symbols("sigma", positive=True)
+    assert is_zero(Phi(y / s) + Phi(-y / s) - 1)
+    assert is_zero(R1(y, s) - R1(-y, s) - y)
+    assert is_zero(R2(y, s) + R2(-y, s) - (y**2 + s**2) / 2)
+
+
 def test_profile_even():
     """:eq:`int-even`: P1(x) + P1(-x) = 1 and P2(x) - P2(-x) = x for the Gaussian and the flat top (P2 - P2(-x) has
     derivative P1(x) + P1(-x) = 1 and vanishes at 0); so the four terms of :eq:`int-chord` at -u are those at u."""
@@ -453,33 +463,65 @@ def _chord_expr(u: sp.Expr, om_deg: float, a: float, s: sp.Expr, w: float) -> sp
     return h / (A - B) * (S2(u + A) - S2(u + B) - S2(u - B) + S2(u - A))
 
 
+def _r(k: int, y: float, s: float) -> list:
+    """The parts of R_k(y) (:eq:`int-ramp`), [k = 1: y Phi, s phi; k = 2: (y^2 + s^2) / 2 Phi, y s / 2 phi], as
+    magnitudes at 30 digits (mpmath: sympy's evalf would chase a deep tail's relative digits for minutes)."""
+    with mpmath.workdps(30):
+        y, s = mpmath.mpf(repr(float(y))), mpmath.mpf(repr(float(s)))
+        P, p = mpmath.ncdf(y / s), mpmath.npdf(y / s)
+        parts = [y * P, s * p] if k == 1 else [(y**2 + s**2) / 2 * P, y * s / 2 * p]
+        return [abs(float(t)) for t in parts]
+
+
+def _edge_terms(k: int, ys: list, closed: float, s: float) -> float:
+    """The magnitudes of the terms the code sums for one edge (:func:`anri.geom.beam._edge_sum`, :eq:`int-ramp-even`):
+    R_k's parts at -|y|, the polynomial parts of the points past the edge, or their closed form when all are."""
+    poly = {1: lambda y: abs(y), 2: lambda y: (y**2 + s**2) / 2}[k]
+    mag = sum(sum(_r(k, -abs(y), s)) for y in ys)
+    if all(y > 0 for y in ys):
+        return mag + abs(closed)
+    return mag + sum(poly(y) for y in ys if y > 0)
+
+
+def _edge_moved(k: int, ys: list, s: float, d: float) -> float:
+    """How far the terms the code sums for one edge move when each point rounds by d: by R_{k-1} at -|y| (the tails),
+    and where the points straddle the edge by the polynomial parts' slopes too (all past it: the closed form, fixed)."""
+    slope = sum(sum(_r(k - 1, -abs(y), s)) if k > 1 else 1.0 for y in ys)
+    if not all(y > 0 for y in ys):
+        slope += sum(abs(y) if k == 2 else 1.0 for y in ys if y > 0)
+    return d * slope
+
+
 def _chord_tol(u: float, om_deg: float, a: float, s: float, w: float) -> float:
     """The rounding of chord_weight in float64 at one point, from its own terms: the code evaluates :eq:`int-chord` at
-    -|u| (:eq:`int-even`). Four-term form: each P2 is a sum of products of ~16 operations, rounding by 16 eps times the
-    sum of its terms' magnitudes, and the difference is scaled by h / (A - B). Below A - B = 0.5 sigma it is the
-    6-point mean (:eq:`int-chord-mean`), whose error is at most 4.37e-13 (L / sigma)^12 h, and its rounding that of
-    h times masses <= 1."""
+    -|u| (:eq:`int-even`), edge by edge (:eq:`int-ramp-even`). Four-term form: each edge's sum is of terms of ~16
+    operations, rounding by 16 eps times the sum of their magnitudes (:func:`_edge_terms`), and the difference is
+    scaled by h / (A - B) (and 1 / w for a flat top). Below A - B = 0.5 sigma it is the 6-point mean
+    (:eq:`int-chord-mean`), whose error is at most 4.37e-13 (L / sigma)^12 h, and its rounding that of h times masses
+    <= 1."""
     c, sn = abs(np.cos(np.radians(om_deg))), abs(np.sin(np.radians(om_deg)))
     A, B = a * (c + sn) / 2, a * abs(c - sn) / 2
     h = a**2 / (A + B)
     if A - B < 0.5 * s:
         return h * (4.37e-13 * ((A - B) / s) ** 12 + 2 * 16 * EPS)
-    x, sv = sp.symbols("x"), sp.Float(s, 30)
+    pts = [-abs(u) + d for d in (A, B, -B, -A)]
     if w == 0:
-        parts = [x * Phi(x / sv), sv * phi(x / sv)]  # R1
+        mag = _edge_terms(1, pts, 0.0, s)
+        # each point (u +- A, B) rounds by 2 eps of its parts, moving R1 by Phi <= 1 per unit
+        moved = 2 * EPS * (abs(u) + A) * 4
     else:
-        y = sp.symbols("y")
-        r2 = [(y**2 + sv**2) / 2 * Phi(y / sv), y * sv / 2 * phi(y / sv)]
-        parts = [t.subs(y, x + sp.Float(w, 30) / 2) / w for t in r2] + [t.subs(y, x - sp.Float(w, 30) / 2) / w for t in r2]
-    v = -abs(u)
-    mag = sum(abs(float(sp.N(t.subs(x, sp.Float(v + d, 30)), 30))) for d in (A, B, -B, -A) for t in parts)
-    return 16 * EPS * h / (A - B) * mag
+        mag = sum(_edge_terms(2, [p + e for p in pts], A**2 - B**2, s) for e in (w / 2, -w / 2)) / w
+        # each point (u +- A, B) +- w / 2 rounds by 2 eps of its parts (_edge_moved)
+        moved = sum(_edge_moved(2, [p + e for p in pts], s, 2 * EPS * (abs(u) + A + w / 2)) for e in (w / 2, -w / 2)) / w
+    return h / (A - B) * (16 * EPS * mag + moved)
 
 
 def test_chord_weight_code():
     """chord_weight against :eq:`int-chord`, Gaussian and flat-top profiles, and a square lined up with the beam."""
+    # the last three: a flat top 1000 voxels wide, at its centre and across its edge, and 200 wide with sigma = a / 5
     for u, om, a, s, w in [(0.3, 20.0, 1.0, 0.5, 0.0), (-1.1, 63.0, 1.0, 0.7, 0.0), (0.2, 117.0, 2.0, 0.4, 1.5),
-                           (0.6, 0.0, 1.0, 0.5, 0.0), (1.5, 200.0, 0.5, 1.0, 3.0)]:  # fmt: skip
+                           (0.6, 0.0, 1.0, 0.5, 0.0), (1.5, 200.0, 0.5, 1.0, 3.0), (0.3, 33.3, 1.0, 0.5, 1000.0),
+                           (499.8, 33.3, 1.0, 0.5, 1000.0), (-2.0, 45.0, 5.0, 1.0, 1000.0)]:  # fmt: skip
         expected = float(sp.N(_chord_expr(sp.Float(u, 30), om, sp.Float(a, 30), sp.Float(s, 30), w), 30))
         with float64():
             got = float(chord_weight(u, om, a, s, w))
@@ -657,13 +699,17 @@ def test_beam_weight_code():
 
 
 def test_beam_fold():
-    """A Gaussian omega profile times exp(l + beta d + gamma d^2 / 2): a Gaussian of variance 1 / (1 / oo - gamma)
+    """:eq:`int-fold-shift` and :eq:`int-fold`. A Gaussian omega profile times exp(l + beta d + gamma d^2 / 2): a Gaussian of variance 1 / (1 / oo - gamma)
     and mean mu + oo_b beta, of integral exp(l + beta^2 oo_b / 2) sqrt(oo_b / oo); (slow, fast) keep their regression
     on omega."""
     d = sp.symbols("d", real=True)
     oo = sp.symbols("Sigma_oo", positive=True)
     g = sp.symbols("gamma", negative=True)
     lb, beta = sp.symbols("l beta", real=True)
+    # int-fold-shift: the quadratic about c, written about the profile's centre (d = omega - mu, delta = mu - c)
+    lc, bc, delta = sp.symbols("l_c beta_c delta", real=True)
+    about_c = lc + bc * (d + delta) + g * (d + delta) ** 2 / 2
+    assert is_zero(sp.expand(about_c - (lc + bc * delta + g * delta**2 / 2 + (bc + g * delta) * d + g * d**2 / 2)))
     oo_b = 1 / (1 / oo - g)
     integrand = sp.exp(-(d**2) / (2 * oo)) / sp.sqrt(2 * sp.pi * oo) * sp.exp(lb + beta * d + g * d**2 / 2)
     weight = sp.exp(lb + beta**2 * oo_b / 2) * sp.sqrt(oo_b / oo)
@@ -677,31 +723,57 @@ def test_beam_fold():
     assert is_zero((ss - k**2 * (oo - oo_b)) - (ss - so**2 / oo + k**2 * oo_b))
 
 
+def test_fold_centre():
+    """:eq:`int-fold-centre`: Newton's step for the maximum of log N(omega; mu, oo) + log w (slope beta, curvature gamma
+    at c) is minus the first derivative over the second; at its fixed point the folded mean (int-fold-shift, int-fold)
+    is c."""
+    c, mu, beta, d = sp.symbols("c mu beta d", real=True)
+    oo = sp.symbols("Sigma_oo", positive=True)
+    g = sp.symbols("gamma", nonpositive=True)
+    # the log-product's quadratic about c, as a function of d = omega - c
+    h = -((c + d - mu) ** 2) / (2 * oo) + beta * d + g * d**2 / 2
+    h1, h2 = sp.diff(h, d).subs(d, 0), sp.diff(h, d, 2).subs(d, 0)
+    assert is_zero(-h1 / h2 - (beta - (c - mu) / oo) / (1 / oo - g))
+    oo_b = 1 / (1 / oo - g)
+    beta_mu = beta + g * (mu - c)
+    assert is_zero(sp.simplify((mu + oo_b * beta_mu).subs(beta, (c - mu) / oo) - c))
+
+
 def test_beam_fold_code():
-    """_beam_fold's new centroid, shape and weight from its own expansion (l, beta, gamma), against :eq:`int-fold`."""
+    """_beam_fold's new centroid, shape and weight from its own expansion (c, l, beta, gamma), against
+    :eq:`int-fold-shift` and :eq:`int-fold`."""
     geom = {"k_in_lab": np.array([1.0, 0.0, 0.0]), "y0": 0.0, "frame": nscope_frame(), "voxel_size": 0.5,
             "sig_beam": 0.4, "width_beam": 0.0, "sig_beam_v": 1.0, "width_beam_v": 0.0, "voxel_3d": False}  # fmt: skip
     row = make_row(np.array([11.9, 12.0, 12.1]), np.full(3, 0.3))  # dty fixed: the path is the row's dty
     mu = np.array([100.2, 50.7, 12.0])
     shape = (0.5, 0.4, 0.04, 0.1, 0.05, -0.03)
     with float64():
-        mu_b, shape_b, weight, (om_c, lb, beta, gam) = _beam_fold(jnp.array([5.0, 0.2, 0.0]), jnp.asarray(mu),
-                                                                  tuple(jnp.asarray(x) for x in shape), row, geom)  # fmt: skip
+        mu_b, shape_b, weight, (c, lb, beta, gam) = _beam_fold(jnp.array([5.0, 0.2, 0.0]), jnp.asarray(mu),
+                                                               tuple(jnp.asarray(x) for x in shape), row, geom)  # fmt: skip
     ss, ff, oo, sf, so, fo = (sp.Float(x, 30) for x in shape)
-    lb, beta, gam = (sp.Float(float(x), 30) for x in (lb, beta, gam))
-    assert float(gam) < 0 and abs(float(beta)) * float(sp.sqrt(oo)) < 3  # neither clamp is active here
+    c, lb, beta, gam = (sp.Float(float(x), 30) for x in (c, lb, beta, gam))
+    assert float(gam) < 0 and float(c) != mu[2]  # the clamp is not active, and the expansion has moved
+    delta = mu[2] - c
+    l_mu, b_mu = lb + beta * delta + gam * delta**2 / 2, beta + gam * delta  # int-fold-shift
     oo_b = 1 / (1 / oo - gam)
     ks, kf = so / oo, fo / oo
-    d = oo_b * beta
+    d = oo_b * b_mu
     exp_mu = [mu[0] + ks * d, mu[1] + kf * d, mu[2] + d]
     exp_shape = [ss - ks**2 * (oo - oo_b), ff - kf**2 * (oo - oo_b), oo_b, sf - ks * kf * (oo - oo_b), ks * oo_b,
                  kf * oo_b]  # fmt: skip
-    exp_w = sp.exp(lb + beta**2 * oo_b / 2) * sp.sqrt(oo_b / oo)
-    # each is ~10 operations of condition O(1) on these inputs: 64 ulps
-    np.testing.assert_allclose(np.asarray(mu_b), [float(sp.N(x, 30)) for x in exp_mu], rtol=64 * EPS)
-    np.testing.assert_allclose([float(x) for x in shape_b], [float(sp.N(x, 30)) for x in exp_shape], rtol=64 * EPS)
-    np.testing.assert_allclose(float(weight), float(sp.N(exp_w, 30)), rtol=64 * EPS)
-    assert float(om_c) == mu[2]
+    exp_w = sp.exp(l_mu + b_mu**2 * oo_b / 2) * sp.sqrt(oo_b / oo)
+    # rounding, from each result's largest terms: delta and b_mu carry |mu| and |beta| + |gamma delta|, d their
+    # products with oo_b; each is a path of at most 16 operations (common.tol)
+    big_b = abs(beta) + abs(gam * delta) + EPS * abs(gam) * float(mu[2])
+    d_scale = float(oo_b * big_b)
+    np.testing.assert_allclose(np.asarray(mu_b), [float(sp.N(x, 30)) for x in exp_mu],
+                               **tol(max(abs(float(mu[0])), abs(float(mu[2]))) + d_scale * float(max(abs(ks), abs(kf), 1))))  # fmt: skip
+    np.testing.assert_allclose([float(x) for x in shape_b], [float(sp.N(x, 30)) for x in exp_shape],
+                               **tol(float(max(abs(ss), abs(ff), abs(oo)) + abs(ks) * abs(kf) * oo)))  # fmt: skip
+    # the exponent's terms: its absolute error is the weight's relative error
+    exponent = float(abs(lb) + abs(beta * delta) + abs(gam) * delta**2 / 2 + big_b**2 * oo_b / 2) + 1
+    exp_w = float(sp.N(exp_w, 30))
+    np.testing.assert_allclose(float(weight), exp_w, **tol(exponent * exp_w))
 
 
 def test_dty_motion():

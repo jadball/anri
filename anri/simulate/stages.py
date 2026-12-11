@@ -379,6 +379,7 @@ def stage_prepare(
         log("detector: a Gaussian point spread, no wing (give psf_wing, or the detector's psf wing)")
     if sensor is None:
         log("detector: a thin sensor, no depth kernel (give sensor, or the detector's sensor)")
+    good, spatial, det_resolved = _detector(geometry, det_shape, log)
     options = {"map_file": os.path.abspath(map_file), "pars_file": os.path.abspath(pars_file), "instrument": instrument,
                "omega": omega, "dty": dty, **asked, "beam_z": beam_z, "layer": layer,
                "pol_factor": pol_factor, "omega_range": list(omega_range), "omega_step": omega_step,
@@ -473,7 +474,7 @@ def stage_prepare(
                 "sensor": None if sensor is None else list(sensor), "det_shape": list(det_shape), "polarisation": pol,
                 "sig_wavelength": wl * fwhm_to_sigma(bandwidth), "sig_beam": fwhm_to_sigma(fwhm), "tth_max": tth,
                 "n_rows": om.shape[0], "n_frames": om.shape[1], "sample_radius": radius,
-                "phases": [p["name"] for p in map_phases], "voxel_3d": bool(voxel_3d)}  # fmt: skip
+                "phases": [p["name"] for p in map_phases], "voxel_3d": bool(voxel_3d), **det_resolved}  # fmt: skip
     if size is not None:
         resolved.update({"width_beam": float(size[0]), "width_beam_v": float(size[1]),
                          "sig_beam_v": fwhm_to_sigma(fwhm)})  # fmt: skip
@@ -516,6 +517,10 @@ def stage_prepare(
         h["scan/omega"], h["scan/dty"] = om, dy
         if mu_grid is not None:
             h["absorption/mu_map"] = mu_grid
+        if good is not None:  # the detector as rendered: its measured pixels, and its distortion
+            h.create_dataset("detector/good", data=good, compression="lzf")
+        if spatial is not None:
+            h.create_dataset("detector/spatial", data=np.stack(spatial), compression="lzf")
         for p in map_phases:
             ph = loaded.get(p["name"])
             hkls = reflections(p["lattice"], p["space_group"], wl, dsmax)["hkl"].astype(float)
@@ -539,6 +544,51 @@ def stage_prepare(
     return out
 
 
+def _detector(geometry: dict, det_shape: tuple[int, int], log: Callable) -> tuple[np.ndarray | None, tuple | None, dict]:
+    """Return the parameter file's detector as prepare renders it: its measured pixels and its distortion.
+
+    Both are the parameter file's (:func:`anri.io.params.detector_files`): a detector without a ``mask`` measures
+    every pixel, one without a distortion (``spatial``) has ideal pixels. What the file gives that is not modelled
+    (thresholds, ``max_rate``) is logged.
+
+    Returns
+    -------
+    good, spatial, resolved
+        [n_slow, n_fast] bool, True where a pixel is measured (None: every pixel); (dx, dy) [n_slow, n_fast] float32
+        (None: ideal pixels); and what prepare records of them
+    """
+    import anri.io.params as io_params
+    from anri.io.imaged11 import read_mask
+
+    files = io_params.detector_files(geometry)
+    good, spatial = None, None
+    if files["mask"]:
+        good = read_mask(files["mask"])
+        if good.shape != det_shape:
+            msg = f"the detector's mask {files['mask']} has shape {good.shape}, the detector {det_shape}"
+            raise ValueError(msg)
+        log(f"detector: mask {files['mask']}, {np.count_nonzero(~good) / good.size:.1%} of the pixels masked record "
+            "nothing")  # fmt: skip
+    else:
+        log("detector: no mask in the parameter file: every pixel is measured")
+    if files["spatial"] is not None:
+        spatial = tuple(np.asarray(m, np.float32) for m in files["spatial"])
+        if spatial[0].shape != det_shape:
+            msg = f"the detector's distortion ({files['spatial_source']}) has shape {spatial[0].shape}, the detector {det_shape}"
+            raise ValueError(msg)
+        log(f"detector: rendered on the raw pixels through its distortion ({files['spatial_source']})")
+    else:
+        log("detector: no distortion in the parameter file: ideal pixels")
+    resp = geometry["response"]
+    unmodelled = [k for k in ("threshold", "upper_threshold", "max_rate") if resp.get(k) is not None]
+    if unmodelled:
+        log(f"detector: {', '.join(unmodelled)} not modelled (thresholds only through the point spread; no counting "
+            "losses, no saturation)")  # fmt: skip
+    resolved = {"mask_file": files["mask"], "masked_fraction": 0.0 if good is None else np.count_nonzero(~good) / good.size,
+                "spatial_source": files["spatial_source"]}  # fmt: skip
+    return good, spatial, resolved
+
+
 def load_prepare(path: str) -> dict:
     """Read a prepare stage file back, ready to render.
 
@@ -548,10 +598,11 @@ def load_prepare(path: str) -> dict:
     -------
     dict
         "phases" [(entries, hkls, F2), ...], "names", "cells" (ImageD11 lattice parameters per phase), "geom"
-        (:func:`anri.io.imaged11.geom_from_pars`), "gonio" (the goniometer: :func:`anri.io.imaged11.gonio_from_pars`),
-        "omega", "dty", "det_shape", "pars" (as read), "prov"
+        (:func:`anri.io.imaged11.geom_from_pars`, with the detector's distortion as "spatial" if rendered through
+        it), "good" (the detector's measured pixels, or None for every pixel), "gonio" (the goniometer, as prepare read it from the parameter
+        file: :func:`anri.io.params.scan_gonio`), "omega", "dty", "det_shape", "pars" (as read), "prov"
     """
-    from anri.io.imaged11 import cell_from_lattice, geom_from_pars, gonio_from_pars
+    from anri.io.imaged11 import cell_from_lattice, geom_from_pars
 
     prov = read_provenance(path)
     o, r = prov["options"], prov["resolved"]
@@ -566,6 +617,8 @@ def load_prepare(path: str) -> dict:
             phases.append((entries, g["hkls"][()], g["F2"][()]))
             cells[name] = cell_from_lattice(a["lattice"], a["space_group"])
         mu_map = h["absorption/mu_map"][()] if "absorption/mu_map" in h else None
+        good = h["detector/good"][()] if "detector/good" in h else None
+        spatial = tuple(h["detector/spatial"][()]) if "detector/spatial" in h else None
     if r.get("absorption"):  # per voxel: a grain map's volume is listed (on the host) first
         from anri.fwd.render import add_absorption, grain_voxels
 
@@ -573,19 +626,21 @@ def load_prepare(path: str) -> dict:
         mus = dict(v.split("=", 1) for v in r.get("mu") or [])
         mu = np.array([float(mus[n]) for n in r["phases"]]) if mus else None
         phases = add_absorption(phases, r["voxel_size"], mu, mu_map)
-    gonio = read_gonio(path)
-    _, pars_g = gonio_from_pars(pars, gonio["instrument"], gonio["omega"], gonio["dty"])  # the detector turned by chi
+    gonio = read_gonio(path)  # the parameter file's goniometer, as prepare read it: never rebuilt from ImageD11's keys
+    if pars.get("wedge", 0.0) != 0.0 or pars.get("chi", 0.0) != 0.0:
+        refuse_old(path, "prepare", "wedge or chi in its detector parameters, not in its goniometer")
     if "convergence" not in r:
         refuse_old(path, "prepare", "no resolved convergence, point spread or detector shape")
     sensor = r.get("sensor")
-    geom = geom_from_pars(pars_g, gonio, r["y0"], r["sig_wavelength"], *r["convergence"], r["sig_beam"],
+    geom = geom_from_pars(pars, gonio, r["y0"], r["sig_wavelength"], *r["convergence"], r["sig_beam"],
                           r["voxel_size"], pol_factor=r["polarisation"] if "polarisation" in r else o["pol_factor"], sig_psf=r["psf"], psf_mix=_psf_mix(r),
                           sensor=None if sensor is None else (1.0 / sensor[0], sensor[1]),
                           width_beam=r.get("width_beam", 0.0), sig_beam_v=r.get("sig_beam_v", 0.0),
                           width_beam_v=r.get("width_beam_v", 0.0), voxel_3d=r.get("voxel_3d", False))  # fmt: skip
+    if spatial is not None:
+        geom["spatial"] = spatial
     return {"phases": phases, "names": r["phases"], "cells": cells, "geom": geom, "gonio": gonio, "omega": omega,
-            "dty": dty,
-            "det_shape": tuple(r["det_shape"]), "pars": pars, "prov": prov}  # fmt: skip
+            "dty": dty, "det_shape": tuple(r["det_shape"]), "good": good, "pars": pars, "prov": prov}  # fmt: skip
 
 
 def _psf_mix(r: dict) -> tuple | None:
@@ -654,7 +709,7 @@ def stage_render(
     os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
     with h5py.File(out, "w") as h:
         write_provenance(h, "render", prepare_file, options, {"first_row": todo[0], "last_row": todo[-1]}, command)
-        stats = write_rendered_rows(h, p["phases"], p["geom"], p["omega"], p["dty"], p["det_shape"], rows=todo,
+        stats = write_rendered_rows(h, p["phases"], p["geom"], p["omega"], p["dty"], p["det_shape"], good=p["good"], rows=todo,
                                     cut=cut, pixels_in_spot=pixels_in_spot, noise=noise, seed=seed, log=log,
                                     window=tuple(window), max_frames=max_frames, batch=batch, splat=splat,
                                     frames_per_call=frames_per_call)  # fmt: skip
@@ -691,8 +746,8 @@ def stage_assemble(
 
     Writes ``{analysisroot}/{sample}/{sample}_{dataset}/{sample}_{dataset}_sparse.h5`` and ``_dataset.h5`` (refusing
     to overwrite a sparse file), and ``{analysisroot}/pars/``: ``geometry.toml``, the anri parameter file it was
-    rendered with (what anri's stages read), and, for ImageD11's tools, its geometry, one ``.par`` per phase and
-    ``pars.json``.
+    rendered with (what anri's stages read), and, for ImageD11's tools, its geometry, one ``.par`` per phase and ``pars.json``. The DataSet names the detector's mask
+    and, as ``e2dx.edf`` and ``e2dy.edf``, the distortion maps the frames were rendered through.
 
     Parameters
     ----------
@@ -706,14 +761,15 @@ def stage_assemble(
         Render stage files (default: every one beside the prepare file made from it); together they must hold every
         row once
     peaks_table
-        Also write zero distortion maps and ImageD11's peaks table (2D peaks segmented from the pixels)
+        Also write ImageD11's peaks table (2D peaks segmented from the pixels), and zero distortion maps for frames
+        on ideal pixels (ImageD11 corrects its peaks only through some)
 
     Returns
     -------
     str
         This stage's file
     """
-    from anri.io.imaged11 import write_dataset, write_pars, write_peaks_table, write_zero_distortion
+    from anri.io.imaged11 import write_dataset, write_distortion, write_pars, write_peaks_table, write_zero_distortion
 
     analysisroot = os.path.abspath(analysisroot)
     log, lines = recorder(log)
@@ -754,11 +810,14 @@ def stage_assemble(
     params_file = os.path.join(pars_dir, "geometry.toml")
     with open(params_file, "w", encoding="utf-8") as f:
         f.write(geometry_text)
-    e2dx = e2dy = None
-    if peaks_table:
+    e2dx = e2dy = None  # for ImageD11, the distortion the frames were rendered through, as e2dx and e2dy
+    if "spatial" in p["geom"]:
+        e2dx, e2dy = write_distortion(pars_dir, *p["geom"]["spatial"])
+    elif peaks_table:
         e2dx, e2dy = write_zero_distortion(pars_dir, p["det_shape"])
+    mask_file = p["prov"]["resolved"].get("mask_file") or None  # the mask the frames were recorded through
     dsfile = write_dataset(sparse, analysisroot, sample, dataset, y0=p["prov"]["resolved"]["y0"], parfile=parfile,
-                           e2dxfile=e2dx, e2dyfile=e2dy)  # fmt: skip
+                           e2dxfile=e2dx, e2dyfile=e2dy, maskfile=mask_file)  # fmt: skip
     log(f"{len(parts)} part(s), {n_rows} rows, {n_pixels} pixels -> {sparse}, {dsfile}, {parfile}")
     resolved = {"sparse_file": sparse, "dataset_file": dsfile, "parfile": parfile, "params_file": params_file,
                 "parts": [os.path.abspath(f) for f in parts], "part_ids": [read_provenance(f)["id"] for f in parts]}  # fmt: skip
@@ -1077,8 +1136,8 @@ def _pad_frames(
 
 def write_rendered_rows(
     hout: h5py.File, phases: list, geom: dict, omega: np.ndarray, dty: np.ndarray, det_shape: tuple[int, int], *,
-    rows: range | None = None, cut: float = 1, pixels_in_spot: int = PIXELS_IN_SPOT, noise: str = "poisson",
-    seed: int = 0, transmission: np.ndarray | None = None, omega_motor: str = "rot_center", dty_motor: str = "dty",
+    good: np.ndarray | None = None, rows: range | None = None, cut: float = 1, pixels_in_spot: int = PIXELS_IN_SPOT,
+    noise: str = "poisson", seed: int = 0, transmission: np.ndarray | None = None, omega_motor: str = "rot_center", dty_motor: str = "dty",
     log: Callable | None = None, frames_per_call: int | None = None,
     **render_kwargs: Any,  # noqa: ANN401
 ) -> dict:  # fmt: skip
@@ -1095,6 +1154,9 @@ def write_rendered_rows(
         [(entries, hkls, F2), ...] one per phase, see :func:`anri.fwd.render.render_phases`
     geom, omega, dty, det_shape, cut, pixels_in_spot, noise, seed, transmission, omega_motor, dty_motor
         See :func:`simulate_sparse`
+    good
+        [n_slow, n_fast] bool, True where a pixel is measured (the detector's mask); a masked pixel records nothing:
+        its light, after the point spread, is dropped before the draws, the cut and the group rule. None: every pixel
     rows
         The rows to render (default all)
     log
@@ -1124,6 +1186,11 @@ def write_rendered_rows(
         msg = f"noise {noise!r}: one of {NOISE}"
         raise ValueError(msg)
     phases = [to_device(*p) for p in phases]  # once, not on every call of render_phases
+    if "spatial" in geom:  # the distortion maps too: on the device once
+        import jax.numpy as jnp
+
+        geom = {**geom, "spatial": tuple(jnp.asarray(m) for m in geom["spatial"])}
+    good_px = None if good is None else np.asarray(good, bool).ravel()
     n_rows = omega.shape[0]
     stats = {"n_peaks": np.zeros(n_rows, int), "n_pixels": np.zeros(n_rows, int), "captured_min": np.ones(n_rows),
              "n_outside": np.zeros(n_rows, int)}  # fmt: skip
@@ -1141,6 +1208,8 @@ def write_rendered_rows(
             row = make_row(om, dt, tr)
             frame, pixel, value, rstats = render_phases(phases, geom, row, det_shape, **render_kwargs)
             real = frame < b - a  # padding frames are dropped (frames are sorted)
+            if good_px is not None:  # masked pixels record nothing (theory page, recording: simulated data)
+                real &= good_px[pixel]
             frame, pixel, value = frame[real], pixel[real], value[real]
             counts, keep = record(frame, pixel, value, det_shape, cut, pixels_in_spot, noise, (seed, i), a)
             parts.append((frame[keep] + a, pixel[keep], counts[keep]))  # each call's frames recorded as they come

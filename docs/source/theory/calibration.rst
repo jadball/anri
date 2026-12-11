@@ -45,7 +45,10 @@ the pixels' angles (``tests/theory/test_calibration.py::test_ring_residual_code`
 
 **Anri's choice:** every sector counts once, as each peak of ImageD11's sector-by-sector peak search does, so a bright
 spot does not outweigh the rest of its ring. The mean is over each pixel's exact :math:`2\theta`, so the arc's
-curvature within a sector does not bias it. Since a sector's mean is over the pixels within :math:`t`, the last
+curvature within a sector does not bias it. The weights :math:`w_p` are the pixels' counts: each is the ring's
+intensity per unit :math:`(2\theta, \eta)` times the pixel's own :math:`(2\theta, \eta)` area, so the mean is the
+profile's. An image holding the profile's value at each pixel's centre instead weights the outer side of a ring
+more, as the pixels' :math:`(2\theta, \eta)` area grows with :math:`2\theta`, and biases the distance. Since a sector's mean is over the pixels within :math:`t`, the last
 tolerance must still span a few pixels (one Eiger pixel at 150 mm is 0.03°,
 ``tests/theory/test_calibration.py::test_pixel_angle_quoted``).
 

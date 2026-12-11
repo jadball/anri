@@ -100,8 +100,8 @@ class TestInstrument(unittest.TestCase):
         pos = {s["motor"]: 0.0 for s in inst["stages"] if s["motor"]}
         q = instrument.readings(inst, {**pos, "samtz": 0.002, "difftz": -0.001}, skip=("diffrz", "diffty"))  # mm
         f = instrument.frame(inst, q, "diffrz", "diffty")
-        np.testing.assert_allclose(f["t_A"], [0.0, 0.0, 2.0], atol=1e-12)  # above omega: A
-        np.testing.assert_allclose(f["t_L"], [0.0, 0.0, -1.0], atol=1e-12)  # below: L
+        np.testing.assert_array_equal(f["t_A"], [0.0, 0.0, 2.0])  # above omega: A (mm to um, exact)
+        np.testing.assert_array_equal(f["t_L"], [0.0, 0.0, -1.0])  # below: L
 
         qa = jnp.asarray([q.get(s["name"], 0.0) for s in inst["stages"]])
         g = gonio.scan_frame(instrument.stack(inst), qa, instrument.index(inst, "diffrz"),
@@ -141,7 +141,8 @@ class TestInstrument(unittest.TestCase):
         v = jnp.array([1.0, 2.0, 3.0])
         a = gonio.scan_to_lab(v, instrument.frame(inst, {"rot": 30.0}, "rot", "dty"), 10.0, 0.0)
         b = gonio.scan_to_lab(v, instrument.frame(inst, {}, "rot", "dty"), 40.0, 0.0)
-        np.testing.assert_allclose(a, b, rtol=0, atol=1e-13)
+        # rotations by 30 + 10 and by 40 deg round differently: a few ulps of the vector's length
+        np.testing.assert_allclose(a, b, rtol=0, atol=8 * np.finfo(float).eps * float(jnp.linalg.norm(v)))
 
     def test_axis_offsets(self):
         """axis_offsets refuses an axis the tilt cannot reach, a tilt above omega and a dty above a rotation."""
