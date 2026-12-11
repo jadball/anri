@@ -375,8 +375,8 @@ def stage_prepare(
     if frame_shape is not None and det_shape != frame_shape:
         msg = f"the detector's shape {det_shape} is not the scan_dataset's frames' {frame_shape}"
         raise ValueError(msg)
-    if psf_wing is None:
-        log("detector: a Gaussian point spread, no wing (give psf_wing, or the detector's psf wing)")
+    if psf_wing is None and resp.get("fluorescence") is None:
+        log("detector: a Gaussian point spread, no wing (give psf_wing, or the detector's psf wing or halo)")
     if sensor is None:
         log("detector: a thin sensor, no depth kernel (give sensor, or the detector's sensor)")
     good, spatial, det_resolved = _detector(geometry, det_shape, log)
@@ -397,6 +397,20 @@ def stage_prepare(
         raise ValueError(msg)
     pars, gonio = geometry["geo"], geometry["gonio"]  # ImageD11's: wedge and chi as the instrument's offsets
     wl = float(pars["wavelength"])
+    halo, blur = None, resp.get("psf_blur") if sensor is not None else None  # the sensor's own (det-halo, det-blur)
+    if psf_wing is None and resp.get("fluorescence") is not None:
+        from anri.fwd import response
+
+        if resp.get("psf_halo") is None:
+            msg = "the sensor's K lines need the halo's share (the detector's psf halo)"
+            raise ValueError(msg)
+        thr = resp.get("threshold")  # a photon counter's lower threshold; none: an integrating detector
+        h = response.sensor_halo({**resp, "sensor": sensor}, io_params.HC / wl, (pars["y_size"], pars["z_size"]), thr)
+        halo = {"psf_halo": float(resp["psf_halo"]), "halo_shares": h["shares"].tolist(),
+                "halo_sds": h["sds"].tolist(), "halo_lines": [list(x) for x in h["lines"]], "halo_error": h["error"]}
+        log(f"detector: the sensor's K-fluorescence halo (det-halo) holding {halo['psf_halo']:g}, {len(h['lines'])} "
+            + ("lines by their energy (no threshold: integrating)" if thr is None else f"lines counted above {thr:g} keV")
+            + f", as {len(h['sds'])} Gaussians (encircled energy within {h['error']:.2g})")  # fmt: skip
     voxel, heights = map_layers(map_file)
     z_range = None
     if layer is not None:
@@ -471,6 +485,7 @@ def stage_prepare(
 
     resolved = {"wavelength": wl, "voxel_size": voxel, "dty_step": ystep, "beam_fwhm": fwhm, "convergence": list(convergence), "y0": y0, "profile": beam,
                 "bandwidth": bandwidth, "psf": psf, "psf_wing": None if psf_wing is None else list(psf_wing),
+                **(halo or {}), **({} if blur is None else {"psf_blur": float(blur)}),
                 "sensor": None if sensor is None else list(sensor), "det_shape": list(det_shape), "polarisation": pol,
                 "sig_wavelength": wl * fwhm_to_sigma(bandwidth), "sig_beam": fwhm_to_sigma(fwhm), "tth_max": tth,
                 "n_rows": om.shape[0], "n_frames": om.shape[1], "sample_radius": radius,
@@ -639,16 +654,26 @@ def load_prepare(path: str) -> dict:
                           width_beam_v=r.get("width_beam_v", 0.0), voxel_3d=r.get("voxel_3d", False))  # fmt: skip
     if spatial is not None:
         geom["spatial"] = spatial
+    if r.get("psf_blur") is not None:  # a phosphor's light spread by depth (det-blur)
+        geom["sensor_blur"] = float(r["psf_blur"])
     return {"phases": phases, "names": r["phases"], "cells": cells, "geom": geom, "gonio": gonio, "omega": omega,
             "dty": dty, "det_shape": tuple(r["det_shape"]), "good": good, "pars": pars, "prov": prov}  # fmt: skip
 
 
 def _psf_mix(r: dict) -> tuple | None:
-    """Return a prepare file's point spread as geom "psf_mix" (a core of sd psf and its wing), or None without a wing."""
-    if r.get("psf_wing") is None:
+    """Return a prepare file's point spread as geom "psf_mix" (:func:`anri.fwd.response.psf_mixture`), or None.
+
+    A core and its wing or halo; None for a core alone.
+    """
+    from anri.fwd import response
+
+    if r.get("psf_wing") is not None:
+        share, sd = response.psf_mixture(r["psf"], r["psf_wing"][0], wing=r["psf_wing"][1])
+    elif r.get("psf_halo") is not None:
+        share, sd = response.psf_mixture(r["psf"], r["psf_halo"], halo=(r["halo_shares"], r["halo_sds"]))
+    else:
         return None
-    f, sd = r["psf_wing"]
-    return ((1.0 - f, r["psf"]), (f, sd))
+    return tuple((float(f), float(s)) for f, s in zip(share, sd))
 
 
 # -------------------------------------------------------------------------------------------------------- 2. render

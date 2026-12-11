@@ -763,7 +763,8 @@ def stage_detector(
         msg = (f"hold {hold!r}: comma-separated, of {sorted(detector.HOLD)}" if set(held) - set(detector.HOLD) else
                "one_convergence fits the convergence: it cannot be held too")  # fmt: skip
         raise ValueError(msg)
-    halo = resp.get("fluorescence") is not None  # a phosphor's K-fluorescence halo in place of the wing (det-halo)
+    halo = resp.get("fluorescence") is not None  # the sensor's K-fluorescence halo in place of the wing (det-halo)
+    blur = resp.get("psf_blur") is not None  # a phosphor's light spread by depth (det-blur), fitted from its start
     for h, key in (("bandwidth", "bandwidth"), ("convergence", "convergence"), ("psf", "psf"),
                    ("psf", "psf_halo" if halo else "psf_wing")):  # fmt: skip
         if h in held and resp.get(key) is None:
@@ -828,28 +829,24 @@ def stage_detector(
     psf_w = resp.get("psf_wing") or (0.1, 1.3)
     start = {"bandwidth": (resp.get("bandwidth") or 1e-3) / 2.3548, "ky": conv[0], "kz": conv[1],
              "core": resp.get("psf") or 0.15, "wing": psf_w[1], "fraction": psf_w[0],
-             "length": float(size)}  # fmt: skip
+             "length": float(size), "blur": resp.get("psf_blur") or 1.0}  # fmt: skip
     halo_mix, halo_resolved = None, {}
     if halo:  # the halo's kernel from the sensor (det-halo), as Gaussians the renderer draws (det-psf-mix)
-        if abs(pars["y_size"] - pars["z_size"]) > 1e-9 * pars["y_size"]:
-            msg = f"a halo needs square pixels: y_size {pars['y_size']} and z_size {pars['z_size']} um"
+        if not quasi and resp.get("threshold") is None:
+            msg = "a photon counter's halo needs its lower threshold (the detector's threshold): it decides what counts"
             raise ValueError(msg)
-        if not quasi:
-            msg = "a halo is an integrating detector's (likelihood 'quasi'): a counter's halo needs its threshold"
-            raise ValueError(msg)
-        fl, energy = resp["fluorescence"], 12.398419843320026 / pars["wavelength"]  # keV from angstrom
-        k_lines = tuple((y * e, a) for e, y, a, edge in zip(fl["energy"], fl["yield"], fl["absorption"], fl["edge"])
-                        if edge < energy)  # light by the energy each line carries (det-halo)  # fmt: skip
-        if not k_lines:
-            msg = f"a halo: the beam's {energy:.3f} keV is below every K edge of the sensor ({sorted(set(fl['edge']))} keV)"
-            raise ValueError(msg)
-        a_h, s_h, err_h = detector.halo_mixture(thick, ell, k_lines, pars["y_size"])
+        from anri.fwd import response
+
+        hal = response.sensor_halo(resp, io_params.HC / pars["wavelength"], (pars["y_size"], pars["z_size"]),
+                                   None if quasi else resp["threshold"])  # fmt: skip
+        a_h, s_h, err_h = hal["shares"], hal["sds"], hal["error"]
         halo_mix = (a_h, s_h)
-        halo_resolved = {"halo_lines": [list(x) for x in k_lines], "halo_error": err_h}
+        halo_resolved = {"halo_lines": [list(x) for x in hal["lines"]], "halo_error": err_h}
         start["fraction"] = resp.get("psf_halo") or 0.3
-        log(f"a phosphor's K-fluorescence halo (det-halo): {len(k_lines)} lines in {thick:g} um, primary "
-            f"absorption length {ell:g} um; as {len(a_h)} Gaussians of sd {np.round(s_h, 2).tolist()} px holding "
-            f"{np.round(a_h, 3).tolist()} (encircled energy within {err_h:.2g}), each convolved with the core")
+        log(f"the sensor's K-fluorescence halo (det-halo): {len(hal['lines'])} lines in {thick:g} um, primary "
+            f"absorption length {ell:g} um, " + ("by their energy" if quasi else f"counted above {resp['threshold']:g} keV")
+            + f"; as {len(a_h)} Gaussians of sd {np.round(s_h, 2).tolist()} px holding {np.round(a_h, 3).tolist()} "
+            f"(encircled energy within {err_h:.2g}), each convolved with the core")  # fmt: skip
     if "size" in held:
         log(f"the crystal's edges held at {float(size):g} um (a cube; its orientation fitted)")
     # the spots: raw pixel and frame of each matched peak, slow or fast by its predicted omega spread
@@ -906,7 +903,7 @@ def stage_detector(
               for x, u in zip(groups, use or [None] * len(groups))]  # fmt: skip
         log(label + (f" (variance {ab[0]:.4g} mu + {ab[1]:.4g} ADU^2)" if quasi else ""))
         r = detector.fit_spots(gr, crystal, geom, row, det_shape, start, knots, max_iter, one_convergence, held, log,
-                               box=box, halo=halo_mix)  # fmt: skip
+                               box=box, halo=halo_mix, blur=blur)  # fmt: skip
         r["variance"], r["variance_se"] = ab, (0.0, 0.0)
         if quasi:  # back to ADU: the model, each spot's intensity (per unit of the rendered shape) and background
             for x in r["groups"]:
@@ -957,14 +954,14 @@ def stage_detector(
                 "start": start, "hold": list(held), "optics": resp.get("optics"), "box": box,
                 **({"box_reach": [float(x) for x in reach], "beam_size": list(resp["size"])} if box else {}),
                 **halo_resolved}  # fmt: skip
-    shared = ("bandwidth", "ky", "kz", *detector.psf_names(halo), *(("rod", "size") if box else ("length",)))
+    shared = ("bandwidth", "ky", "kz", *detector.psf_names(halo, blur), *(("rod", "size") if box else ("length",)))
     with h5py.File(out, "w") as hf:
         write_provenance(hf, "detector", source, options, resolved, command)
         for name, r in (("fit", res), ("fit_all", all_fit)):
             gg = hf.create_group(name)
             for k in shared:
                 gg.attrs[k], gg.attrs[k + "_se"], gg.attrs[k + "_se_robust"] = r[k], r[k + "_se"], r[k + "_se_robust"]
-            gg.attrs["names"] = detector.shared_names(box, halo, 1 if box else len(r["knots"]))  # correlation's order
+            gg.attrs["names"] = detector.shared_names(box, halo, 1 if box else len(r["knots"]), blur)  # correlation's order
             if box:
                 gg.attrs["axes"] = r["axes"]
             else:
@@ -993,7 +990,7 @@ def stage_detector(
                         "n_spots_all": all_fit["n_spots"],
                         **({"variance": list(res["variance"]), "variance_se": list(res["variance_se"])} if quasi else {})})  # fmt: skip
     log(f"bandwidth {2.3548 * res['bandwidth']:.3g} FWHM; convergence ({res['ky']:.3g}, {res['kz']:.3g}) rad; point "
-        f"spread core {res['core']:.3f} px, " + (f"halo holding {res['fraction']:.3f}" if halo else
+        f"spread core {res['core']:.3f} px, " + (f"blur {res['blur']:.3f} px, " if blur else "") + (f"halo holding {res['fraction']:.3f}" if halo else
                                                     f"wing {res['wing']:.3f} px holding {res['fraction']:.3f}")
         + f" -> {out}")  # fmt: skip
     write_log(out, lines)
@@ -1273,7 +1270,7 @@ def _response_groups(detector_file: str, prov: dict, start: dict, detector: str 
     """
     from anri.io import params
 
-    from .detector import SHARED
+    from .detector import SHARED, psf_names
 
     r = prov["resolved"]
     detector = detector or r.get("detector")
@@ -1289,7 +1286,7 @@ def _response_groups(detector_file: str, prov: dict, start: dict, detector: str 
         a = dict(h["fit"].attrs)
         order = [str(x) for x in a["names"]] if "names" in a else list(SHARED)  # a file from before names: no halo
         corr = np.asarray(h["fit/correlation"]) if "correlation" in h["fit"] else np.eye(len(order))
-    halo = "wing" not in order
+    halo, blur = "wing" not in order, "blur" in order
 
     def sub(names: list) -> list | None:
         i = [order.index(n) for n in names]
@@ -1304,10 +1301,10 @@ def _response_groups(detector_file: str, prov: dict, start: dict, detector: str 
         "convergence": (f"optics.{optics}", {"convergence": params.quantity(
             [float(a["ky"]), float(a["kz"])], "rad", "fitted", [float(a["ky_se"]), float(a["kz_se"])])}, ["ky", "kz"]),
         "psf": (f"{det}.psf", {key: params.quantity(float(a[k]), u, "fitted", float(a[k + "_se"]))
-                               for key, k, u in ((("core", "core", "px"), ("halo", "fraction", "1")) if halo else
-                                                 (("core", "core", "px"), ("wing", "wing", "px"),
-                                                  ("fraction", "fraction", "1")))},
-                ["core", "fraction"] if halo else ["core", "wing", "fraction"]),
+                               for key, k, u in (("core", "core", "px"), *((("blur", "blur", "px"),) if blur else ()),
+                                                 *((("halo", "fraction", "1"),) if halo else
+                                                   (("wing", "wing", "px"), ("fraction", "fraction", "1"))))},
+                list(psf_names(halo, blur))),
     }  # fmt: skip
     hold = [f for f in hold if f in families]  # "size" held the crystal, not the instrument
     groups = [{"name": t, "quantities": qs, "correlation": sub(c)} for f, (t, qs, c) in families.items() if f not in hold]

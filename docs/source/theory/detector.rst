@@ -272,7 +272,7 @@ unit area at :math:`r` is
     \qquad
     h(r) = \frac{\sum_l w_l \int_0^T p(z)\, k_l(r \mid z)\, dz}
                 {\sum_l w_l \int_0^T p(z) \left(1 - \tfrac{1}{2} E_2(\mu_l z) - \tfrac{1}{2} E_2(\mu_l (T - z))\right) dz},
-    \qquad w_l = y_l E_l,
+    \qquad w_l = y_l E_l \ \text{(integrating)}, \quad w_l = y_l\,[E_l \ge E_t] \ \text{(counting)},
 
 with :math:`E_2(x) = \int_1^\infty e^{-xt} t^{-2}\, dt`. The second line is the share of a line's photons absorbed in the
 screen: half go down, half up, and :math:`\tfrac{1}{2}(1 - E_2(\mu_l d))` of a hemisphere is absorbed within a depth
@@ -280,10 +280,11 @@ screen: half go down, half up, and :math:`\tfrac{1}{2}(1 - E_2(\mu_l d))` of a h
 
 **Proof:** ``tests/theory/test_detector.py::test_halo_substitution`` (the change of variable),
 ``tests/theory/test_detector.py::test_halo_escape`` (the absorbed share, through :math:`E_2`),
-``tests/theory/test_detector.py::test_halo_code`` (:func:`anri.calib.detector.halo_kernel` against the double integral
+``tests/theory/test_detector.py::test_line_weights_code`` (the weights, exactly),
+``tests/theory/test_detector.py::test_halo_code`` (:func:`anri.fwd.response.halo_kernel` against the double integral
 in 30 digits).
 
-**Code:** :func:`anri.calib.detector.halo_kernel`.
+**Code:** :func:`anri.fwd.response.halo_kernel`, :func:`anri.fwd.response.line_weights`.
 
 The point spread is the core, with the halo's light
 around it, each blurred by the core (the light's spread in the screen and the taper's):
@@ -300,12 +301,14 @@ it as a mixture (:eq:`det-psf-mix`, :eq:`det-psf`).
 
 **Definition:** for the mixture: the halo convolved with the core (:eq:`det-psf`), and :math:`h` fitted.
 
-**Code:** :func:`anri.calib.detector.halo_mixture`, ``anri.calib.detector._model_chunk``.
+**Proof:** ``tests/theory/test_detector.py::test_psf_mixture_code`` (the variances added, the shares).
+
+**Code:** :func:`anri.fwd.response.halo_mixture`, :func:`anri.fwd.response.psf_mixture`.
 
 **Measured:** Gauss-Legendre quadrature with 48 nodes in :math:`z` and :math:`\phi` is within :math:`4 \times 10^{-8}`
 (relative) of the double integral at 0.01 to 20 pixels for the Frelon's screen (73 µm at 6.6 g/cm³, 54 keV). The
 mixture's encircled energy is within 0.01 of the halo's at every radius from 0.005 to 100 pixels
-(:func:`anri.calib.detector.halo_mixture` returns the difference; the detector stage logs it). Its sds are fixed, its
+(:func:`anri.fwd.response.halo_mixture` returns the difference; the stages log it). Its sds are fixed, its
 shares non-negative: a fit by non-negative least squares, not an identity.
 
 Assumptions, each a bound on what it leaves out:
@@ -313,14 +316,17 @@ Assumptions, each a bound on what it leaves out:
 - **Normal incidence.** A photon at :math:`2\theta` from the normal goes :math:`1/\cos 2\theta` further for the same depth:
   within 3.5 % in :math:`\mu` up to 15°. The halo around the stopping point is unchanged; where it stops along the
   ray is the sensor's parallax (:ref:`theory_detector_sensor`).
-- **Light in proportion to the energy absorbed**, wherever in the screen, so :math:`w_l = y_l E_l`. Weights
-  common to every line (the share of photons absorbed by a K shell, the K edge's jump) go into :math:`f`.
+- **An integrating detector records the energy absorbed**, wherever in the sensor, so :math:`w_l = y_l E_l`; a photon
+  counter counts a K photon where it is absorbed if it reaches the threshold (:eq:`det-threshold`), so
+  :math:`w_l = y_l [E_l \ge E_t]`. Weights common to every line (the share of photons absorbed by a K shell, the K
+  edge's jump, and for a counter the primary pixel's own count, :math:`[E - E_l \ge E_t]`) go into :math:`f`.
 - **One core at both sites.** A K photon absorbed deeper makes light that spreads differently on its way to the taper:
   the halo's light is blurred by the core of the incident light.
 - **Only K lines leave.** L lines (6-8 keV) stop within a few µm, inside the core; Compton scattering and the
   photoelectron's range (a few µm at 4 keV) too.
-- **Integrating only.** A photon counter counts by the thresholds instead (:eq:`det-threshold`); the stage refuses a
-  halo with its Poisson likelihood.
+- **One kernel for every sensor.** The same physics makes the Frelon's Gd halo and the Eiger's Cd and Te halo
+  (:eq:`det-threshold`'s wing); the sensor's lines are the detector's parameters (``fluorescence_*``), its threshold
+  decides which count.
 
 Predicted for the Frelon at 54 keV, by Monte Carlo over the same model: 0.29 of the light in the halo, its encircled
 energy reaching a half at 1.2 pixels and 90 % at 6.5 pixels. The fitted :math:`f` measures it.
@@ -410,6 +416,45 @@ distortion absorbs it too.
 
 **Proof:** ``tests/theory/test_detector.py::test_sensor_mean_shift`` (the series; the exponential's mean :math:`1/\mu`;
 the number).
+
+.. _theory_detector_blur:
+
+A phosphor's light spread with depth
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+A phosphor screen makes light where the photon stops, and the light spreads sideways on its way out to the optics
+behind the screen (the Frelon's fibre-optic taper): light made far from that face spreads more than light made close
+to it. The incident face is :math:`z = 0`, the output face :math:`z = T`. **Anri's choice** (no measurement of the
+screen's own spread was at hand): the light made at depth :math:`z` spreads as a Gaussian of sd :math:`\beta (T - z)/T`
+in pixels, :math:`\beta` the spread of light made at the incident face. Within each slice of the sensor's kernel
+(:eq:`det-slices`) the spread's variance is replaced by its mean over the slice. With the slice's path :math:`\ell`
+having mean :math:`m_k` and variance :math:`v_k` (in µm, scale :math:`1/\mu`, cut :math:`T/\cos\phi`), and depth
+:math:`z = \ell\cos\phi`:
+
+.. math::
+    :label: det-blur
+
+    w_k = \frac{\beta^2}{T^2}\,\mathrm{E}\!\left[(T - z)^2 \mid k\right]
+        = \frac{\beta^2}{T^2}\left[(T - m_k\cos\phi)^2 + v_k\cos^2\phi\right],
+    \qquad
+    \frac{1}{n}\sum_k N\!\left(\vec{\mu} + r_k\hat{u},\ \matr{\Sigma} + v_k L^2\hat{u}\hat{u}^T + w_k \matr{I}\right),
+
+where :math:`L` is pixels per µm of path (:eq:`det-sensor`, :math:`r_k = L m_k` less the mean) and :math:`\matr{I}`
+is the identity on the ideal detector's pixels (raw pixels: :math:`\matr{A}^{-1}\matr{A}^{-T}`, :eq:`det-spatial`).
+The window is placed for the mixture's covariance, :math:`\matr{\Sigma} + \operatorname{Var}(x)\,\hat{u}\hat{u}^T +
+\bar{w}\matr{I}`. The core :math:`\sigma_c` of the point spread is then what does not depend on depth: the optics, the
+CCD, and the incident beam's own convergence.
+
+**Proof:** ``tests/theory/test_detector.py::test_blur_moments`` (the second moment of :math:`T - \ell\cos\phi`),
+``tests/theory/test_detector.py::test_blur_code`` (:func:`anri.fwd.render._sensor_kernel` against the truncated
+exponential's slices integrated in 30 digits).
+
+**Code:** ``anri.fwd.render._sensor_kernel`` (geom "sensor_blur"), :func:`anri.fwd.render.render_peaks`.
+
+Assumptions: the spread is linear in the distance to the output face (a cone of light; diffusion in a powder screen
+gives a shape of its own, not a Gaussian, at each depth); it is Gaussian within a slice, so with :math:`n = 4` slices
+the kernel's cusp is drawn by 4 Gaussians; and a K photon's light (:eq:`det-halo-psf`) spreads as that of the photon
+that made it. The fitted :math:`\beta` measures the screen together with these choices.
 
 .. _theory_detector_spatial:
 

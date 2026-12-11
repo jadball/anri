@@ -678,6 +678,45 @@ class TestParameterFile(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "give polarisation"):
                 sim.stages.stage_prepare(map_file, path, os.path.join(tmp, "d_prepare.h5"), **ROLES, **quiet)
 
+    def test_halo_and_blur_from_tables(self):
+        """A sensor's K lines and the psf's halo and blur reach the renderer's geometry through the shared response
+        (anri.fwd.response), the lines weighted by the counter's threshold, or by their energy without one."""
+        from anri.fwd import response
+        from anri.io import params
+
+        det = params.detector_table(PARS, (2162, 2068), "set")
+        det["psf"] = {"core": params.quantity(0.29, "px"), "halo": params.quantity(0.2, "1"),
+                      "blur": params.quantity(0.4, "px")}  # fmt: skip
+        det["sensor"] = {"thickness": params.quantity(750.0, "um"), "absorption": params.quantity(111.0, "um"),
+                         "fluorescence_energy": params.quantity([23.17, 27.47], "keV"),
+                         "fluorescence_yield": params.quantity([0.7, 0.75], "1"),
+                         "fluorescence_absorption": params.quantity([119.0, 62.0], "um"),
+                         "fluorescence_edge": params.quantity([26.711, 31.814], "keV")}  # fmt: skip
+        energy = params.HC / PARS["wavelength"]
+        det["threshold"] = params.quantity(24.0, "keV")  # Cd K alpha below it, Te K alpha above
+        beam = {"wavelength": params.quantity(PARS["wavelength"], "angstrom"), "bandwidth": params.quantity(3e-4, "1"),
+                "profile": "gaussian", "fwhm": params.quantity(8.0, "um"), "polarisation": params.quantity(0.98, "1")}  # fmt: skip
+        tables = {"gonio": {"instrument": "ESRF_ID11_NSCOPE", "omega": "rot", "dty": "dty"}, "beam": beam,
+                  "optics": {"si_lens": {"convergence": params.quantity([1e-4, 1e-4], "rad")}},
+                  "detector": {"eiger": det}}  # fmt: skip
+        quiet = {"omega_step": 2.0, "dty_step": 8.0, "margin": 0.25, "absorption": False, "log": lambda m: None}
+        self.assertGreater(energy, 31.814)  # both lines made
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "block.toml")
+            map_file = two_phase_map(tmp)
+            for name, thr, weights in (("counter", True, [0.75]), ("integrating", False, [0.7 * 23.17, 0.75 * 27.47])):
+                if not thr:
+                    del det["threshold"]
+                with open(path, "w") as f:
+                    f.write(params.dumps_tables(tables))
+                prep = sim.stages.stage_prepare(map_file, path, os.path.join(tmp, f"{name}_prepare.h5"), **ROLES, **quiet)
+                r = anri.io.provenance.read_provenance(prep)["resolved"]
+                self.assertEqual([w for w, _ in r["halo_lines"]], weights, name)
+                geom = sim.stages.load_prepare(prep)["geom"]
+                share, sd = response.psf_mixture(0.29, 0.2, halo=(r["halo_shares"], r["halo_sds"]))
+                np.testing.assert_array_equal(np.asarray(geom["psf_mix"]), np.stack([share, sd], 1), name)
+                self.assertEqual(geom["sensor_blur"], 0.4)
+
 
 if __name__ == "__main__":
     unittest.main()

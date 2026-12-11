@@ -266,7 +266,8 @@ def test_sensor_kernel_code():
     mu_abs, thick = 1.0 / 111.0, 750.0
     with float64():
         geom = {**_geom(), "sensor": (mu_abs, thick)}
-        r, v, u = (np.asarray(y) for y in _sensor_kernel(jnp.array([300.0, 450.0]), geom))
+        r, v, u, w = (np.asarray(y) for y in _sensor_kernel(jnp.array([300.0, 450.0]), geom))
+    assert np.all(w == 0)  # no blur without geom "sensor_blur"
     px = sp.Integer(75)
     p = sp.Matrix([150000, 1000 * 75, 1000 * 75]) + 300 * sp.Matrix([0, 0, -75]) + 450 * sp.Matrix([0, -75, 0])
     k = p / sp.sqrt(p.dot(p))
@@ -295,6 +296,49 @@ def test_sensor_kernel_code():
     np.testing.assert_allclose(u, e_u, rtol=0, atol=1e4 * EPS)
     np.testing.assert_allclose(r, e_r, rtol=0, atol=1e4 * EPS * max(abs(x) for x in e_r))
     np.testing.assert_allclose(v, e_v, rtol=0, atol=1e4 * EPS * max(e_v))
+
+
+def test_blur_moments():
+    """det-blur: the second moment of the distance to the output face, T - l cos(phi), over a slice of the path l
+    of mean m and variance v, is (T - m cos(phi))^2 + v cos(phi)^2."""
+    T, c, m, v, l = sp.symbols("T c m v l", real=True)
+    # E[(T - c l)^2] = T^2 - 2 T c E[l] + c^2 E[l^2], with E[l] = m, E[l^2] = v + m^2
+    expanded = sp.expand((T - c * l) ** 2)
+    moment = expanded.coeff(l, 0) + expanded.coeff(l, 1) * m + expanded.coeff(l, 2) * (v + m**2)
+    assert is_zero(moment - ((T - m * c) ** 2 + v * c**2))
+
+
+def test_blur_code():
+    """_sensor_kernel's isotropic variances w against det-blur: beta^2 / T^2 times each equal-probability slice's mean
+    of (T - l cos(phi))^2, the truncated exponential integrated over the slice in 30 digits (its quantiles solved
+    directly, not by the code's closed form)."""
+    mu_abs, thick, beta = 1.0 / 117.9, 73.0, 2.5
+    with float64():
+        geom = {**_geom(), "sensor": (mu_abs, thick), "sensor_blur": beta}
+        w = np.asarray(_sensor_kernel(jnp.array([300.0, 450.0]), geom)[3])
+    p = sp.Matrix([150000, 1000 * 75, 1000 * 75]) + 300 * sp.Matrix([0, 0, -75]) + 450 * sp.Matrix([0, -75, 0])
+    cos_phi = mpmath.mpf(str(sp.N(sp.Abs(p[0]) / sp.sqrt(p.dot(p)), 40)))  # the normal is +x (test_sensor_kernel_code)
+    with mpmath.workdps(30):
+        mu, T, b = mpmath.mpf(1) / mpmath.mpf("117.9"), mpmath.mpf(73), mpmath.mpf("2.5")
+        cut = T / cos_phi
+        mass = 1 - mpmath.exp(-mu * cut)
+
+        def cdf(x):
+            return (1 - mpmath.exp(-mu * x)) / mass
+
+        edges = [mpmath.mpf(0)] + [mpmath.findroot(lambda x, q=q: cdf(x) - q, cut * q) for q in (0.25, 0.5, 0.75)]
+        edges.append(cut)
+        def dens(x):
+            return mu * mpmath.exp(-mu * x) / mass
+
+        expected = []
+        for lo, hi in zip(edges[:-1], edges[1:]):
+            share = mpmath.quad(dens, [lo, hi])
+            assert abs(share - mpmath.mpf(1) / 4) < mpmath.mpf(10) ** -25
+            moment = mpmath.quad(lambda x: dens(x) * (T - x * cos_phi) ** 2, [lo, hi]) / share
+            expected.append(float(b**2 / T**2 * moment))
+    # as test_sensor_kernel_code: the slices' closed form cancels by m2 / var < 20, then O(1) operations: 1e4 ulps
+    np.testing.assert_allclose(w, expected, rtol=0, atol=1e4 * EPS * max(expected))
 
 
 def test_sensor_mean_shift():
@@ -514,6 +558,39 @@ def test_halo_escape():
         assert abs(plane / share - 1) < mpmath.mpf(10) ** -20
 
 
+def test_line_weights_code():
+    """line_weights against det-halo's weights, exactly: an integrating detector's lines by yield times energy, a
+    counter's by yield where the line reaches the threshold (det-threshold), and only lines whose edge is below the
+    photon. CdTe at 54.25 keV with the threshold at half: Te's lines counted, Cd's not (the table of det-threshold)."""
+    from anri.fwd.response import line_weights
+
+    cdte = {"energy": (23.17, 26.09, 27.47, 31.00), "yield": (0.5, 0.25, 0.5, 0.125), "absorption": (119.0, 163.0, 62.0, 85.0),
+            "edge": (26.711, 26.711, 31.814, 31.814)}  # fmt: skip
+    assert line_weights(cdte, 54.25) == ((0.5 * 23.17, 119.0), (0.25 * 26.09, 163.0), (0.5 * 27.47, 62.0),
+                                         (0.125 * 31.00, 85.0))  # fmt: skip
+    assert line_weights(cdte, 54.25, 54.25 / 2) == ((0.5, 62.0), (0.125, 85.0))
+    assert line_weights(cdte, 43.5, 43.5 / 2) == ((0.5, 119.0), (0.25, 163.0), (0.5, 62.0), (0.125, 85.0))
+    assert line_weights(cdte, 72.0, 36.0) == ()
+    assert line_weights(cdte, 30.0) == ((0.5 * 23.17, 119.0), (0.25 * 26.09, 163.0))  # below Te's edge
+
+
+def test_psf_mixture_code():
+    """psf_mixture against det-halo-psf and det-psf: the halo's Gaussians convolved with the core add their variances,
+    shares f a_m after the core's 1 - f; a wing as det-psf-mix. Each value a few operations: 4 ulps."""
+    from anri.fwd.response import psf_mixture
+
+    with float64():
+        share, sd = (np.asarray(x) for x in psf_mixture(0.7, 0.3, halo=([0.25, 0.75], [0.4, 3.2])))
+        w_share, w_sd = (np.asarray(x) for x in psf_mixture(0.2, 0.28, wing=1.3))
+        c_share, c_sd = (np.asarray(x) for x in psf_mixture(0.2, 0.0))
+    np.testing.assert_allclose(share, [0.7, 0.3 * 0.25, 0.3 * 0.75], rtol=4 * EPS, atol=0)
+    np.testing.assert_allclose(sd, [0.7, np.sqrt(0.49 + 0.16), np.sqrt(0.49 + 10.24)], rtol=4 * EPS, atol=0)
+    np.testing.assert_allclose(w_share, [0.72, 0.28], rtol=4 * EPS, atol=0)
+    np.testing.assert_array_equal(w_sd, [0.2, 1.3])
+    np.testing.assert_array_equal(c_share, [1.0])
+    np.testing.assert_array_equal(c_sd, [0.2])
+
+
 def _halo_reference(r: float, T: float, primary: float, lines: tuple) -> float:
     """The halo h(r) of det-halo in 30 digits, from the depth integral in z' (not the angle form the code uses)."""
     with mpmath.workdps(30):
@@ -541,7 +618,7 @@ def _halo_reference(r: float, T: float, primary: float, lines: tuple) -> float:
 def test_halo_code():
     """halo_kernel (Gauss-Legendre in z and phi) against det-halo's double integral, for two lines. Its tolerance is
     the quadrature's measured bound on the page (4e-8 relative at 0.01 to 20 pixels), not rounding."""
-    from anri.calib.detector import halo_kernel
+    from anri.fwd.response import halo_kernel
 
     T, primary, lines = 73.0, 117.9, ((0.7450 * 42.9, 310.0), (0.1484 * 48.6, 431.0))  # the Frelon's P43, um
     for r in (0.5, 46.2, 400.0):

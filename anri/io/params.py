@@ -1154,7 +1154,7 @@ def response(tables: dict, name: str | None = None) -> dict:
             "shape": None if "shape" not in det else tuple(int(x) for x in det["shape"]),
             "sensor": sensor_um, "threshold": get(det, "threshold", "keV"),
             "upper_threshold": get(det, "upper_threshold", "keV"), "psf": get(psf, "core", "px"),
-            "psf_wing": wing, "psf_halo": get(psf, "halo", "1"), "fluorescence": lines, "max_rate": get(det, "max_rate", "1/s"), "max_value": get(det, "max_value", "ADU")}  # fmt: skip
+            "psf_wing": wing, "psf_halo": get(psf, "halo", "1"), "psf_blur": get(psf, "blur", "px"), "fluorescence": lines, "max_rate": get(det, "max_rate", "1/s"), "max_value": get(det, "max_value", "ADU")}  # fmt: skip
 
 
 def given(name: str, option: T | None, file: dict, log: Callable | None = None) -> T:

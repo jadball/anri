@@ -508,7 +508,9 @@ def _sensor_kernel(mu: jax.Array, geom: dict) -> tuple:
     -------
     tuple
         Offsets r [SENSOR_SLICES] and variances v [SENSOR_SLICES] (pixels, along u) of the kernel's slices, the mean
-        removed, and the unit direction u [2] (slow, fast). The mean shift (mean depth x tan(phi)) is left out: a
+        removed, the unit direction u [2] (slow, fast), and each slice's isotropic variance w [SENSOR_SLICES]
+        (pixels^2): with geom "sensor_blur" (beta, pixels: the sd of light made at the incident face), a phosphor's
+        light spread by depth (:eq:`det-blur`), else zero. The mean shift (mean depth x tan(phi)) is left out: a
         geometry calibrated on spots or rings measured with this sensor already holds it. For a detector normal to the
         beam it equals moving the detector back by the mean depth only to first order in phi: they differ by
         (sin phi - tan phi) / mu (theory page, detector; -0.3 um at 2theta = 10 deg and 1 / mu = 111 um).
@@ -528,7 +530,11 @@ def _sensor_kernel(mu: jax.Array, geom: dict) -> tuple:
     u = d_pix / jnp.maximum(L, 1e-12)
     mu_abs, thick = geom["sensor"][0], geom["sensor"][1]
     r, v = exponential_slices(L / mu_abs, L * thick / jnp.maximum(cos_phi, 1e-6), SENSOR_SLICES)
-    return r - jnp.mean(r), v, u
+    w = jnp.zeros_like(v)
+    if "sensor_blur" in geom:  # light spreading on its way to the output face, by depth (det-blur)
+        m_l, v_l = exponential_slices(1 / mu_abs, thick / jnp.maximum(cos_phi, 1e-6), SENSOR_SLICES)  # path, um
+        w = (geom["sensor_blur"] / thick) ** 2 * ((thick - m_l * cos_phi) ** 2 + v_l * cos_phi**2)
+    return r - jnp.mean(r), v, u, w
 
 
 NEWTON_STEPS = 3  # for the inverse distortion (:func:`_undistort`)
@@ -595,24 +601,27 @@ def _sensor_cells(
         shape = _map_shape(shape, Ainv)
     if "sensor" not in geom:
         return _window_cells(mu, shape, org, row, window, det_shape)
-    r, v, u = _sensor_kernel(mu_det, geom)  # on the ideal detector (corrected pixels)
+    r, v, u, w = _sensor_kernel(mu_det, geom)  # on the ideal detector (corrected pixels)
+    iso = jnp.eye(2, dtype=u.dtype)  # the identity on the ideal detector (det-blur)
     if Ainv is not None:
         u = Ainv @ u  # the kernel's direction in raw pixels (no longer of unit length: r u and v u u^T stay right)
+        iso = Ainv @ Ainv.T
     ss, ff, oo, sf, so, fo = shape
 
-    def widened(var: jax.Array) -> tuple:
-        return (ss + var * u[0] ** 2, ff + var * u[1] ** 2, oo, sf + var * u[0] * u[1], so, fo)
+    def widened(var: jax.Array, wk: jax.Array) -> tuple:
+        return (ss + var * u[0] ** 2 + wk * iso[0, 0], ff + var * u[1] ** 2 + wk * iso[1, 1], oo,
+                sf + var * u[0] * u[1] + wk * iso[0, 1], so, fo)  # fmt: skip
 
-    out = _window_cells(mu, widened(jnp.mean(v + r**2)), org, row, window, det_shape)
+    out = _window_cells(mu, widened(jnp.mean(v + r**2), jnp.mean(w)), org, row, window, det_shape)
 
-    def slice_cells(rk: jax.Array, vk: jax.Array) -> tuple:
+    def slice_cells(rk: jax.Array, vk: jax.Array, wk: jax.Array) -> tuple:
         mk = jnp.stack([mu[0] + rk * u[0], mu[1] + rk * u[1], mu[2]])
-        cells = _window_cells(mk, widened(vk), out[7], row, window, det_shape)
+        cells = _window_cells(mk, widened(vk, wk), out[7], row, window, det_shape)
         return cells[0], cells[8][1], cells[8][2]
 
     # a mixture over one window: cells and faces add, each face's decay is the largest. Batched over the slices, not
     # a Python loop: one copy of the window's code in the compiled program instead of SENSOR_SLICES
-    frac, per_frame, decay = jax.vmap(slice_cells)(r, v)
+    frac, per_frame, decay = jax.vmap(slice_cells)(r, v, w)
     frac, per_frame, decay = frac.sum(0) / SENSOR_SLICES, per_frame.sum(0) / SENSOR_SLICES, decay.max(0)
     return (frac, *out[1:8], (out[8][0], per_frame, decay))  # omega is not changed: its faces are the window's
 
@@ -2076,6 +2085,8 @@ def render_row(
         "sensor", (attenuation coefficient, thickness) of a thick sensor in the lab's length units (e.g. 1 / um, um):
         each spot smeared outward by where its photons stop (:func:`_sensor_kernel`; the mean shift left to the
         calibration; SENSOR_SLICES renders of each window),
+        "sensor_blur", with "sensor": a phosphor's light spread by depth, the sd (pixels) of light made at the
+        incident face, linear in the distance to the output face (:eq:`det-blur`),
         "spatial", (dx, dy) [n_slow, n_fast] detector distortion maps (:func:`anri.io.imaged11.read_spatial`): the
         peaks are rendered on the raw pixels, each through the local inverse of the distortion (:func:`_undistort`),
         as a measured detector records them, and
