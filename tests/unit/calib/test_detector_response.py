@@ -83,6 +83,13 @@ class TestRate(unittest.TestCase):
         rate = detector.peak_rate(lam, np.array([1.0]), np.array([0.01]), 0.002, 0.05)
         np.testing.assert_allclose(float(rate[0]), 40.0 / (np.sqrt(2 * np.pi) * 0.01 * 0.002 / 0.05), rtol=4 * np.finfo(float).eps)
 
+    def test_dark_model_has_no_rate(self):
+        """det-rate: a spot whose model is at its background (rate 0), below it or not finite is left out, not used."""
+        rate = np.array([1e6, 2e7, 0.0, -3.0, np.nan, np.inf])
+        use, none = detector.below_rate(rate, 1e7)
+        np.testing.assert_array_equal(use, [True, False, False, False, False, False])
+        np.testing.assert_array_equal(none, [False, False, True, True, True, True])
+
 
 class TestOmegaSpread(unittest.TestCase):
     def test_spread_grows_with_the_bandwidth(self):

@@ -818,9 +818,11 @@ def stage_detector(
         s_om = detector.omega_spread(ubi, centre, gr["hkl"], gr["branch"], geom, dty, all_fit["bandwidth"],
                                      all_fit["ky"], all_fit["kz"])  # fmt: skip
         rates.append(detector.peak_rate(res["lam"], res["spots"][:, 1], s_om, exposure, step))
-    use = [r < max_rate for r in rates]
+    cut = [detector.below_rate(r, max_rate) for r in rates]
+    use = [u for u, _ in cut]
+    no_rate = sum(int(n.sum()) for _, n in cut)
     log(f"predicted peak rates: {sum(int(u.sum()) for u in use)} of {sum(len(u) for u in use)} spots below "
-        f"{max_rate:.3g} counts/s")  # fmt: skip
+        f"{max_rate:.3g} counts/s; {no_rate} left out with no prediction (their model leaves the window dark)")  # fmt: skip
     res = fit(use, "below max_rate")
     resolved = {"dataset_file": prov["resolved"]["dataset_file"], "masterfile": ds["masterfile"], "scan": scan,
                 "parfile": parfile, "detector": g["detector"], "detector_mask": files["mask"],
@@ -847,7 +849,7 @@ def stage_detector(
             wg["lam"] = np.where(np.isfinite(b["lam"]), b["lam"], a["lam"]).astype(np.float32)
     write_results(out, {**{k: res[k] for k in detector.SHARED}, **{f"{k}_se": res[f"{k}_se"] for k in detector.SHARED},
                         "bandwidth_fwhm": 2.3548 * res["bandwidth"], "n_spots": res["n_spots"],
-                        "n_spots_all": all_fit["n_spots"]})  # fmt: skip
+                        "n_spots_all": all_fit["n_spots"], "n_no_rate": no_rate})  # fmt: skip
     log(f"bandwidth {2.3548 * res['bandwidth']:.3g} FWHM; convergence ({res['ky']:.3g}, {res['kz']:.3g}) rad; point "
         f"spread core {res['core']:.3f} px, wing {res['wing']:.3f} px holding {res['fraction']:.3f} -> {out}")  # fmt: skip
     write_log(out, lines)

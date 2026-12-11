@@ -763,7 +763,10 @@ understates it.
 
 **Anri's rule:** the stage fits every spot, predicts :math:`n_j`, then fits again the spots with :math:`n_j` below
 the detector's ``max_rate`` (its counter's linear range, :ref:`theory_detector_counting`; no default) and reports
-both. The second is the result. A spot is never dropped for its fit's misfit or for what it measured.
+both. The second is the result. A spot is never dropped for its fit's misfit or for what it measured, with one
+exception: a spot whose model leaves its window dark (:math:`C_j \le 0`, the model at or below its background
+everywhere, or not finite) has no prediction, :math:`n_j \le 0` saying nothing about its rate, and its data may be
+among the brightest. It is left out of the second fit, and the stage logs how many were.
 
 **Code:** :func:`anri.calib.detector.peak_rate`.
 

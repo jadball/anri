@@ -409,6 +409,17 @@ def peak_rate(lam: np.ndarray, background: np.ndarray, sig_omega: np.ndarray, ex
     return C / (np.sqrt(2 * np.pi) * sig_t)
 
 
+def below_rate(rate: np.ndarray, max_rate: float) -> tuple:
+    """Choose the spots the detector stage fits again: those with a prediction (:eq:`det-rate`) below max_rate.
+
+    Returns ``(use, none)``: ``use`` the spots whose predicted rate is positive, finite and below ``max_rate``,
+    ``none`` those with no prediction (the model leaves the window dark: a rate at or below zero, or not finite).
+    """
+    rate = np.asarray(rate, float)
+    none = ~(np.isfinite(rate) & (rate > 0))
+    return ~none & (rate < max_rate), none
+
+
 def omega_spread(ubi: np.ndarray, centre: np.ndarray, hkl: np.ndarray, branch: np.ndarray, geom: dict, dty: float,
                  bandwidth: float, ky: float, kz: float) -> np.ndarray:  # fmt: skip
     """Each spot's omega standard deviation (degrees) from the beam's spreads (:func:`anri.fwd.render._peak_cov`)."""

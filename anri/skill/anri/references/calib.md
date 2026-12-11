@@ -44,7 +44,8 @@ crystal's path length along the beam at each omega (any shape) to every isolated
 detector's `sensor`: absorption length and thickness, needed: the fit cannot tell it from the crystal's length) and
 the counter's linear range (the detector's `max_rate`, or `--max-rate`), and takes the crystal's orientation spread as
 zero. It fits all spots, then again those whose predicted instantaneous peak rate is below `max_rate`: the second is
-the result. `python -m anri.calib params <..._detector.h5> <out.toml>` writes the bandwidth to the beam, the
+the result. A spot whose first-fit model leaves its window dark has no prediction and is left out (the log and
+`n_no_rate` count them): many such spots mean the start's path length or geometry misses those windows. `python -m anri.calib params <..._detector.h5> <out.toml>` writes the bandwidth to the beam, the
 convergence to the lens's `[optics.<name>]` and the point spread to the detector's `psf`, each into its tier's file.
 `--hold psf,bandwidth` (any of `psf`, `bandwidth`, `convergence`) holds those at the parameter file's values and fits
 the rest: the way to share them between two lenses at one energy (below).
