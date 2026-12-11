@@ -6,6 +6,7 @@ times faster.
 """
 
 import math
+from collections.abc import Callable
 from contextlib import AbstractContextManager
 from typing import Any
 
@@ -131,20 +132,70 @@ def inv3(m: jax.Array) -> jax.Array:
     return adj / det[..., None, None]
 
 
+def _barrier_rules() -> None:
+    """Give ``optimization_barrier`` the batching, JVP and transpose rules JAX added after 0.4.35, where missing.
+
+    Each applies the barrier to what it is given (the batched values, the tangents, the cotangents), as later JAX does:
+    the barrier is the identity, so each rule is exact. Without them, ``vmap`` or ``jacfwd`` through the barrier raises
+    NotImplementedError on JAX 0.4.35, and dropping the barrier there brought back a 20-minute XLA:GPU compile. Which
+    are missing is found by tracing each transformation abstractly (no computation), never assumed from a version.
+    """
+    barrier = jax.lax.optimization_barrier
+    x = jax.ShapeDtypeStruct((2,), jnp.float32)
+
+    def works(f: Callable) -> bool:
+        try:
+            jax.eval_shape(f, x)
+        except NotImplementedError:
+            return False
+        return True
+
+    need = {"batch": not works(jax.vmap(barrier)), "jvp": not works(lambda t: jax.jvp(barrier, (t,), (t,)))}
+    if not any(need.values()) and works(jax.grad(lambda t: barrier(t).sum())):
+        return
+    try:
+        from jax._src.interpreters import ad, batching
+        from jax._src.lax import lax as _lax
+    except ImportError:
+        return
+    p = getattr(_lax, "optimization_barrier_p", None)
+    if p is None:
+        return
+
+    def nonzero(xs: list) -> list:
+        nz = [not isinstance(x, ad.Zero) for x in xs]
+        out = iter(p.bind(*[x for x, z in zip(xs, nz) if z])) if any(nz) else iter(())
+        return [next(out) if z else x for x, z in zip(xs, nz)]
+
+    if need["batch"]:
+        batching.primitive_batchers[p] = lambda args, dims, **kw: (p.bind(*args, **kw), dims)
+    if need["jvp"]:
+        ad.primitive_jvps[p] = lambda primals, tangents: (p.bind(*primals), nonzero(list(tangents)))
+    if not works(jax.grad(lambda t: barrier(t).sum())):
+        ad.primitive_transposes[p] = lambda cts, *args: nonzero(list(cts))
+
+
+_RULES: list = []  # registered once, on the first call (not at import: no JAX work at import time)
+
+
 def fusion_barrier(x: Any) -> Any:  # noqa: ANN401
     """Return x (an array or a tuple of arrays) unchanged, as arrays XLA may not fuse into the kernels that use them.
 
     ``jax.lax.optimization_barrier``: XLA:GPU's priority fusion otherwise copies a long chain that many kernels use
     into each of them, and its compile time grows with the copies. No value changes. Older JAX (e.g. 0.4.30) has no
-    public barrier, and some later versions (0.4.35) have no rule to batch it (``vmap`` raises NotImplementedError while
-    tracing): there x is returned as it is, which changes only how the program is split into kernels.
+    public barrier: there x is returned as it is, which changes only how the program is split into kernels. JAX 0.4.35
+    has one with no rule to batch or differentiate it: those rules are added (:func:`_barrier_rules`), and should that
+    fail, x is returned as it is.
     """
     barrier = getattr(jax.lax, "optimization_barrier", None)
     if barrier is None:
         return x
+    if not _RULES:
+        _barrier_rules()
+        _RULES.append(True)
     try:
         return barrier(x)
-    except NotImplementedError:  # no batching rule (e.g. JAX 0.4.35): raised while tracing under vmap
+    except NotImplementedError:  # rules still missing (a JAX whose internals moved): raised while tracing
         return x
 
 

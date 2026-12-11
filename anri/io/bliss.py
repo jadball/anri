@@ -99,3 +99,22 @@ def thresholds(masterfile: str, scan: str, detector: str) -> dict:
         if mode.upper() == "ON" and "threshold_energy2" in g:
             out["upper_threshold"] = float(g["threshold_energy2"][()]) * 1e-3
     return out
+
+
+def filling_mode(masterfile: str, scan: str) -> str | None:
+    """Read the storage ring's filling mode at a scan (``instrument/machine/filling_mode``), or None if not recorded.
+
+    Parameters
+    ----------
+    masterfile
+        The Bliss master file
+    scan
+        The scan (e.g. "1.1"; a DataSet's "1.1::[0:100]" is read as "1.1")
+    """
+    with h5py.File(masterfile, "r") as h:
+        path = f"{scan.split('::')[0]}/instrument/machine/filling_mode"
+        if path not in h:
+            return None
+        v = h[path][()]
+    v = v.decode() if isinstance(v, bytes) else str(v)
+    return v.strip()

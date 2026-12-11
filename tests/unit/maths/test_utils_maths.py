@@ -50,6 +50,23 @@ class TestPrecisionBlocks(unittest.TestCase):
 
 
 class TestFusionBarrier(unittest.TestCase):
+    def test_barrier_kept_under_vmap_and_jacfwd(self):
+        """Where JAX has the barrier, it stays in the program under vmap and jacfwd (the detector fit's use), and
+        reverse mode goes through it: on JAX 0.4.35 by the rules _barrier_rules adds."""
+        if getattr(jax.lax, "optimization_barrier", None) is None:
+            self.skipTest("no public optimization_barrier (JAX 0.4.30)")
+
+        def f(x):
+            a, b = fusion_barrier((jnp.sin(x), x**2))
+            return a * b
+
+        x = jnp.linspace(0.1, 1.0, 5)
+        hlo = jax.jit(jax.vmap(jax.jacfwd(f))).lower(x).as_text()
+        self.assertIn("optimization_barrier", hlo)
+        dwant = np.asarray(jnp.cos(x) * x**2 + 2 * x * jnp.sin(x))
+        g = jax.grad(lambda x: f(x).sum())(x)
+        np.testing.assert_allclose(np.asarray(g), dwant, rtol=4 * float(np.finfo(np.float32).eps))
+
     def test_values_and_derivatives_unchanged(self):
         """Under jit, vmap and jacfwd the barrier returns its input, with or without jax.lax.optimization_barrier
         (older JAX has none, or one without a batching rule: the fallback is the identity)."""
