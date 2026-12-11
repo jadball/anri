@@ -187,10 +187,35 @@ def spline_basis(t0: float, n_t: int, h: float, knot: float) -> np.ndarray:
 
 
 def _running_median(r: jax.Array, half: int) -> jax.Array:
-    """[n, T] each bin's median of r (NaN: no value) over +-half bins; NaN where the window holds no value."""
-    T = r.shape[1]
-    rp = jnp.pad(r, ((0, 0), (half, half)), constant_values=jnp.nan)
-    return jnp.nanmedian(jnp.stack([rp[:, i : i + T] for i in range(2 * half + 1)], 2), 2)
+    """[n, T] each bin's median of r (NaN: no value) over +-half bins; NaN where the window holds no value.
+
+    The same values as ``nanmedian`` over the stacked windows, bit for bit, without sorting each window: each row's
+    window is kept sorted (NaN as +inf, at the end) along a scan over the bins, the value leaving removed and the one
+    entering inserted, so a step is a few passes over 2 half + 1 values rather than a sort of them.
+    """
+    n, T = r.shape
+    W = 2 * half + 1
+    x = jnp.pad(jnp.where(jnp.isnan(r), jnp.inf, r), ((0, 0), (half, half + 1)), constant_values=jnp.inf)
+    j = jnp.arange(W)
+    end = jnp.full((n, 1), jnp.inf, r.dtype)
+
+    def median(s: jax.Array) -> jax.Array:
+        c = jnp.sum(jnp.isfinite(s), -1)
+        lo = jnp.take_along_axis(s, jnp.maximum((c - 1) // 2, 0)[:, None], -1)[:, 0]
+        hi = jnp.take_along_axis(s, (c // 2)[:, None], -1)[:, 0]
+        return jnp.where(c > 0, lo + (hi - lo) * 0.5, jnp.nan)  # nanmedian's own arithmetic
+
+    def step(s: jax.Array, i: jax.Array) -> tuple:
+        leave, enter = x[:, i], x[:, i + W]
+        pos = jnp.argmax(s == leave[:, None], -1)[:, None]
+        s = jnp.where(j < pos, s, jnp.concatenate([s[:, 1:], end], 1))
+        k = jnp.sum(s < enter[:, None], -1)[:, None]
+        s = jnp.where(j < k, s, jnp.where(j == k, enter[:, None], jnp.concatenate([s[:, :1], s[:, :-1]], 1)))
+        return s, median(s)
+
+    s0 = jnp.sort(x[:, :W], -1)
+    _, m = jax.lax.scan(step, s0, jnp.arange(T - 1))
+    return jnp.concatenate([median(s0)[:, None], m.T], 1)
 
 
 @partial(jax.jit, static_argnames=("grow", "half"))

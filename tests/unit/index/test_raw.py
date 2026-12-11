@@ -57,6 +57,31 @@ class TestFitProfiles(unittest.TestCase):
         rel, poisson = ix.raw.profile_scatter(flat, N * n, base, 25)
         self.assertLess(rel, 0.5 * poisson)
 
+    def test_running_median_is_nanmedian(self):
+        """The sorted-window running median is nanmedian over the stacked windows, bit for bit: NaN bins, rows and
+        windows with no value, an even count of values, the ends, and half = 0."""
+        g = np.random.default_rng(3)
+        r = (g.poisson(100, (6, 90)) / 1000).astype(np.float32)
+        r[:, 30:45] = np.nan  # a ring: windows inside it hold no value
+        r[g.random(r.shape) < 0.1] = np.nan
+        r[2] = np.nan
+        r[3, :4] = 0.0
+        for half in (0, 1, 5, 25):
+            rp = jnp.pad(jnp.asarray(r), ((0, 0), (half, half)), constant_values=jnp.nan)
+            want = jnp.nanmedian(jnp.stack([rp[:, i : i + r.shape[1]] for i in range(2 * half + 1)], 2), 2)
+            got = ix.raw._running_median(jnp.asarray(r), half)
+            np.testing.assert_array_equal(np.asarray(got), np.asarray(want))
+
+    def test_fit_chunk_program(self):
+        """_fit_chunk compiles once for a shape, and its optimised HLO stays near its recorded size (one scan step
+        for the running median, not a sort of every window)."""
+        T, n, K = 670, 64, 10
+        args = (jnp.ones((n, T), jnp.float32), jnp.ones(T, jnp.float32), jnp.ones((T, K), jnp.float32),
+                jnp.ones(T, jnp.float32), jnp.zeros(T, bool), 3.0, 0.0)  # fmt: skip
+        size = len(ix.raw._fit_chunk.lower(*args, grow=3, half=25).compile().as_text().splitlines())
+        # recorded on JAX 0.12.1 (CPU): 1,401 lines; another JAX differs, but not by half
+        self.assertLess(size, 2_100, f"_fit_chunk has grown to {size} lines of optimised HLO")
+
     def test_devices_and_chunks_agree(self):
         """The profiles are independent: split over every device, in chunks that pad the last, or on one device in
         one call, the fit is the same bit for bit; progress is logged once per chunk when there are few."""
