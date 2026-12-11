@@ -766,7 +766,20 @@ the detector's ``max_rate`` (its counter's linear range, :ref:`theory_detector_c
 both. The second is the result. A spot is never dropped for its fit's misfit or for what it measured, with one
 exception: a spot whose model leaves its window dark (:math:`C_j \le 0`, the model at or below its background
 everywhere, or not finite) has no prediction, :math:`n_j \le 0` saying nothing about its rate, and its data may be
-among the brightest. It is left out of the second fit, and the stage logs how many were.
+among the brightest. It is left out of the second fit, and the stage logs how many were, and each one with its
+fitted intensity and its brightest data pixel: there the rendered shape misses the window (the start's path length, or
+an omega offset), and nothing bounds the intensity.
+
+**Anri's rule:** ``max_rate`` is a continuous beam's. In the storage ring's 16- and 4-bunch filling modes a pixel counts
+at most once per bunch (5.7 and 1.4 MHz at the ESRF) and the counting law changes; the uniform, 7/8+1 and hybrid modes
+(bunches 2.84 ns apart within their trains) are quasi-continuous for the counter. The stage reads the mode from the
+scan's master file and, where it is not quasi-continuous, or not recorded, refuses the detector's ``max_rate``: the
+human gives the counter's linear range for that mode.
+
+**Anri's rule:** the path length is fitted by default; the human may hold it at the crystal's given size instead
+(``hold`` "length"). The fit is not convex in it, and a free length can stop in a worse optimum. **Measured:** on a
+100 µm Si cube at 47.9 keV (221 spots, point spread and bandwidth held), the free single knot went to 978 µm with a
+half deviance of 1.27e7; held at 100 µm, 7.08e6.
 
 **Code:** :func:`anri.calib.detector.peak_rate`.
 

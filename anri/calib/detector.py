@@ -16,6 +16,7 @@ the stage keeps the spots inside the counter's linear range.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
 
 import jax
@@ -175,8 +176,8 @@ def _group(counts: np.ndarray, good: np.ndarray, spots: dict, idx: np.ndarray) -
             "good": jnp.asarray(_chunked(good[idx].reshape(len(idx), -1), n_chunks) & real[..., None])}  # fmt: skip
 
 
-# the shared values a fit may hold, by name, as rows of theta (SHARED's order)
-HOLD = {"bandwidth": (0,), "convergence": (1, 2), "psf": (3, 4, 5)}
+# the shared values a fit may hold, by name, as rows of theta (SHARED's order); "length" is every knot's chord
+HOLD = {"bandwidth": slice(0, 1), "convergence": slice(1, 3), "psf": slice(3, 6), "length": slice(6, None)}
 
 
 def parametrisation(n_shared: int, one_convergence: bool = False, hold: tuple = ()) -> np.ndarray:
@@ -189,7 +190,7 @@ def parametrisation(n_shared: int, one_convergence: bool = False, hold: tuple = 
     if one_convergence:
         P[2, 1] = 1.0
         P = np.delete(P, 2, axis=1)
-    rows = [i for h in hold for i in HOLD[h]]
+    rows = [i for h in hold for i in range(n_shared)[HOLD[h]]]
     return P[:, ~np.any(P[rows] != 0, axis=0)] if rows else P
 
 
@@ -226,8 +227,9 @@ def fit_spots(groups: list, crystal: dict, geom: dict, row: dict, det_shape: tup
         whole-beam spread when a round lens is filled alike in both (theory page, detector: "What the fit
         determines, and what it must be given")
     hold
-        Shared values held at their starts, of :data:`HOLD` ("bandwidth", "convergence", "psf"): fitted on another
-        rotation (theory page, parameters: "Partners and held values"); their standard errors are 0
+        Shared values held at their starts, of :data:`HOLD`: "bandwidth", "convergence", "psf" (fitted on another
+        rotation: theory page, parameters, "Partners and held values"), "length" (the chord at every knot, at
+        ``start["length"]``: theory page, detector, "The detector stage"); their standard errors are 0
     max_iter, log
         Fisher-scoring iterations of the joint fit (each one forward Jacobian of every window), after a warm start of
         each spot's own parameters (at most :data:`WARM_ITER`); progress messages
@@ -407,6 +409,22 @@ def peak_rate(lam: np.ndarray, background: np.ndarray, sig_omega: np.ndarray, ex
     C = np.nanmax(np.nansum(lam - background[:, None, None, None], 1), (1, 2))
     sig_t = np.asarray(sig_omega) * exposure / step
     return C / (np.sqrt(2 * np.pi) * sig_t)
+
+
+def quasi_continuous(mode: str | None) -> bool | None:
+    """Whether a filling mode is quasi-continuous for a photon counter (theory page, detector: "The detector stage").
+
+    Uniform, 7/8+1 and the 28 x 12 + 1 hybrid (bunches 2.84 ns apart in their trains): True. The 16- and 4-bunch
+    modes, where a pixel counts at most once per bunch: False. Anything else, or None (not recorded): None, unknown.
+    """
+    if mode is None:
+        return None
+    m = re.sub(r"\s+", " ", mode.lower().replace("\u00d7", "x"))
+    if re.search(r"\b(4|16)[ -]?bunch", m):
+        return False
+    if "uniform" in m or "7/8" in m or "hybrid" in m or re.search(r"\b28 ?x ?12\b", m):
+        return True
+    return None
 
 
 def below_rate(rate: np.ndarray, max_rate: float) -> tuple:

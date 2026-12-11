@@ -63,3 +63,17 @@ class TestBliss(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestFillingMode(unittest.TestCase):
+    def test_read(self):
+        """The ring's filling mode as recorded (bytes or str), None where the scan has none."""
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "master.h5")
+            with h5py.File(path, "w") as h:
+                h["1.1/instrument/machine/filling_mode"] = b"4 bunch "
+                h["2.1/instrument/machine/filling_mode"] = "7/8 multibunch"
+                h.create_group("3.1/instrument")
+            self.assertEqual(bliss.filling_mode(path, "1.1::[0:10]"), "4 bunch")
+            self.assertEqual(bliss.filling_mode(path, "2.1"), "7/8 multibunch")
+            self.assertIsNone(bliss.filling_mode(path, "3.1"))

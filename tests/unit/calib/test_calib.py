@@ -547,6 +547,12 @@ class TestWriteCif(unittest.TestCase):
                              {"beam.bandwidth": did, "detector.eiger.psf.core": did})  # fmt: skip
             self.assertEqual(loaded["detector"]["eiger"]["psf"]["group"]["id"], did)
             self.assertIn(f"fit {did}", params.fits(e_toml))
+            # the path length held too (the crystal's, at its size): the same groups, and no length recorded as held
+            f_toml = write_params(detector_file("f_detector.h5", det_toml, ["psf", "bandwidth", "length"]),
+                                  path("f.toml"))  # fmt: skip
+            conv = params.load(f_toml)["tables"]["optics"]["al_crl"]
+            self.assertFalse([q for q in conv["group"]["held"] if q.endswith(".length")])
+            self.assertIn("beam.bandwidth", conv["group"]["held"])
 
 if __name__ == "__main__":
     unittest.main()
