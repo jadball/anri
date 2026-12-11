@@ -1,10 +1,12 @@
-"""A detector's response beyond its pixels: the sensor's K fluorescence, shared by every detector.
+"""A detector's response beyond its pixels: the sensor's K fluorescence, shared by every detector, and a taper's spread.
 
 A photon absorbed by a K shell of the sensor may emit a K photon that is absorbed elsewhere in it (theory page,
 detector: :eq:`det-halo`, :eq:`det-threshold`). The halo's shape is the same physics for a phosphor (the Frelon's
 Gd2O2S) and a direct-conversion sensor (the Eiger's CdTe); only what each line contributes differs: an integrating
 detector records its energy, a photon counter counts it when it reaches the threshold (:func:`line_weights`).
-The renderer draws the point spread as a mixture of Gaussians (:func:`psf_mixture`, geom "psf_mix").
+The renderer draws the point spread as a mixture of Gaussians (:func:`psf_mixture`, geom "psf_mix"). A fibre-optic
+taper (the Frelon's) spreads more of the light the further from its axis (:eq:`det-taper`): each spot's own shares
+on the same Gaussians (:func:`taper_shares`, :func:`taper_mixture`).
 
 Numpy: kernels computed once per detector and energy, before any compiled program; the mixture in JAX.
 """
@@ -110,6 +112,41 @@ def psf_mixture(core: ArrayLike, fraction: ArrayLike, wing: ArrayLike | None = N
     if wing is not None:
         return jnp.stack([1 - fraction, fraction]), jnp.stack([core, jnp.asarray(wing, core.dtype)])
     return jnp.ones(1, core.dtype), core[None]
+
+
+def taper_shares(taper: dict, position: np.ndarray) -> np.ndarray:
+    """Return the shares tau [n, j] a fibre-optic taper spreads at raw-pixel positions [n, 2] (:eq:`det-taper`).
+
+    ``taper`` as :func:`anri.io.params.response` reads it: "centre" (slow, fast raw pixels, the taper's axis),
+    "radius" (pixels, the length rho is counted in), "widths" [j] (pixels) and "beta", "gamma" [j], the shares at
+    rho = 1 being beta + gamma. Numpy: fixed per spot, computed once before any compiled program. Refused where the
+    shares are negative or sum to more than one (the point spread would not be a mixture).
+    """
+    beta, gamma = np.asarray(taper["beta"], np.float64), np.asarray(taper["gamma"], np.float64)
+    d = np.asarray(position, np.float64) - np.asarray(taper["centre"], np.float64)
+    rho2 = np.sum(d**2, -1) / float(taper["radius"]) ** 2
+    tau = beta * rho2[:, None] + gamma * rho2[:, None] ** 2
+    if np.any(tau < 0) or np.any(tau.sum(1) > 1):
+        msg = (f"a taper's shares must be non-negative and sum to at most 1: from {tau.min():.3g}, summing to up to "
+               f"{tau.sum(1).max():.3g} (beta, gamma >= 0; positions within its field)")  # fmt: skip
+        raise ValueError(msg)
+    return tau
+
+
+def taper_mixture(shares: ArrayLike, sds: ArrayLike, tau: ArrayLike, widths: ArrayLike) -> tuple:
+    """Return the point spread through a taper's kernel: shares [n, k (1 + j)] per spot, sds [k (1 + j)] (:eq:`det-taper`).
+
+    ``shares``, ``sds`` [k]: the mixture on the taper's axis (:func:`psf_mixture`); ``tau`` [n, j] each spot's
+    shares (:func:`taper_shares`) on the taper's Gaussians of sd ``widths`` [j] (pixels). First the axis's components
+    keeping 1 - sum tau of their shares, then for each width every component convolved with it: sd
+    sqrt(s_i^2 + w_j^2), share tau_j a_i. Works on floats or traced arrays (the detector fit's).
+    """
+    shares, sds = jnp.asarray(shares), jnp.asarray(sds)
+    tau, widths = jnp.asarray(tau, shares.dtype), jnp.asarray(widths, sds.dtype)
+    keep = (1 - tau.sum(1))[:, None] * shares[None, :]  # [n, k]
+    spread = (tau[:, :, None] * shares[None, None, :]).reshape(tau.shape[0], -1)  # [n, j k]
+    wide = jnp.sqrt(sds[None, :] ** 2 + widths[:, None] ** 2).reshape(-1)  # [j k]
+    return jnp.concatenate([keep, spread], 1), jnp.concatenate([sds, wide])
 
 
 def sensor_halo(response: dict, energy: float, pixel: tuple, threshold: float | None = None) -> dict | None:

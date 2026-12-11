@@ -222,5 +222,29 @@ class TestKnots(unittest.TestCase):
             detector.fit_spots([gr], crystal, {}, row, (64, 64), start, knots=5)
 
 
+
+class TestTaper(unittest.TestCase):
+    def test_refuses_half_a_taper(self):
+        """A taper's widths without the spots' shares, or the shares without the widths: fit_spots refuses."""
+        n, w = 4, (3, 5, 5)
+        gr = {"counts": np.ones((n, *w)), "good": np.ones((n, *w), bool), "hkl": np.ones((n, 3), int),
+              "branch": np.ones(n), "omega": np.array([1.0, 2.0, 3.0, 4.0]),
+              "origin": (np.zeros(n, int), np.zeros(n, int), np.zeros(n, int))}  # fmt: skip
+        row = {"omega_sorted": np.linspace(0.0, 180.0, 900)}
+        start = {"bandwidth": 1e-3, "ky": 6e-5, "kz": 6e-5, "core": 1.0, "wing": 3.0, "fraction": 0.2, "length": 100.0}
+        crystal = {"ubi": np.eye(3), "centre": np.zeros(3), "dty": 0.0}
+        for groups, taper in (([gr], np.array([1.0, 8.0])), ([{**gr, "taper": np.zeros((n, 2))}], None)):
+            with self.assertRaisesRegex(ValueError, "both or neither"):
+                detector.fit_spots(groups, crystal, {}, row, (64, 64), start, knots=1, taper=taper)
+
+    def test_shares_refused_beyond_one(self):
+        """Shares summing to more than one (a position beyond the field the law was measured on) are refused."""
+        from anri.fwd import response
+
+        taper = {"centre": (0.0, 0.0), "radius": 100.0, "widths": (1.0, 8.0), "beta": (0.3, 0.1), "gamma": (0.0, 0.1)}
+        self.assertAlmostEqual(float(response.taper_shares(taper, np.array([[100.0, 0.0]])).sum()), 0.5)
+        with self.assertRaisesRegex(ValueError, "at most 1"):
+            response.taper_shares(taper, np.array([[300.0, 0.0]]))
+
 if __name__ == "__main__":
     unittest.main()

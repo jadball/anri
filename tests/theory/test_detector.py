@@ -591,6 +591,48 @@ def test_psf_mixture_code():
     np.testing.assert_array_equal(c_sd, [0.2])
 
 
+
+def test_taper_mixture():
+    """det-taper: a Gaussian of sd s convolved with one of sd w is the Gaussian of sd sqrt(s^2 + w^2) (each axis of an
+    isotropic 2-d Gaussian alike), and the kernel's shares sum to one: (1 - sum_j tau_j) a_i plus tau_j a_i over i
+    and j is sum_i a_i."""
+    x, y = sp.symbols("x y", real=True)
+    s, w = sp.symbols("s w", positive=True)
+
+    def g(u, sd):
+        return sp.exp(-(u**2) / (2 * sd**2)) / (sp.sqrt(2 * sp.pi) * sd)
+
+    conv = sp.integrate(g(x - y, s) * g(y, w), (y, -sp.oo, sp.oo))
+    assert is_zero(sp.simplify(conv / g(x, sp.sqrt(s**2 + w**2))) - 1)
+    a = sp.symbols("a0:3", nonnegative=True)
+    t = sp.symbols("t0:2", nonnegative=True)
+    total = sum((1 - sum(t)) * ai for ai in a) + sum(tj * ai for tj in t for ai in a)
+    assert is_zero(total - sum(a))
+
+
+def test_taper_code():
+    """taper_shares and taper_mixture against det-taper: tau_j = beta_j rho^2 + gamma_j rho^4 with rho^2 exact
+    (rationals), shares (1 - sum tau) a_i then tau_j a_i, sds s_i then sqrt(s_i^2 + w_j^2). Each value a few
+    operations on terms of at most its own size: 8 ulps."""
+    from anri.fwd.response import taper_mixture, taper_shares
+
+    taper = {"centre": (1000, 1030), "radius": 1000, "widths": (1.0, 8.0), "beta": (0.17, 0.0139),
+             "gamma": (0.0215, 0.0291)}  # fmt: skip
+    pos = [(1000, 1030), (1500, 400), (100, 1900)]
+    beta, gamma = [sp.Rational(str(b)) for b in taper["beta"]], [sp.Rational(str(g)) for g in taper["gamma"]]
+    rho2 = [sp.Rational((p[0] - 1000) ** 2 + (p[1] - 1030) ** 2, 1000**2) for p in pos]
+    tau = np.array([[float(b * r + g * r**2) for b, g in zip(beta, gamma)] for r in rho2])
+    agree(tau, taper_shares, taper, np.array(pos, float), rtol=8 * EPS, atol=0)
+    a, sd, w = [sp.Rational(1, 4), sp.Rational(3, 4)], [sp.Rational(7, 10), sp.Rational(16, 5)], [1, 8]
+    with float64():
+        got_share, got_sd = (np.asarray(v) for v in taper_mixture([0.25, 0.75], [0.7, 3.2], tau, [1.0, 8.0]))
+    for n in range(len(pos)):
+        t = [sp.Rational(tau[n, j]) for j in range(2)]  # the float tau the code was given, exactly
+        want = [(1 - sum(t)) * ai for ai in a] + [tj * ai for tj in t for ai in a]
+        np.testing.assert_allclose(got_share[n], [float(v) for v in want], rtol=8 * EPS, atol=0)
+    want_sd = sd + [sp.sqrt(si**2 + wj**2) for wj in w for si in sd]
+    np.testing.assert_allclose(got_sd, [float(v) for v in want_sd], rtol=8 * EPS, atol=0)
+
 def _halo_reference(r: float, T: float, primary: float, lines: tuple) -> float:
     """The halo h(r) of det-halo in 30 digits, from the depth integral in z' (not the angle form the code uses)."""
     with mpmath.workdps(30):

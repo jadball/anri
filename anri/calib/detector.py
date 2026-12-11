@@ -166,8 +166,10 @@ def _model_chunk(theta: jax.Array, spots: jax.Array, d: dict, c: dict, window: t
         return v.reshape(n, k, -1).sum(1)
 
     share, sds = response.psf_mixture(p["core"], p["fraction"], p.get("wing"), d["halo"])  # det-psf-mix, det-halo-psf
+    if d["taper"] is not None:  # each spot's own shares on the same sds (det-taper)
+        share, sds = response.taper_mixture(share, sds, c["tau"], d["taper"])
     R = jax.vmap(rendered)(sds)  # batched, not looped: one copy of the renderer compiled
-    shape = jnp.einsum("k,kjc->jc", share, R)
+    shape = jnp.einsum("jk,kjc->jc" if d["taper"] is not None else "k,kjc->jc", share, R)
     return jnp.exp(spots[:, :1]) * shape + jnp.exp(spots[:, 1:2])
 
 
@@ -262,6 +264,8 @@ def _group(counts: np.ndarray, good: np.ndarray, spots: dict, idx: np.ndarray) -
     chunk = {"hkl": _chunked(spots["hkl"][idx].astype(float), n_chunks),
              "branch": _chunked(spots["branch"][idx], n_chunks), "omega": _chunked(spots["omega"][idx], n_chunks),
              "origin": tuple(_chunked(np.asarray(x)[idx], n_chunks) for x in spots["origin"])}  # fmt: skip
+    if spots.get("taper") is not None:  # each spot's shares through a taper's kernel (det-taper)
+        chunk["tau"] = _chunked(np.asarray(spots["taper"], float)[idx], n_chunks)
     return {"window": tuple(counts.shape[1:]), "n": len(idx), "n_chunks": n_chunks, "real": real,
             "chunks": jax.tree_util.tree_map(jnp.asarray, chunk),
             "counts": jnp.asarray(_chunked(counts[idx].reshape(len(idx), -1).astype(float), n_chunks)),
@@ -370,7 +374,7 @@ def parametrisation(n_shared: int, one_convergence: bool = False, hold: tuple = 
 def fit_spots(groups: list, crystal: dict, geom: dict, row: dict, det_shape: tuple, start: dict,
               knots: int = 25, max_iter: int = 100, one_convergence: bool = False, hold: tuple = (),
               log: Callable | None = None, box: bool = False, halo: tuple | None = None,
-              blur: bool = False) -> dict:  # fmt: skip
+              blur: bool = False, taper: np.ndarray | None = None) -> dict:  # fmt: skip
     """Fit the beam's spreads, the point spread and the crystal's chord to spots in windows of raw frames.
 
     (Theory page, detector: :eq:`det-fit`; "What the fit determines, and what it must be given".)
@@ -409,6 +413,10 @@ def fit_spots(groups: list, crystal: dict, geom: dict, row: dict, det_shape: tup
     blur
         A phosphor's light spread by depth (:eq:`det-blur`), its sd at the incident face fitted as "blur": geom
         needs the "sensor"
+    taper
+        A fibre-optic taper's Gaussians' sds [j] (pixels, :eq:`det-taper`), held: each group then has "taper" [n, j],
+        each spot's shares on them (:func:`anri.fwd.response.taper_shares`); the point spread fitted is the one on
+        the taper's axis
     one_convergence
         Fit one convergence for both directions (ky = kz, started at their starts' geometric mean): the optics'
         whole-beam spread when a round lens is filled alike in both (theory page, detector: "What the fit
@@ -449,7 +457,8 @@ def fit_spots(groups: list, crystal: dict, geom: dict, row: dict, det_shape: tup
     def with_arrays(big: tuple) -> dict:
         g = geom_s if big[0] is None else {**geom_s, "spatial": big[0]}
         return {"ubi": big[1], "centre": big[2], "dty": float(crystal["dty"]), "geom": g, "row": big[5],
-                "knots": big[3], "box": box, "axes": big[6], "halo": halo, "blur": blur}  # fmt: skip
+                "knots": big[3], "box": box, "axes": big[6], "halo": halo, "blur": blur,
+                "taper": None if taper is None else tuple(float(w) for w in taper)}  # fmt: skip
     # every spot is kept and those not used are masked (no measured cells: no information, left unmoved), so the
     # shapes, and with them the compiled program, are the same whichever spots are used: a refit of fewer spots comes
     # from the compilation cache
@@ -467,6 +476,9 @@ def fit_spots(groups: list, crystal: dict, geom: dict, row: dict, det_shape: tup
                    f"{np.round(knot_omega[empty], 1).tolist()} deg): give fewer knots")
             raise ValueError(msg)
     hb = halo is not None
+    if (taper is not None) != all(gr.get("taper") is not None for gr in groups):
+        msg = "a taper's widths and every group's spots' shares on them (\"taper\"), both or neither"
+        raise ValueError(msg)
     if blur and "sensor" not in geom:
         msg = "a phosphor's spread by depth (blur) needs the sensor's absorption length and thickness"
         raise ValueError(msg)

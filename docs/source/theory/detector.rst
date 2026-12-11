@@ -456,6 +456,99 @@ gives a shape of its own, not a Gaussian, at each depth); it is Gaussian within 
 the kernel's cusp is drawn by 4 Gaussians; and a K photon's light (:eq:`det-halo-psf`) spreads as that of the photon
 that made it. The fitted :math:`\beta` measures the screen together with these choices.
 
+.. _theory_detector_taper:
+
+A fibre-optic taper's spread across the field
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Behind the screen, a fibre-optic taper carries the light to a smaller CCD (the Frelon's). Its point spread is not
+the same everywhere: on a grid image of Frelon36 the holes keep their size from the middle to the corners, as the
+spatial distortion says (its local scale changes by 1.5 %), while the light beyond each hole's edge doubles to
+triples, and the edges soften. Towards the edge of the field the fibres at the taper's large face tilt away from its
+axis, and the flat field falls with the same radial shape; how the tilt spreads the light is not derived here. So
+the change is measured, as a kernel :math:`K_\rho` applied to the light leaving the screen, the identity on the
+taper's axis :math:`\vec{x}_t` and spreading a share :math:`\tau_j` of it by Gaussians of fixed sds :math:`w_j` with
+distance from it:
+
+.. math::
+    :label: det-taper
+
+    \text{psf}(\vec{x}) = P \ast K_\rho,
+    \qquad
+    K_\rho = \Bigl(1 - \sum_j \tau_j(\rho)\Bigr)\delta + \sum_j \tau_j(\rho)\, G_{w_j},
+    \qquad
+    \tau_j(\rho) = \beta_j \rho^2 + \gamma_j \rho^4,
+    \quad
+    \rho = \frac{|\vec{x} - \vec{x}_t|}{r_t},
+
+    P = \sum_i a_i G_{s_i}
+    \ \Rightarrow\
+    \text{psf}(\vec{x}) = \sum_i \Bigl(1 - \sum_j \tau_j\Bigr) a_i\, G_{s_i}
+    + \sum_{i,j} \tau_j a_i\, G_{\sqrt{s_i^2 + w_j^2}},
+
+with :math:`\vec{x}` and :math:`\vec{x}_t` in raw pixels, :math:`r_t` a length that scales :math:`\rho`, and
+:math:`P` the point spread on the axis (:eq:`det-psf-mix`, :eq:`det-halo-psf`), fitted at each energy. The shares stay
+a mixture: they sum to one, and are non-negative while :math:`\beta_j, \gamma_j \ge 0` and
+:math:`\sum_j \tau_j \le 1` (refused otherwise). Each spot is drawn with its own shares on the same sds, so the
+renderer draws :math:`P`'s components and their widened copies once for every spot.
+
+**Definition:** :math:`K_\rho`, the taper's measured kernel. **Proof:** ``tests/theory/test_detector.py::test_taper_mixture``
+(two Gaussians convolved add their variances; the shares sum to one), ``tests/theory/test_detector.py::test_taper_code``
+(the shares and sds against the expression).
+
+**Code:** :func:`anri.fwd.response.taper_shares`, :func:`anri.fwd.response.taper_mixture`,
+:func:`anri.calib.detector.fit_spots` (``taper``).
+
+Assumptions, each with what would show it wrong:
+
+- **Position, not angle.** :math:`K_\rho` depends on where light leaves the screen, not on the X-rays' direction: the
+  grid was lit by a laboratory tube 2.25 m away, at most 1.5° from the normal, while diffraction spots arrive at up
+  to :math:`2\theta \approx 18°`. The angle's own effect is the sensor's parallax (:ref:`theory_detector_sensor`).
+- **One kernel at every energy.** It acts on light, after the screen: measured below the Gd K edge (a 40 kV tube),
+  applied above it. The screen's own response, which depends on the energy, is in :math:`P`, fitted on the axis's
+  spots. A detector fit whose misfit still grows with distance from the axis would refute this.
+- **Isotropic.** The Frelon's resolution differs between its rows and columns (residual charge in the serial
+  register); not modelled.
+- **A spot's shares at its predicted pixel.** :math:`\tau` changes by at most ~0.01 across a 15-pixel window at the
+  field's edge.
+
+**Measured:** on Frelon36's grid image (2024-11-22: holes ~8.8 pixels across every ~100 pixels, 30 s from the
+tube; ID11's detector files). Each hole was fitted as a disk convolved with :math:`P` and then with :math:`K`'s
+components, plus a flat background: its radius and centre by least squares, the shares by non-negative least
+squares. :math:`P` was the median response of the 41 holes within 400 pixels of the middle: a core of 0.45 pixel and
+Gaussians of 1, 2, 4, 8 and 16 pixels convolved with it. The 304 holes whose windows lie in the lit field were then
+refitted, with :math:`K`'s components of :math:`w_j` = 1, 4, 8 and 16 pixels (a 2-pixel component took no share). The
+fits with :math:`K` are within 2 % in residual of fits free at each hole. :math:`\tau_j(\rho)` were fitted by
+non-negative least squares, with :math:`r_t` = 1000 pixels and the axis found by a search over a grid (row 1000,
+column 1030; the array's middle fits as well):
+
+.. list-table::
+    :header-rows: 1
+
+    * - :math:`w_j` (pixels)
+      - :math:`\beta_j`
+      - :math:`\gamma_j`
+      - :math:`\tau_j` at :math:`\rho` = 0.5, 1.0, 1.3
+    * - 1
+      - 0.1701
+      - 0.0215
+      - 0.044, 0.192, 0.349
+    * - 4
+      - 0
+      - 0.0093
+      - 0.001, 0.009, 0.027
+    * - 8
+      - 0.0139
+      - 0.0291
+      - 0.005, 0.043, 0.107
+    * - 16
+      - 0
+      - 0.0170
+      - 0.001, 0.017, 0.049
+
+The summed share against the holes' (medians, in bins of 200 pixels from the axis): 0.003 (0.000 measured) within 200
+pixels, 0.056 (0.047) at 400-600, 0.201 (0.199) at 800-1000, 0.313 (0.314) at 1000-1200, 0.483 (0.485) at 1200-1400.
+
 .. _theory_detector_spatial:
 
 Spatial distortion

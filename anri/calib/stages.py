@@ -875,6 +875,15 @@ def stage_detector(
     fast = np.flatnonzero(~slow & ~near)
     pick_fast = np.sort(rng.permutation(fast)[: max(max_spots - len(pick_slow), 0)])
     log(f"{len(m['hkl'])} matched peaks: {np.sum(near)} not isolated; fitting {len(pick_slow)} slow and {len(pick_fast)} fast")
+    taper = resp.get("taper")  # a fibre-optic taper's spread across the field (det-taper), held: each spot's shares
+    tapered = np.zeros((len(raw), 0))
+    if taper:
+        from anri.fwd import response
+
+        tapered = response.taper_shares(taper, raw)  # at each matched peak's raw pixel
+        picked = tapered[np.r_[pick_fast, pick_slow]].sum(1)
+        log(f"a taper's spread (det-taper): Gaussians of sd {list(taper['widths'])} px about (slow, fast) "
+            f"{list(taper['centre'])}, the fitted spots' summed shares {picked.min():.3f} to {picked.max():.3f}")
     groups, names = [], []
     for name, ix, F, S in (("fast", pick_fast, frames, pixels), ("slow", pick_slow, slow_frames, slow_pixels)):
         if len(ix) == 0:
@@ -892,7 +901,7 @@ def stage_detector(
         groups.append({"counts": np.nan_to_num(cnt), "good": good, "hkl": m["hkl"][ix],
                        "branch": m["branch"][ix], "omega": m["omega"][ix],
                        "origin": (first, np.repeat(r0[:, None], F, 1), np.repeat(c0[:, None], F, 1)),
-                       "index": ix})  # fmt: skip
+                       "index": ix, **({"taper": tapered[ix]} if taper else {})})  # fmt: skip
         names.append(name)
         log(f"{name}: {len(ix)} windows of {F} frames x {S} x {S} pixels read")
     crystal = {"ubi": ubi, "centre": centre, "dty": dty}
@@ -903,7 +912,8 @@ def stage_detector(
               for x, u in zip(groups, use or [None] * len(groups))]  # fmt: skip
         log(label + (f" (variance {ab[0]:.4g} mu + {ab[1]:.4g} ADU^2)" if quasi else ""))
         r = detector.fit_spots(gr, crystal, geom, row, det_shape, start, knots, max_iter, one_convergence, held, log,
-                               box=box, halo=halo_mix, blur=blur)  # fmt: skip
+                               box=box, halo=halo_mix, blur=blur,
+                               taper=None if not taper else np.asarray(taper["widths"]))  # fmt: skip
         r["variance"], r["variance_se"] = ab, (0.0, 0.0)
         if quasi:  # back to ADU: the model, each spot's intensity (per unit of the rendered shape) and background
             for x in r["groups"]:
@@ -953,7 +963,7 @@ def stage_detector(
                 "exposure": exposure, "step": step, "swept": swept, "frame_ranges": ranges is not None, "dty": dty,
                 "start": start, "hold": list(held), "optics": resp.get("optics"), "box": box,
                 **({"box_reach": [float(x) for x in reach], "beam_size": list(resp["size"])} if box else {}),
-                **halo_resolved}  # fmt: skip
+                **halo_resolved, **{f"taper_{k}": v for k, v in (taper or {}).items()}}  # fmt: skip
     shared = ("bandwidth", "ky", "kz", *detector.psf_names(halo, blur), *(("rod", "size") if box else ("length",)))
     with h5py.File(out, "w") as hf:
         write_provenance(hf, "detector", source, options, resolved, command)
@@ -980,6 +990,8 @@ def stage_detector(
             for k in ("hkl", "branch", "omega", "index"):
                 sg[k] = gr[k]
             sg["peak" if quasi else "rate"], sg["use"], sg["params"], sg["params_all"] = rate, u, b["spots"], a["spots"]
+            if taper:
+                sg["taper"] = gr["taper"]  # each spot's shares on the taper's Gaussians (det-taper)
             wg = hf.create_group(f"windows/{name}")
             wg["counts"] = gr["counts"].astype(np.float32)
             wg["good"] = gr["good"]

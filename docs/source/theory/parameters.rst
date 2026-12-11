@@ -465,6 +465,11 @@ stage's defaults:
   ``convergence`` (:func:`anri.calib.stages.stage_detector`), and ``python -m anri.calib params`` writes them into
   their tiers' files. Given ``--hold``, it holds some of them (``psf``, ``bandwidth``, ``convergence``) at the
   parameter file's values, which its groups record as held, with the fit each came from.
+- ``taper`` is a fibre-optic taper's spread across the field (:eq:`det-taper`), the detector's whatever the energy:
+  ``centre`` (slow, fast raw pixels, its axis), ``radius`` (pixels, the length :math:`\rho` is counted in),
+  ``widths`` (the sds of its Gaussians, pixels) and ``beta`` and ``gamma`` (one per width). All five or none.
+  Measured on a grid image, not fitted: the detector stage holds it, each spot's shares at its pixel, and fits the
+  point spread on the axis (``psf``). The simulator does not draw it yet and refuses a file that gives one.
 - ``max_rate`` is the counter's linear range, counts per second in one pixel (unit ``"1/s"``): the instantaneous rate
   above which a spot loses counts and widens (:ref:`theory_detector_counting`), e.g. the maximum count rate its maker
   specifies, 9.6e6 for an EIGER2 CdTe's 75 µm pixel [DECTRIS2025]_. The detector stage fits only the spots predicted

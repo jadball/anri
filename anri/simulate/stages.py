@@ -398,6 +398,10 @@ def stage_prepare(
     pars, gonio = geometry["geo"], geometry["gonio"]  # ImageD11's: wedge and chi as the instrument's offsets
     wl = float(pars["wavelength"])
     halo, blur = None, resp.get("psf_blur") if sensor is not None else None  # the sensor's own (det-halo, det-blur)
+    if resp.get("taper") is not None:
+        msg = ("the parameter file gives a taper's spread across the field (det-taper), which the renderer does not draw "
+               "yet (one point spread for every peak): simulate from a parameter file without the detector's taper table")
+        raise ValueError(msg)
     if psf_wing is None and resp.get("fluorescence") is not None:
         from anri.fwd import response
 

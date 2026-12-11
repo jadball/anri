@@ -1105,7 +1105,9 @@ def response(tables: dict, name: str | None = None) -> dict:
         "psf" (the core's sd, px), "psf_wing" ((fraction, sd px), or None for a core alone), "psf_halo" (the share of
         the light in a phosphor's K-fluorescence halo, or None), "fluorescence" (the sensor's K lines: "energy" (keV),
         "yield" (that line's photons per K vacancy), "absorption" (its absorption length in the sensor, um) and "edge"
-        (its element's K edge, keV), each a tuple over the lines; or None), "max_rate" (the
+        (its element's K edge, keV), each a tuple over the lines; or None), "taper" (a fibre-optic taper's spread
+        across the field, :eq:`det-taper`: "centre" (slow, fast raw pixels), "radius" (px), "widths" (px), "beta" and
+        "gamma", the last three a tuple over its Gaussians; or None), "max_rate" (the
         counter's linear range, counts / s per pixel) and "max_value" (an integrating detector's, ADU per pixel and
         frame)
     """
@@ -1147,6 +1149,19 @@ def response(tables: dict, name: str | None = None) -> dict:
         if len({len(v) for v in lines.values()}) != 1:
             msg = f"the sensor's {', '.join(keys)} differ in length"
             raise KeyError(msg)
+    taper_t = det.get("taper") or {}
+    taper_keys = (("centre", "px"), ("radius", "px"), ("widths", "px"), ("beta", "1"), ("gamma", "1"))
+    taper: dict | None = None
+    if taper_t:
+        missing = [k for k, _ in taper_keys if k not in taper_t]
+        if missing:
+            msg = f"a detector's taper has {', '.join(k for k, _ in taper_keys)}: {', '.join(missing)} missing"
+            raise KeyError(msg)
+        taper = {k: tuple(float(x) for x in np.atleast_1d(value_in(taper_t[k], u))) for k, u in taper_keys}
+        taper = {**taper, "radius": taper["radius"][0]}  # one length
+        if len(taper["centre"]) != 2 or len({len(taper[k]) for k in ("widths", "beta", "gamma")}) != 1:
+            msg = "a detector's taper: centre is (slow, fast); widths, beta and gamma one value per width"
+            raise KeyError(msg)
     return {"bandwidth": get(beam, "bandwidth", "1"), "convergence": get(optics, "convergence", "rad"),
             "optics": optics_name,
             "profile": beam.get("profile"), "size": get(beam, "size", "um"), "fwhm": get(beam, "fwhm", "um"),
@@ -1154,7 +1169,7 @@ def response(tables: dict, name: str | None = None) -> dict:
             "shape": None if "shape" not in det else tuple(int(x) for x in det["shape"]),
             "sensor": sensor_um, "threshold": get(det, "threshold", "keV"),
             "upper_threshold": get(det, "upper_threshold", "keV"), "psf": get(psf, "core", "px"),
-            "psf_wing": wing, "psf_halo": get(psf, "halo", "1"), "psf_blur": get(psf, "blur", "px"), "fluorescence": lines, "max_rate": get(det, "max_rate", "1/s"), "max_value": get(det, "max_value", "ADU")}  # fmt: skip
+            "psf_wing": wing, "psf_halo": get(psf, "halo", "1"), "psf_blur": get(psf, "blur", "px"), "fluorescence": lines, "taper": taper, "max_rate": get(det, "max_rate", "1/s"), "max_value": get(det, "max_value", "ADU")}  # fmt: skip
 
 
 def given(name: str, option: T | None, file: dict, log: Callable | None = None) -> T:
