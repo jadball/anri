@@ -671,8 +671,9 @@ def stage_detector(
     max_spots
         Spots fitted at most: every slow one, then fast ones chosen at random (``seed``)
     max_iter
-        Fisher-scoring iterations of each joint fit (it stops sooner when a step gains less than
-        :data:`anri.calib.detector.TOL` in log-likelihood), after a warm start of each spot's own parameters (at most
+        Fisher-scoring iterations of each joint fit (it stops sooner, converged, when its undamped step predicts a gain
+        below :data:`anri.calib.detector.TOL` or the model's rounding: theory page, detector, :eq:`det-stop`; ``fit``
+        attrs "reason", "decrement", "floor"), after a warm start of each spot's own parameters (at most
         :data:`anri.calib.detector.WARM_ITER` iterations)
     one_convergence
         Fit one convergence for both directions (ky = kz): where the core and the convergences cannot be told apart
@@ -862,7 +863,8 @@ def stage_detector(
             for k in detector.SHARED:
                 gg.attrs[k], gg.attrs[k + "_se"] = r[k], r[k + "_se"]
             gg.attrs["knots"] = r["knots"]
-            gg.attrs["nll"], gg.attrs["n_spots"], gg.attrs["converged"] = r["nll"], r["n_spots"], r["converged"]
+            for k in ("nll", "n_spots", "converged", "reason", "decrement", "floor", "n_held", "iterations"):
+                gg.attrs[k] = r[k]
             gg["correlation"] = r["correlation"]
         for name, gr, a, b, rate, u in zip(names, groups, all_fit["groups"], res["groups"], rates, use):
             sg = hf.create_group(f"spots/{name}")

@@ -10,37 +10,12 @@ from unittest import mock
 import jax
 import numpy as np
 
-import anri.crystal.structure
-import anri.maths.rotation
 from anri.calib import detector
 from anri.io.imaged11 import geom_from_pars
+from tests.detector_case import PARS, SENSOR, simulate
 from tests.gonio import nscope_pars
 
 jax.config.update("jax_enable_x64", True)
-
-PARS = {
-    "y_center": 1024.0, "y_size": 75.0, "tilt_y": 0.0, "z_center": 1024.0, "z_size": 75.0, "tilt_z": 0.0,
-    "tilt_x": 0.0, "distance": 150e3, "o11": -1, "o12": 0, "o21": 0, "o22": -1,
-    "wavelength": 12.398419843320026 / 72.0, "wedge": 0.0, "chi": 0.0,
-}  # fmt: skip
-TRUE = {"bandwidth": 5e-4, "ky": 6e-5, "kz": 7e-5, "core": 0.15, "wing": 1.2, "fraction": 0.1}
-SENSOR = (1 / 431.0, 750.0)
-
-
-def simulate(seed: int = 0) -> tuple:
-    """A random Si orientation's UBI, its fcc reflections to |h| <= 5, and a geometry with the beam's spreads."""
-    rng = np.random.default_rng(seed)
-    U = np.asarray(anri.maths.rotation.random_rotations(1, rng)[0])
-    ubi = np.linalg.inv(U @ anri.crystal.structure.B_matrix(np.array([5.431] * 3 + [90.0] * 3)))
-    hkls = np.array([h for h in np.ndindex(9, 9, 9)], float) - 4
-    hkls = hkls[(np.abs(hkls).sum(1) > 0) & (np.all(hkls % 2 == 0, 1) | np.all(hkls % 2 == 1, 1))]  # fcc
-    hkls = hkls[np.linalg.norm(hkls, axis=1) <= 5]
-    pars, gonio = nscope_pars(PARS)
-    geom = geom_from_pars(pars, gonio, 0.0, PARS["wavelength"] * TRUE["bandwidth"], TRUE["ky"], TRUE["kz"], 1e4, 1.0,
-                          psf_mix=((1 - TRUE["fraction"], TRUE["core"]), (TRUE["fraction"], TRUE["wing"])),
-                          sensor=SENSOR)  # fmt: skip
-    return ubi, hkls, geom
-
 
 class TestLength(unittest.TestCase):
     def test_length_at(self):
@@ -159,10 +134,14 @@ class TestSolve(unittest.TestCase):
             H[k : k + 5, k : k + 5] = F[j, ns:, ns:]
             gg[:ns] += g[j, :ns]
             gg[k : k + 5] = g[j, ns:]
-        keep = np.arange(n) != ns + 5 * 2 + 4
+        # spot 1's sc offset held (its information and score not zero): the system without it
+        held = np.zeros((n_spots, 5), bool)
+        held[1, 2] = True
+        keep = (np.arange(n) != ns + 5 * 2 + 4) & (np.arange(n) != ns + 5 * 1 + 2)
         step = np.zeros(n)
         step[keep] = -np.linalg.solve(H[np.ix_(keep, keep)], gg[keep])
-        dt, ds, S = detector._solve(g, F, ns, 0.0)
+        dt, ds, S = detector._solve(g, F, ns, 0.0, held)
+        self.assertEqual(ds[1, 2], 0.0)
         # two solves of one system: each to its forward error, condition number x eps
         Hk = H[np.ix_(keep, keep)]
         tol = 2 * np.linalg.cond(Hk) * np.finfo(float).eps
@@ -177,8 +156,19 @@ class TestSolve(unittest.TestCase):
         m = rng.normal(size=(3, 8, 8))
         F = m @ m.transpose(0, 2, 1) + np.eye(8)
         g = rng.normal(size=(3, 8))
-        dt, ds, _ = detector._solve(g, F, 3, 10.0)
+        dt, ds, _ = detector._solve(g, F, 3, 10.0, np.zeros((3, 5), bool))
         self.assertLess(g[:, :3].sum(0) @ dt + np.sum(g[:, 3:] * ds), 0.0)
+
+    def test_held(self):
+        """An offset is held where its standard error, the spot's others held, exceeds the window's span: one inside
+        one frame (omega curvature 3.9e-6 per degree squared, a 0.45 degree window) is, a placed one is not."""
+        F = np.tile(np.diag([4e3, 2e3, 6e4, 9e3, 1e6]), (2, 1, 1))
+        F[1, 4, 4] = 3.9e-6
+        span = np.array([[15.0, 15.0, 0.45]] * 2)
+        held = detector._held(F, span)
+        np.testing.assert_array_equal(held, [[False] * 5, [False] * 4 + [True]])
+        F[1, 4, 4] = 1.01 / 0.45**2  # just placed: its standard error inside the span
+        self.assertFalse(detector._held(F, span).any())
 
 if __name__ == "__main__":
     unittest.main()

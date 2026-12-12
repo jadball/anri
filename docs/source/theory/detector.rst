@@ -692,10 +692,66 @@ The fit is Fisher scoring: the Poisson information :math:`\sum_c \partial_p\lamb
 spot's own parameters eliminated by the Schur complement (a spot's cells depend on the shared parameters and its own
 only). The step is invariant to each parameter's scale, which matters here: a spot's intensity and offsets have
 curvatures from :math:`10^3` to :math:`10^9`, and a quasi-Newton fit (L-BFGS) of a simulation stopped with the wing at an
-infinite width, where its gradient vanishes. It stops when a step gains less than :math:`10^{-3}` in log-likelihood. It
-starts with each spot's own parameters alone, the shared ones held (their starts are rough, and a joint step from
-there moves the shared ones to make up for the spots'); that warm start stops at a gain below 1 or after 30 steps, as
-the joint fit moves every spot's parameters too.
+infinite width, where its gradient vanishes. It starts with each spot's own parameters alone, the shared ones held
+(their starts are rough, and a joint step from there moves the shared ones to make up for the spots'); that warm start
+stops at a gain below 1 or after 30 steps, as the joint fit moves every spot's parameters too.
+
+The joint fit stops on the gain its undamped step predicts, never on the gain a step achieved: a heavily damped step
+gains little anywhere, so a small achieved gain says nothing about the distance to the optimum. With :math:`\vec{g}`
+the score of the half deviance and :math:`\matr{F}` the information (each spot's eliminated by the Schur complement),
+the quadratic model :math:`q(\vec{\Delta}) = \vec{g} \cdot \vec{\Delta} + \tfrac12 \vec{\Delta} \cdot \matr{F}
+\vec{\Delta}` has its minimum at :math:`\vec{\Delta}^* = -\matr{F}^{-1}\vec{g}`, and every parameter's step there
+is bounded by its standard error:
+
+.. math::
+    :label: det-stop
+
+    \delta = \tfrac12\,\vec{g} \cdot \matr{F}^{-1}\vec{g} = -q(\vec{\Delta}^*), \qquad
+    |\Delta^*_p| \le \sqrt{(\matr{F}^{-1})_{pp}}\,\sqrt{2\delta}, \qquad
+    \lambda - n + n\log\frac{n}{\lambda} = n\,(r - \log(1 + r)), \quad r = \frac{\lambda - n}{n}.
+
+**Proof:** ``tests/theory/test_detector.py::test_stop_decrement`` (the minimum of :math:`q`; Cauchy-Schwarz with
+:math:`\matr{F} = \matr{L}\matr{L}^T`, as Lagrange's sum of squares) and ``::test_stop_deviance_term`` (the identity,
+and a relative error :math:`\epsilon` of :math:`\lambda` changing the term by :math:`(\lambda - n)\epsilon`).
+
+A step can be seen to gain only if its gain exceeds the half deviance's rounding, so the fit stops, converged, when
+:math:`\delta` is below the larger of :math:`5 \times 10^{-3}` (every parameter within 0.1 of its standard error of the
+model's optimum) and that rounding's floor; the reason, :math:`\delta` and the floor are recorded. It stops not
+converged after ``max_iter`` steps, or when no step lowers the half deviance with the damping at :math:`10^8`, with
+:math:`\delta` above the floor: then the fit is stuck, not at its precision. Two roundings make the floor:
+
+- **The sum.** Each cell's term is computed in the second form of :eq:`det-stop`, whose rounding is that of
+  :math:`\lambda - n`, not as :math:`\lambda - n + n\log n - n\log\lambda`, which cancels :math:`n \log n`
+  (:math:`7 \times 10^6` for a pixel of :math:`6 \times 10^5` counts, an ulp of 0.5 in float32); the spots' sums are
+  added in float64. What remains is far below :math:`5 \times 10^{-3}`.
+- **The model.** The model computes each spot's centre at its absolute position, :math:`x_k` (the slow and fast pixel,
+  omega in degrees), so its rounding moves the centre by about :math:`u x_k` (:math:`u = 2^{-24}` in float32), afresh
+  at each step, and the half deviance by about :math:`\sum_{\text{spots}} \sum_k \tfrac12 F_{kk} (u x_k)^2` over
+  each spot's offsets not held. Omega dominates: a spot narrow in omega at :math:`|\omega| \approx 150°` is centred
+  to :math:`10^{-5}°`, :math:`10^{-3}` of its width, and its omega's standard error can be smaller than that. This
+  floor is what the fit can resolve in float32: stopped at a floor :math:`f`, each parameter is within
+  :math:`\sqrt{2f}` of its standard error of the optimum (:eq:`det-stop`), about 1.4 at :math:`f = 1`. In float64 the
+  floor is negligible.
+
+**Measured:** 48 Si spots of :math:`10^{3.5}` to :math:`10^6` counts (brightest pixels to :math:`6 \times 10^5`) in
+(9, 15, 15) windows of 0.05° frames at 72 keV, rendered by the fit's own model (``tests/detector_case.py``). Before the
+change the float32 half deviance differed by 0.018 from float64's of the same :math:`\lambda`; after it, by
+:math:`9 \times 10^{-4}`, and at displacements of :math:`10^{-4}` standard errors it varies by :math:`7 \times
+10^{-4}` (sd). The float32 model's own error, against float64 at the same parameters: :math:`5 \times 10^{-4}` rms of
+:math:`\lambda` over the spots' light, up to :math:`10^{-2}`, in the frames on the tails of spots narrow in omega. The
+floor above came to 2.0 (omega 1.85), one spot's omega rounding 1.2 of its standard error. The float32 fit, before
+reporting any convergence, was refused every step at :math:`\delta = 1.1`; it now stops converged at :math:`\delta =
+1.9` below the floor, its shared parameters within 2 standard errors of float64's (ky 1.96, core 1.2), as
+:math:`\sqrt{2 \times 2}` bounds. In float64 it converges at :math:`\delta = 3 \times 10^{-4}` after 36 steps, the
+truth within 1.7 standard errors.
+
+A spot's offset that the data do not place within its window is held at its value, its row and column of the spot's
+information zeroed: one whose standard error, the spot's other parameters held, :math:`1/\sqrt{F_{pp}}`, exceeds the
+window's span in that coordinate (its pixels, or its frames in omega). The model is flat in such an offset inside the
+window and steep at its edge (a spot whose light falls inside one frame has an omega curvature near zero), so its
+quadratic step is far outside the window: one such offset of :math:`3.9 \times 10^{-6}` per degree² (a standard error
+of 500°) had a step of -28°, and a thousandth of the joint step raised the half deviance by :math:`7 \times 10^4`, so
+the damping rose to its limit with the shared parameters unmoved (the 48 spots above; 3 or 4 of their offsets are held).
 
 **Code:** :func:`anri.calib.detector.fit_spots`; no level-2 check (a fit: tested at levels 3 and 4).
 

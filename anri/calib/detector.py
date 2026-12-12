@@ -29,7 +29,7 @@ from anri.geom.gonio import scan_to_sample
 NODES = 4  # Gauss-Legendre points along the chord (the box's moments exact to order 7)
 SHARED = ("bandwidth", "ky", "kz", "core", "wing", "fraction", "length")  # "length": the chord at each knot (um)
 PER_SPOT = ("intensity", "background", "d_sc", "d_fc", "d_omega")
-TOL = 1e-3  # the fit stops when a step gains less log-likelihood than this
+TOL = 5e-3  # the joint fit stops when its undamped step predicts less gain than this: every parameter within 0.1 SE (det-stop)
 WARM_TOL, WARM_ITER = 1.0, 30  # the spots-only warm start: it stops at a gain below 1 in log-likelihood, or 30 steps
 CHUNK = 8  # spots per step of the likelihood's map (memory: the renderer's cells of CHUNK x NODES x 2 peaks)
 
@@ -108,10 +108,12 @@ def _model_chunk(theta: jax.Array, spots: jax.Array, d: dict, c: dict, window: t
 
 def _chunk_scores(theta: jax.Array, s: jax.Array, c: dict, n: jax.Array, good: jax.Array, d: dict, window: tuple,
                   det_shape: tuple) -> tuple:  # fmt: skip
-    """Return one chunk's half deviance, per spot its score [C, 13] and Fisher information [C, 13, 13], and the model.
+    """Return per spot its half deviance [C], score [C, 13] and Fisher information [C, 13, 13], and the model.
 
     Over the shared parameters, then the spot's own (:data:`PER_SPOT`). Each cell's term is lam - n + n log(n / lam)
-    (zero when lam = n: the same minimum as :eq:`det-fit`, on the scale of the number of cells); its derivative in a
+    (zero when lam = n: the same minimum as :eq:`det-fit`, on the scale of the number of cells), computed as
+    n (r - log1p(r)) with r = (lam - n) / n (lam where n = 0): its rounding is that of lam - n, not of n log n
+    (:eq:`det-stop`); the spots' sums are added on the host in float64. Its derivative in a
     parameter p is (1 - n / lam) dlam/dp, and the Poisson Fisher information sum dlam/dp dlam/dq / lam. A spot's cells
     depend on its own parameters only, so one forward Jacobian over the shared ones and a shift of every spot's own
     gives every block.
@@ -124,21 +126,27 @@ def _chunk_scores(theta: jax.Array, s: jax.Array, c: dict, n: jax.Array, good: j
     z = jnp.concatenate([theta, jnp.zeros(s.shape[1])])
     lam = jnp.maximum(model(z), 1e-12)
     J = jax.jacfwd(model)(z)  # [C, cells, ns + 5]
-    nll = jnp.sum(jnp.where(good, lam - n + jax.scipy.special.xlogy(n, n) - n * jnp.log(lam), 0.0))
+    pos = n > 0
+    rr = (lam - n) / jnp.where(pos, n, 1.0)
+    dev = jnp.where(pos, n * (rr - jnp.log1p(rr)), lam)
+    nll = jnp.sum(jnp.where(good, dev, 0.0), axis=1)
     r = jnp.where(good, 1.0 - n / lam, 0.0)
     w = jnp.where(good, 1.0 / lam, 0.0)
     return nll, jnp.einsum("jc,jck->jk", r, J), jnp.einsum("jc,jck,jcl->jkl", w, J, J), lam
 
 
-def _solve(g: np.ndarray, F: np.ndarray, n_shared: int, mu: float) -> tuple:
+def _solve(g: np.ndarray, F: np.ndarray, n_shared: int, mu: float, held: np.ndarray) -> tuple:
     """Return the damped Fisher-scoring step (shared [n_shared], each spot's [N, 5]) and the shared Schur complement.
 
     g [N, n_shared + 5] and F [N, n_shared + 5, n_shared + 5] are each spot's score and information; the shared
     parameters' are the sums of their first n_shared. Each block's diagonal is raised by mu times itself
-    (Levenberg-Marquardt). A spot's parameter that changes no cell (an omega offset of a spot crossing well inside one
-    frame) has a zero row: the block's pseudo-inverse leaves it unmoved and uncoupled.
+    (Levenberg-Marquardt). A spot's parameter that the data do not place within its window (``held`` [N, 5],
+    :func:`_held`) has its row and column zeroed: the block's pseudo-inverse leaves it unmoved and uncoupled.
     """
     ns = n_shared
+    keep = np.concatenate([np.ones((len(g), ns), bool), ~held], 1)
+    g = np.where(keep, g, 0.0)
+    F = np.where(keep[:, :, None] & keep[:, None, :], F, 0.0)
     A = F[:, :ns, :ns].sum(0)
     A = A + mu * np.diag(np.diag(A))
     B = F[:, ns:, :ns]  # [N, 5, ns]
@@ -151,7 +159,29 @@ def _solve(g: np.ndarray, F: np.ndarray, n_shared: int, mu: float) -> tuple:
     rhs = g[:, :ns].sum(0) - np.einsum("jki,jk->i", DB, gs)
     dt = -np.linalg.pinv(S, hermitian=True) @ rhs  # a shared parameter that changes no cell is left unmoved
     ds = -np.einsum("jkl,jl->jk", Dinv, gs + B @ dt)
-    return dt, ds, S
+    return dt, np.where(held, 0.0, ds), S  # exactly unmoved (the pseudo-inverse leaves rounding there)
+
+
+def _held(F: np.ndarray, span: np.ndarray) -> np.ndarray:
+    """Return [N, 5]: which of each spot's parameters to hold.
+
+    Its offsets (sc, fc, omega) whose information F [N, 5, 5] puts their standard error, the others held, beyond the
+    window's span [N, 3] in that coordinate (theory page, detector, after :eq:`det-stop`).
+    """
+    held = np.zeros((len(F), 5), bool)
+    held[:, 2:] = np.diagonal(F, axis1=1, axis2=2)[:, 2:] * span**2 < 1.0
+    return held
+
+
+def _rounding_floor(F: np.ndarray, held: np.ndarray, x: np.ndarray, u: float) -> float:
+    """Return the half deviance's rounding floor (theory page, detector, after :eq:`det-stop`).
+
+    Each spot's centre, computed at its absolute position x [N, 3] (slow and fast pixel, omega in degrees) to a
+    relative rounding u, moves by u x, which changes the half deviance by the sum of F_kk (u x_k)^2 / 2 over its
+    offsets not held (F [N, 5, 5] each spot's information).
+    """
+    Fd = np.diagonal(F, axis1=1, axis2=2)[:, 2:]
+    return float(0.5 * np.sum(np.where(held[:, 2:], 0.0, Fd * (u * x) ** 2)))
 
 
 def _chunked(x: np.ndarray, n_chunks: int) -> np.ndarray:
@@ -242,7 +272,9 @@ def fit_spots(groups: list, crystal: dict, geom: dict, row: dict, det_shape: tup
         own parametrisation (logs of the spreads and lengths, the fraction's logit), from the Fisher information at
         the optimum with each spot's parameters profiled out; per group "spots" [n, 5] (:data:`PER_SPOT`, NaN where
         not used) and "lam" [n, F, S, W] (the model); "nll" (the half deviance: the negative log-likelihood less its
-        saturated value), "n_spots", "converged", "iterations"
+        saturated value), "n_spots", "converged" and "reason" (why it stopped), "decrement" (the gain the last
+        undamped step predicted) and "floor" (the half deviance's rounding there: :eq:`det-stop`), "n_held" (spots'
+        offsets held: not placed within their windows), "iterations"
     """
     log = log or (lambda m: None)
     om = np.asarray(row["omega_sorted"])
@@ -289,7 +321,7 @@ def fit_spots(groups: list, crystal: dict, geom: dict, row: dict, det_shape: tup
         d = with_arrays(big)
         out = [jax.lax.map(lambda a, w=g["window"]: _chunk_scores(theta, a[0], a[1], a[2], a[3], d, w, det_shape),
                            (sp, *arr)) for sp, g, arr in zip(sps, data, big[4])]  # fmt: skip
-        nll = sum(jnp.sum(o[0]) for o in out)
+        nll = jnp.concatenate([o[0].reshape(-1) for o in out])
         g = jnp.concatenate([o[1].reshape(-1, n_shared + 5) for o in out])
         F = jnp.concatenate([o[2].reshape(-1, n_shared + 5, n_shared + 5) for o in out])
         return nll, g, F, tuple(o[3] for o in out)
@@ -297,7 +329,7 @@ def fit_spots(groups: list, crystal: dict, geom: dict, row: dict, det_shape: tup
     def evaluate(theta: np.ndarray, sps: tuple) -> tuple:
         v, g, F, lams = _scores(jnp.asarray(theta), sps, big)
         g, F = np.asarray(g) @ T, T.T @ np.asarray(F) @ T  # the score and information of the fitted parameters
-        return float(v), g, F, lams
+        return float(np.sum(np.asarray(v, np.float64))), g, F, lams
 
     # each spot's start: the background its counts' median, the intensity the rest over the unit-intensity model (one
     # evaluation of the same program the fit uses: no second one to compile)
@@ -314,27 +346,49 @@ def fit_spots(groups: list, crystal: dict, geom: dict, row: dict, det_shape: tup
         s[:, 1] = np.log(np.maximum(bg, 1e-3))
         sp0.append(s.ravel())
     sps = tuple(jnp.asarray(x.reshape(g["n_chunks"], CHUNK, 5)) for x, g in zip(sp0, data))
-
+    # each spot's window in its offsets (sc, fc, omega): pixels, pixels and the window's frames in degrees
+    step = float(np.median(np.abs(np.diff(om)))) if len(om) > 1 else 1.0
+    # and its centre's absolute position (slow and fast pixel, omega), which the model's rounding is relative to
+    xabs = np.concatenate([_chunked(np.stack([np.asarray(gr["origin"][1])[:, g["window"][0] // 2] + g["window"][1] / 2,
+                                              np.asarray(gr["origin"][2])[:, g["window"][0] // 2] + g["window"][2] / 2,
+                                              np.abs(np.asarray(gr["omega"], float))], 1), g["n_chunks"]).reshape(-1, 3)
+                           for gr, g in zip(groups, data)])  # fmt: skip
+    span = np.concatenate([np.broadcast_to([g["window"][1], g["window"][2], g["window"][0] * step],
+                                           (g["n_chunks"] * CHUNK, 3)) for g in data]).astype(float)  # fmt: skip
 
     # Fisher scoring, Levenberg-Marquardt damped, each spot's parameters eliminated by the Schur complement: invariant
-    # to each parameter's scale (a spot's intensity and offsets have curvatures from 1e3 to 1e9). Stops when a step
-    # gains less than TOL in log-likelihood; the warm start, only a start (the joint fit moves every spot's parameters
-    # too), at WARM_TOL or WARM_ITER: a few spots with weakly determined offsets can creep for many steps.
+    # to each parameter's scale (a spot's intensity and offsets have curvatures from 1e3 to 1e9). The joint fit stops
+    # when the undamped step's predicted gain is below TOL (:eq:`det-stop`); the warm start, only a start (the joint
+    # fit moves every spot's parameters too), at a gain below WARM_TOL or WARM_ITER steps
     theta = theta0.copy()
     nll, g, F, lams = evaluate(theta, sps)
-    it, converged = 0, False  # it counts both phases; max_iter bounds the joint one
+    it, converged, reason, decrement, floor = 0, False, "", np.nan, np.nan  # max_iter bounds the joint phase
+    u = float(np.finfo(np.asarray(lams[0]).dtype).eps) / 2  # the model's unit roundoff: float32 unless under x64
     # first each spot's own parameters with the shared ones held (their starts are rough: a joint step from there
     # moves the shared ones to make up for them), then all together
     for joint in (False, True):
-        mu, done, k_phase = 1e-3, False, 0
+        mu, k_phase = 1e-3, 0
+        reason = f"{max_iter} iterations" if joint else ""
         while (k_phase < max_iter) if joint else (k_phase < WARM_ITER):
+            held = _held(F[:, n_fit:, n_fit:], span)
+            if joint:
+                dt, ds, _ = _solve(g, F, n_fit, 0.0, held)
+                decrement = -0.5 * (g[:, :n_fit].sum(0) @ dt + np.sum(g[:, n_fit:] * ds))
+                floor = _rounding_floor(F[:, n_fit:, n_fit:], held, xabs, u)
+                if decrement < max(TOL, floor):  # below the floor no step can be seen to gain
+                    converged = True
+                    reason = (f"predicted gain {decrement:.2g} below {TOL:g}" if decrement < TOL else
+                              f"predicted gain {decrement:.2g} below the model's rounding {floor:.2g}")  # fmt: skip
+                    break
             k_phase += 1
             it += 1
-            dt, ds, _ = _solve(g, F, n_fit, mu)
+            dt, ds, _ = _solve(g, F, n_fit, mu, held)
             dt = P @ dt
             if not joint:
-                ds = -np.einsum("jkl,jl->jk", np.linalg.pinv(F[:, n_fit:, n_fit:] + mu * np.eye(5) * np.diagonal(
-                    F[:, n_fit:, n_fit:], axis1=1, axis2=2)[:, None, :], hermitian=True), g[:, n_fit:])
+                Fs = F[:, n_fit:, n_fit:] * ~held[:, :, None] * ~held[:, None, :]
+                Fs = Fs + mu * np.eye(5) * np.diagonal(Fs, axis1=1, axis2=2)[:, None, :]
+                ds = -np.einsum("jkl,jl->jk", np.linalg.pinv(Fs, hermitian=True), np.where(held, 0.0, g[:, n_fit:]))
+                ds = np.where(held, 0.0, ds)
                 dt = np.zeros_like(dt)
             sps_new, k = [], 0
             for sp in sps:
@@ -348,6 +402,8 @@ def fit_spots(groups: list, crystal: dict, geom: dict, row: dict, det_shape: tup
             if not finite or trial[0] >= nll:
                 mu *= 10.0
                 if mu > 1e8:
+                    reason = "no step lowers the half deviance" + (
+                        f" (predicted gain {decrement:.2g}, the model's rounding {floor:.2g})" if joint else "")
                     break
                 continue
             gain = nll - trial[0]
@@ -356,11 +412,10 @@ def fit_spots(groups: list, crystal: dict, geom: dict, row: dict, det_shape: tup
             log(f"iteration {it}{'' if joint else ' (spots only)'}: half deviance {nll:.8g} (-{gain:.3g}), " + ", ".join(
                 f"{k} {float(v):.4g}" if v.ndim == 0 else f"{k} {np.round(np.asarray(v), 1)}"
                 for k, v in _shared(jnp.asarray(theta)).items()))  # fmt: skip
-            if gain < (TOL if joint else WARM_TOL):
-                done = True
+            if not joint and gain < WARM_TOL:
                 break
-        converged = done and joint
-    _, _, S = _solve(g, F, n_fit, 0.0)
+    held = _held(F[:, n_fit:, n_fit:], span)
+    _, _, S = _solve(g, F, n_fit, 0.0, held)
     try:
         cov = P @ np.linalg.inv(S) @ P.T
     except np.linalg.LinAlgError:
@@ -384,10 +439,11 @@ def fit_spots(groups: list, crystal: dict, geom: dict, row: dict, det_shape: tup
         full[~u] = np.nan
         out["groups"].append({"spots": per, "lam": full})
     out.update({"correlation": corr, "nll": nll, "n_spots": int(sum(u.sum() for u in uses)), "converged": converged,
-                "iterations": it})  # fmt: skip
+                "reason": reason, "decrement": float(decrement), "floor": float(floor),
+                "n_held": int(held.sum()), "iterations": it})  # fmt: skip
     log(f"{out['n_spots']} spots: " + ", ".join(f"{k} {out[k]:.4g} ({out[k + '_se']:.2g})" for k in SHARED[:6])
         + f", length {np.round(out['length'], 1)} um; {'converged' if converged else 'not converged'} after {it} "
-        "iterations")  # fmt: skip
+        f"iterations: {reason}; {int(held.sum())} offsets held")  # fmt: skip
     return out
 
 

@@ -621,3 +621,49 @@ def test_sensor_length():
     var = sp.integrate((s - mean) ** 2 * dens, (s, 0, sp.oo)) * sp.sin(tt) ** 2
     assert is_zero(box - t**2 * sp.tan(tt) ** 2 / 12)
     assert is_zero(var / box - 12 * ell**2 * sp.cos(tt) ** 2 / t**2)
+
+
+# ---------------------------------------------------------------------------------------------- det-stop
+
+
+def test_stop_decrement():
+    """det-stop. The quadratic model q(D) = g.D + D.F D / 2 of the half deviance about a point (score g, information F
+    symmetric positive definite, here F = L L^T with L lower triangular of positive diagonal) has its minimum at
+    D* = -F^-1 g, of value -g.F^-1 g / 2 = g.D* / 2: the predicted gain delta = g.F^-1 g / 2. Every parameter's change
+    e_p.D* is within sqrt((F^-1)_pp) sqrt(2 delta), its standard error times sqrt(2 delta): with u = L^-1 e_p and
+    v = L^T D*, (u.u)(v.v) - (u.v)^2 is Lagrange's sum of squares (Cauchy-Schwarz), u.u = (F^-1)_pp, v.v = D*.F D* =
+    2 delta, u.v = e_p.D*."""
+    m = 3
+    L = sp.Matrix(m, m, lambda i, j: sp.Symbol(f"l{i}{j}", positive=(i == j)) if i >= j else 0)
+    g = vec("g")
+    F = L * L.T
+    Finv = F.inv()
+    Ds = -Finv * g
+    q = lambda D: (g.T * D)[0] + (D.T * F * D)[0] / 2
+    delta = (g.T * Finv * g)[0] / 2
+    assert is_zero(q(Ds) + delta)
+    assert is_zero(sp.Matrix([sp.diff(q(Ds + vec("e")), s) for s in vec("e")]).subs(
+        {s: 0 for s in vec("e")}))  # fmt: skip  # stationary: the minimum, F positive definite
+    assert is_zero((g.T * Ds)[0] / 2 + delta)
+    for p in range(m):
+        e = sp.zeros(m, 1)
+        e[p] = 1
+        u = L.inv() * e
+        v = L.T * Ds
+        lagrange = sum(((u[i] * v[j] - u[j] * v[i]) ** 2 for i in range(m) for j in range(i + 1, m)), sp.Integer(0))
+        assert is_zero((u.T * u)[0] - Finv[p, p])
+        assert is_zero((v.T * v)[0] - 2 * delta)
+        assert is_zero((u.T * v)[0] - Ds[p])
+        assert is_zero((u.T * u)[0] * (v.T * v)[0] - (u.T * v)[0] ** 2 - lagrange)
+
+
+def test_stop_deviance_term():
+    """det-stop. A cell's half deviance lam - n + n log(n / lam) equals n (r - log(1 + r)) with r = (lam - n) / n
+    (n > 0), and lam at n = 0; a relative error eps of lam changes it by (lam - n) eps to first order: its rounding
+    scales with the residual, not with n log n."""
+    lam, n, eps = sp.symbols("lambda n epsilon", positive=True)
+    d = lambda x: x - n + n * sp.log(n / x)
+    r = (lam - n) / n
+    assert is_zero(sp.expand_log(d(lam) - n * (r - sp.log(1 + r)), force=True))
+    assert sp.limit(d(lam), n, 0) == lam
+    assert is_zero(sp.diff(d(lam * (1 + eps)), eps).subs(eps, 0) - (lam - n))
