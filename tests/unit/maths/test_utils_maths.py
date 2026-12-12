@@ -6,7 +6,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from anri.maths.utils import bin_fractions, float32, float64, fusion_barrier, truncated_moments
+from anri.maths.utils import bin_fractions, float32, float64, fusion_barrier, least_determined, truncated_moments
 
 jax.config.update("jax_enable_x64", True)
 
@@ -91,3 +91,20 @@ class TestFusionBarrier(unittest.TestCase):
                 d = jax.vmap(jax.jacfwd(f))(x)
                 # float32: two positive terms on (0.1, 1), no cancellation, a few roundings each
                 np.testing.assert_allclose(np.asarray(d), dwant, rtol=4 * float(np.finfo(np.float32).eps))
+
+
+class TestLeastDetermined(unittest.TestCase):
+    def test_eigen(self):
+        """least_determined: uncorrelated parameters give 1; two nearly equal columns of the information give a small
+        eigenvalue along their difference; a singular information gives 0 and its null vector."""
+        lam, _ = least_determined(np.diag([4.0, 1e6, 9.0]))
+        self.assertAlmostEqual(lam, 1.0, places=12)
+        J = np.array([[1.0, 1.0 + 1e-3, 0.0], [1.0, 1.0, 0.0], [0.0, 0.0, 1.0], [0.5, 0.5 + 2e-3, 1.0]])
+        lam, v = least_determined(J.T @ J)
+        self.assertLess(lam, 1e-3)
+        self.assertGreater(abs(v[0]), 0.6)
+        self.assertGreater(abs(v[1]), 0.6)
+        self.assertLess(abs(v[2]), 0.1)
+        lam, v = least_determined(np.array([[1.0, 1.0], [1.0, 1.0]]))
+        self.assertEqual(lam, 0.0)
+        np.testing.assert_allclose(np.abs(v), [2**-0.5] * 2, rtol=1e-12)

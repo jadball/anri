@@ -64,6 +64,35 @@ parallax), and the pixel goes to the nearest ring if within that ring's toleranc
 :math:`\lfloor(\eta + 180°)/b_\eta\rfloor \bmod n_\eta`, omega bin :math:`\lfloor(\omega - \omega_0)/b_\omega\rfloor` on the scan
 (``tests/theory/test_indexing.py::test_pixel_angles_code``, ``tests/theory/test_indexing.py::test_histogram_code``).
 
+**Omega bins are whole frames.** A pixel's omega is its frame's centre, so a frame's light goes whole to the bin
+holding its centre, while the model puts light in a bin by where in omega it falls (:eq:`idx-bilinear`). The two
+agree only where each frame's omega lies within its bin. A frame that straddles a bin edge puts the light it recorded
+beyond the edge in the wrong bin: with frames of 0.2° and bins of 0.25°, the frame over [0.4°, 0.6°) goes whole to the
+bin [0.5°, 0.75°), half of its omega outside it. The histogram's omega bin is therefore made a whole number of
+frames, from the width asked for, :math:`b`, and the frames' step :math:`h` (the cells they tile, :eq:`ps-edges`), with
+the first bin starting at the first frame's start :math:`\omega_0` (the fit's bins keep the width asked, in whole bins); and with each frame's own range
+:math:`[a_j, b_j)` (:eq:`ps-frame-range`) and bin :math:`o_j`, the light recorded beyond the bins' edges reaches at most
+
+.. math::
+    :label: idx-frames
+
+    b_\omega = \max\big(1, \operatorname{round}(b/h)\big)\,h, \qquad
+    d = \max_j \max\big(\omega_0 + o_j b_\omega - a_j,\; b_j - \omega_0 - (o_j + 1) b_\omega,\; 0\big).
+
+Frames that tile the scan on the bins' grid (:math:`a_j = \omega_0 + jh`, :math:`b_j = a_j + h`) have :math:`d = 0`:
+frame :math:`j`'s centre is in bin :math:`\lfloor (j + \tfrac{1}{2})/k \rfloor = \lfloor j/k \rfloor`, which spans frames
+:math:`k\lfloor j/k\rfloor` to :math:`k\lfloor j/k\rfloor + k - 1`. An interlaced scan's second pass, shifted by
+:math:`s` from the gaps it fills (ID11's ``finterlaced``, ``shift_pos``), has :math:`d = s`: 0.014° on frames of
+0.2°, 7 % of a bin of one frame and 1.4 % of a fit bin of 1°. ImageD11's uniform bins (``obinedges``) record the
+second pass's frames as filling the gaps exactly; anri uses each frame's recorded range where the scan has one.
+
+**Definition:** which bin holds a frame's light; :math:`d` bounds the omega by which the histogram misplaces it, against
+the model's bins. Proved by ``tests/theory/test_indexing.py::test_frame_bins`` (tiling frames, exactly) and checked
+against the code by ``tests/theory/test_indexing.py::test_frame_bins_code`` (an interlaced scan, :math:`d = s`).
+
+**Code:** :func:`anri.index.data.frame_bins`, :func:`anri.index.stages.stage_histogram` (its omega bins; it logs
+:math:`d`).
+
 **Code:** :func:`anri.index.data.pixel_angles`, :func:`anri.index.data.histogram`,
 :func:`anri.index.data.histogram_pixels`.
 

@@ -521,10 +521,11 @@ def test_faces_partition():
     # rows below a face at z (edges z - k h): K of them telescope to Phi(z) - Phi(z - K h), Phi(-oo) = 0
     assert is_zero(sp.summation(F(z - (k - 1) * h) - F(z - k * h), (k, 1, K)).doit() - (F(z) - F(z - K * h)))
     assert Phi(-sp.oo) == 0 and Phi(sp.oo) == 1  # K -> oo: no cells left beyond
-    # omega: edges e0..e4, window frames 1 and 2
-    e = sp.symbols("e0:5", real=True)
-    P = [Phi(e[j + 1]) - Phi(e[j]) for j in range(4)]
-    L0, L1 = Phi(e[1]) - Phi(e[0]), Phi(e[4]) - Phi(e[3])
+    # omega: four frames, each over its own range [a_j, b_j) (ps-frame-range), window frames 1 and 2; the frames
+    # beyond the window's omega faces record R0 and R1
+    a, b = sp.symbols("a0:4", real=True), sp.symbols("b0:4", real=True)
+    P = [Phi(b[j]) - Phi(a[j]) for j in range(4)]
+    R0, R1 = P[0], P[3]
     captured, L2, L3, L4, L5 = 0, 0, 0, 0, 0
     for j in (1, 2):
         r = sp.symbols(f"r{j}_0:3", real=True)  # the row window's edges, standardised by slow given frame j
@@ -536,35 +537,89 @@ def test_faces_partition():
             L4 += P[j] * p_s * Phi(c[0])
             L5 += P[j] * p_s * Phi(-c[2])
             captured += P[j] * p_s * ((Phi(c[1]) - Phi(c[0])) + (Phi(c[2]) - Phi(c[1])))
-    assert is_zero(captured + L0 + L1 + L2 + L3 + L4 + L5 - (Phi(e[4]) - Phi(e[0])))
+    total = captured + L2 + L3 + L4 + L5 + R0 + R1
+    assert is_zero(total - sum(P))  # ps-face-sum: the frames' recorded light
+    # frames that tile the scan (ps-edges): a_j = e_j, b_j = e_{j+1}; the faces are then the tails L0, L1 of
+    # ps-faces (m = 1, A_k = B_k = e_k), and the scan's light is in_range
+    e = sp.symbols("e0:5", real=True)
+    tile = {**{a[j]: e[j] for j in range(4)}, **{b[j]: e[j + 1] for j in range(4)}}
+    assert is_zero(R0.subs(tile) - (Phi(e[1]) - Phi(e[0]))) and is_zero(R1.subs(tile) - (Phi(e[4]) - Phi(e[3])))
+    assert is_zero(total.subs(tile) - (Phi(e[4]) - Phi(e[0])))
 
 
-def _faces_sp(mu: np.ndarray, shape: tuple, edges: np.ndarray, origin: tuple, window: tuple) -> tuple:
-    """:eq:`ps-faces` evaluated with sympy at 30 digits: the six L_k, and per face the largest T(1) / T(0) over its
-    Gaussians (:eq:`ps-face-reach`)."""
+def _interlaced(n_pairs: int, shift: sp.Rational) -> list:
+    """An interlaced scan's frames [a_j, b_j), exact: a first pass over [0.4 k, 0.4 k + 0.2), and a second filling the
+    gaps shifted by shift (as ID11's finterlaced: gaps and overlaps of width shift), sorted by centre."""
+    w = sp.Rational(1, 5)
+    out = []
+    for k in range(n_pairs):
+        out += [(2 * w * k, 2 * w * k + w), (2 * w * k + w + shift, 2 * w * k + 2 * w + shift)]
+    return out
+
+
+def _cover(frames: list) -> int:
+    """The most frames holding one omega: count them at each frame's start (the count only rises at a start)."""
+    return max(sum(1 for lo, hi in frames if lo <= x < hi) for x, _ in frames)
+
+
+def test_face_bounds():
+    """ps-faces' bounds on the omega faces: the light the frames beyond each face record, R0 and R1, is at most L0
+    and L1, for every window position, on an interlaced scan with gaps and overlaps (exact frames, 30 digits); the
+    recorded light is at most m in_range; and with m = 1 an overlap's light can exceed the span's, so m is needed."""
+    frames = _interlaced(4, sp.Rational(11, 800))
+    n, m = len(frames), _cover(frames)
+    assert m == 2
+    A = [min(lo for lo, _ in frames[k:]) for k in range(n)] + [max(hi for _, hi in frames)]
+    B = [min(lo for lo, _ in frames)] + [max(hi for _, hi in frames[:k]) for k in range(1, n + 1)]
+    for mu, sd in ((sp.Rational(41, 100), sp.Rational(1, 200)), (sp.Rational(7, 10), sp.Rational(3, 10)),
+                   (sp.Rational(-1, 10), sp.Rational(1, 2))):  # fmt: skip
+        def t(x: sp.Expr, mu: sp.Expr = mu, sd: sp.Expr = sd) -> sp.Expr:
+            return Phi((x - mu) / sd)
+
+        P = [t(hi) - t(lo) for lo, hi in frames]
+        for k in range(n + 1):
+            R0, R1 = sum(P[:k]), sum(P[k:])
+            assert sp.N(m * (t(B[k]) - t(B[0])) - R0, 30) >= 0
+            assert sp.N(m * (t(A[n]) - t(A[k])) - R1, 30) >= 0
+        assert sp.N(m * (t(A[n]) - t(B[0])) - sum(P), 30) >= 0
+    # a sharp peak in an overlap: the two frames there record more than the light over the span they reach
+    mu, sd = sp.Rational(2, 5) + sp.Rational(11, 1600), sp.Rational(1, 1000)
+    P = [Phi((hi - mu) / sd) - Phi((lo - mu) / sd) for lo, hi in frames]
+    assert sp.N(sum(P[:3]) - (Phi((B[3] - mu) / sd) - Phi((B[0] - mu) / sd)), 30) > 0
+
+
+def _faces_sp(mu: np.ndarray, shape: tuple, frames: np.ndarray, origin: tuple, window: tuple) -> tuple:
+    """:eq:`ps-faces` evaluated with sympy at 30 digits, for frames [n, 2] (each frame's [a_j, b_j), sorted): the six
+    L_k, per face the largest T(1) / T(0) over its Gaussians (:eq:`ps-face-reach`), the frame masses P_j
+    (:eq:`ps-frame-range`), and the light the frames beyond the omega faces record, R0 and R1."""
     mu_s, mu_f, mu_o = (sp.Float(x, 30) for x in mu)
     ss, ff, oo, sf, so, fo = (sp.Float(x, 30) for x in shape)
     jo, i0, j0 = (np.asarray(x) for x in origin)
     wo, ws, wf = window
-    n = len(edges) - 1
+    n = len(frames)
+    F = [(sp.Float(x, 30), sp.Float(y, 30)) for x, y in frames]
+    m = _cover(F)
+    A = [min(x for x, _ in F[k:]) for k in range(n)] + [max(y for _, y in F)]  # A_k, A_n = B_n
+    B = [min(x for x, _ in F)] + [max(y for _, y in F[:k]) for k in range(1, n + 1)]  # B_k, B_0 = A_0
     det = ss * oo - so**2
     g_s, g_o = (sf * oo - fo * so) / det, (fo * ss - sf * so) / det
     V_f = ff - (g_s * sf + g_o * fo)
     sd_o = sp.sqrt(oo)
-    E = [sp.Float(x, 30) for x in edges]
 
     def t(x: sp.Expr) -> sp.Expr:
         return Phi((x - mu_o) / sd_o)
 
     lo, hi = min(max(int(jo), 0), n), min(max(int(jo) + wo, 0), n)
-    L = [t(E[lo]) - t(E[0]), t(E[n]) - t(E[hi]), 0, 0, 0, 0]
-    T1 = [t(E[max(lo - 1, 0)]) - t(E[0]), t(E[n]) - t(E[min(hi + 1, n)])]
+    L = [m * (t(B[lo]) - t(B[0])), m * (t(A[n]) - t(A[hi])), 0, 0, 0, 0]
+    T1 = [m * (t(B[max(lo - 1, 0)]) - t(B[0])), m * (t(A[n]) - t(A[min(hi + 1, n)]))]
     rho = [T1[0] / L[0] if L[0] > 0 else 0, T1[1] / L[1] if L[1] > 0 else 0, 0, 0, 0, 0]
+    P = [t(y) - t(x) for x, y in F]
+    R = [sum(P[:lo]), sum(P[hi:])]
     for a in range(wo):
         fr = int(jo) + a
         if not 0 <= fr < n:
             continue
-        p_o, m_o, v_o = _n(truncated(E[fr], E[fr + 1], mu_o, sd_o))
+        p_o, m_o, v_o = _n(truncated(F[fr][0], F[fr][1], mu_o, sd_o))
         kappa = so / oo
         mu_so, var_so = _n((mu_s + kappa * (m_o - mu_o), ss - so**2 / oo + kappa**2 * v_o))
         sd_so = sp.sqrt(var_so)
@@ -582,39 +637,87 @@ def _faces_sp(mu: np.ndarray, shape: tuple, edges: np.ndarray, origin: tuple, wi
                             (5, (mean_f - j0[a] - wf + sp.Rational(1, 2)) / sd_f)):  # fmt: skip
                 L[face] += p_o * p_s * Phi(x)
                 rho[face] = max(rho[face], Phi(x - 1 / sd_f) / Phi(x))
-    return np.array([float(sp.N(x, 30)) for x in L]), np.array([float(sp.N(x, 30)) for x in rho])
+    def num(v: list) -> np.ndarray:
+        return np.array([float(sp.N(x, 30)) for x in v])
+
+    return num(L), num(rho), num(P), num(R)
 
 
 def test_faces_code():
     """_window_cells' light beyond each face of a correlated peak's window, and each face's decay, against
-    :eq:`ps-faces` and :eq:`ps-face-reach`; with the window's cells they make up the scan's light (:eq:`ps-face-sum`).
-    Two windows: one cutting the peak on every face, and one reaching past the scan's first frame."""
+    :eq:`ps-faces` and :eq:`ps-face-reach`; with the window's cells and the frames beyond its omega faces they make up
+    the scan's recorded light (:eq:`ps-face-sum`). Frames that tile the scan, with two windows (one cutting the peak
+    on every face, one reaching past the scan's first frame), and an interlaced scan's frames (ps-frame-range: gaps
+    and overlaps), whose omega faces bound the light their frames record."""
     omega = np.arange(-0.2, 0.2001, 0.05)
+    # ID11's finterlaced: a pass over [0.1 k, 0.1 k + 0.05), then one back over the gaps, shifted by 0.004
+    starts = np.arange(-0.2, 0.2001, 0.1)
+    fwd = np.stack([starts, starts + 0.05], 1)
+    back = np.stack([starts + 0.054, starts + 0.104], 1)[::-1, ::-1]  # turning back: start above stop
+    ranges = np.concatenate([fwd, back])
+    inter = ranges.mean(1)
     shape = (0.8, 0.5, 0.0016, 0.2, 0.012, -0.008)  # (ss, ff, oo, sf, so, fo): positive definite
     window = (3, 3, 3)
-    for mu in (np.array([20.3, 30.6, 0.013]), np.array([20.3, 30.6, -0.21])):
+    cases = [(omega, None, np.array([20.3, 30.6, 0.013])), (omega, None, np.array([20.3, 30.6, -0.21])),
+             (inter, ranges, np.array([20.3, 30.6, 0.013])), (inter, ranges, np.array([20.3, 30.6, 0.057]))]
+    for om, rg, mu in cases:
         with float64():
-            r = make_row(omega, np.zeros_like(omega))
+            r = make_row(om, np.zeros_like(om), omega_range=rg)
             out = _window_cells(jnp.asarray(mu), tuple(jnp.asarray(x) for x in shape), None, r, window, (64, 64))
         frac, origin, (f_o, f_fr, decay) = out[0], out[7], out[8]
         face = np.concatenate([np.asarray(f_o), np.asarray(f_fr).sum(0)])
-        edges = np.asarray(r["omega_edges"])
-        L, rho = _faces_sp(mu, shape, edges, origin, window)
+        if rg is None:  # the frames are the cells of ps-edges (test_make_row_edges)
+            e = np.asarray(r["omega_edges"])
+            frames = np.stack([e[:-1], e[1:]], 1)
+        else:
+            frames = np.sort(rg, 1)[np.argsort(om, kind="stable")]
+        L, rho, P, R = _faces_sp(mu, shape, frames, origin, window)
         assert L.min() >= 0 and L[1] > 1e-3 and L[2:].min() > 1e-3  # every face but the clipped one holds light
         # each L_k is a sum of at most wo x ws = 9 products of Phi of O(1) arguments, each argument from ~30
-        # operations of condition O(10) (as test_window_cells_code): 1e3 ulps per term, absolute
-        np.testing.assert_allclose(face, L, rtol=0, atol=9 * 1e3 * EPS)
+        # operations of condition O(10) (as test_window_cells_code): 1e3 ulps per term, absolute; faces 0 and 1
+        # times m <= 2
+        np.testing.assert_allclose(face, L, rtol=0, atol=2 * 9 * 1e3 * EPS)
         # a ratio of two tails, each good to 1e3 ulps relative to its own size where it holds light (Phi is accurate
         # relative to itself in the lower tail): 2e3 ulps relative
         np.testing.assert_allclose(np.asarray(decay), rho, rtol=2e3 * EPS, atol=0)
-        real = (int(origin[0]) + np.arange(window[0]) >= 0) & (int(origin[0]) + np.arange(window[0]) < len(omega))
-        in_range = float(sp.N(Phi((edges[-1] - mu[2]) / sp.sqrt(sp.Float(shape[2], 30)))
-                              - Phi((edges[0] - mu[2]) / sp.sqrt(sp.Float(shape[2], 30))), 30))  # fmt: skip
-        # 27 cells and 6 faces, each good to the tolerances above
-        total = np.asarray(frac)[real].sum() + face.sum()
-        np.testing.assert_allclose(total, in_range, rtol=0, atol=(27 + 6 * 9) * 1e3 * EPS)
-        if mu[2] < omega[0]:
+        real = (int(origin[0]) + np.arange(window[0]) >= 0) & (int(origin[0]) + np.arange(window[0]) < len(om))
+        # ps-face-sum: the window's 27 cells, faces 2 to 5 and the frames beyond faces 0 and 1 (30 digits) make up
+        # the frames' light, each good to the tolerances above
+        total = np.asarray(frac)[real].sum() + face[2:].sum() + R.sum()
+        np.testing.assert_allclose(total, P.sum(), rtol=0, atol=(27 + 4 * 9) * 1e3 * EPS)
+        assert np.all(R <= L[:2] + 1e-25)  # the omega faces bound what their frames record (both at 30 digits)
+        if rg is None:
+            np.testing.assert_allclose(R, L[:2], rtol=0, atol=9 * 1e3 * EPS)  # and are it, for tiling frames
+        else:
+            assert float(r["omega_cover"]) == 2.0 and np.any(R < L[:2] - 1e-3)  # a strict bound here
+        if mu[2] < om.min():
             assert int(origin[0]) < 0 and face[0] == 0.0 and np.asarray(decay)[0] == 0.0  # no frames before the scan
+
+
+def test_make_row_ranges():
+    """make_row's frame ranges (ps-frame-range) and the faces' B_k, A_k and m (ps-faces), exactly: an interlaced scan
+    given in file order, its second pass turning back (start above stop); and without ranges, the cells."""
+    starts = np.arange(4) * 0.4
+    fwd = np.stack([starts, starts + 0.2], 1)
+    back = np.stack([starts + 0.4125, starts + 0.2125], 1)[::-1]
+    ranges = np.concatenate([fwd, back])
+    omega = ranges.mean(1)
+    with float64():
+        r = make_row(omega, np.zeros_like(omega), omega_range=ranges)
+        t = make_row(omega, np.zeros_like(omega))
+    srt = np.sort(ranges, 1)[np.argsort(omega, kind="stable")]
+    n = len(srt)
+    A = [srt[k:, 0].min() for k in range(n)] + [srt[:, 1].max()]
+    B = [srt[:, 0].min()] + [srt[:k, 1].max() for k in range(1, n + 1)]
+    np.testing.assert_array_equal(np.asarray(r["omega_lo"]), srt[:, 0])  # min, max and sorting: exact
+    np.testing.assert_array_equal(np.asarray(r["omega_hi"]), srt[:, 1])
+    np.testing.assert_array_equal(np.asarray(r["omega_above"]), A)
+    np.testing.assert_array_equal(np.asarray(r["omega_below"]), B)
+    assert r["omega_cover"] == _cover([tuple(x) for x in srt]) == 2
+    e = np.asarray(t["omega_edges"])
+    for k, v in (("omega_lo", e[:-1]), ("omega_hi", e[1:]), ("omega_above", e), ("omega_below", e)):
+        np.testing.assert_array_equal(np.asarray(t[k]), v)
+    assert t["omega_cover"] == 1
 
 
 def test_face_reach():
@@ -672,6 +775,37 @@ def test_window_origin_code():
             f_mu = mf + fo / oo * (m - mo)
             assert int(i0[n]) == int(sp.floor(s_mu + sp.Rational(1, 2))) - window[1] // 2, (n, s_mu)
             assert int(j0[n]) == int(sp.floor(f_mu + sp.Rational(1, 2))) - window[2] // 2, (n, f_mu)
+
+
+def test_shutter_code():
+    """read_omega_ranges' frame ranges with a shutter's delay against :eq:`ps-shutter`, from an interlaced scan's
+    record: each range moved on by the delay times its frame's speed (sweep over exposure time), both passes in their
+    own direction. Expected in exact rationals of the same float inputs; the code's path is a product, a quotient and
+    a sum: three roundings of at most the largest term."""
+    import os
+    import tempfile
+
+    import h5py
+
+    from anri.io.imaged11 import read_omega_ranges
+
+    start = np.array([0.0, 0.4, 0.8, 1.01375, 0.61375, 0.21375])  # forward, then back over the gaps
+    delta = np.array([0.19996, 0.19996, 0.19996, -0.19996, -0.19996, -0.19996])
+    expo, delay = 0.08, 0.0103
+    with tempfile.TemporaryDirectory() as tmp:
+        path = os.path.join(tmp, "master.h5")
+        with h5py.File(path, "w") as h:
+            h["1.1/measurement/diffrz_trig"] = start
+            h["1.1/measurement/diffrz_delta"] = delta
+            h["1.1/instrument/frelon3/acq_parameters/acq_expo_time"] = expo
+        ds = {"masterfile": path, "scans": ["1.1"], "omegamotor": "diffrz", "omega": (start + delta / 2)[None],
+              "detector": "frelon3"}
+        r = sp.Rational
+        shift = [r(delay) * r(d) / r(expo) for d in delta]
+        expected = np.array([[[float(r(s0) + sh), float(r(s0) + r(d) + sh)] for s0, d, sh in zip(start, delta, shift)]])
+        agree(expected, read_omega_ranges, ds, 1e-3, delay, **tol(float(np.max(np.abs(expected))), 3))
+        # no delay: the record itself (a copy, exact)
+        np.testing.assert_array_equal(read_omega_ranges(ds)[0], np.stack([start, start + delta], 1))
 
 
 if __name__ == "__main__":

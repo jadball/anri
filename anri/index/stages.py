@@ -53,7 +53,7 @@ from anri.io.provenance import (
     write_results,
 )
 
-from .data import B_E, B_O, R_E, R_O, reachable_eta, sample_groups, scan_bins, set_y0
+from .data import B_E, B_O, R_E, R_O, frame_bins, reachable_eta, sample_groups, scan_bins, set_y0
 from .mask import voxel_grid
 from .occupancy import MAX_ITER, RTOL
 from .orientations import select_by_likelihood
@@ -399,16 +399,42 @@ def open_dataset(
     rows = coarsen_scan({"dty0": float(ybin[0]), "ystep": ystep0, "n_rows": len(ybin), "voxel": ystep0,
                          "width_beam": 0.0}, gridstep)  # fmt: skip
     om0, ostep = float(oedge[0]), float(np.median(np.diff(oedge)))
-    b_e, b_o = float(bins[0]), float(bins[1])
+    # omega bins of whole frames (idx-frames), and how far the frames' recorded ranges reach beyond them
+    delay = g["response"].get("shutter_delay")  # a shutter's delay after the gate (ps-shutter)
+    ranges = anri.io.imaged11.read_omega_ranges(ds, delay=delay)
+    if delay:
+        log(f"frames' ranges moved on by the shutter's delay, {delay * 1e3:.3g} ms (ps-shutter)")
+    if ranges is None and ds["omega"] is not None:  # the cells of each scan's frame centres (ps-edges)
+        cells = []
+        for om_s in np.asarray(ds["omega"], float):
+            om_s = np.sort(om_s[np.isfinite(om_s)])
+            if om_s.size > 1:
+                mids = 0.5 * (om_s[1:] + om_s[:-1])
+                e = np.concatenate([[2 * om_s[0] - mids[0]], mids, [2 * om_s[-1] - mids[-1]]])
+                cells.append(np.stack([e[:-1], e[1:]], 1))
+        ranges = np.concatenate(cells) if cells else None
+    b_e = float(bins[0])
+    om_end = float(oedge[-1])
+    if ranges is not None:  # the bins start where the first frame does, and end where the last frame does
+        om0, om_end = float(np.nanmin(ranges)), float(np.nanmax(ranges))
+    b_o, reach = (float(bins[1]), 0.0) if ranges is None else frame_bins(float(bins[1]), ostep, om0, ranges)
+    if abs(b_o - float(bins[1])) > 1e-9 * float(bins[1]):
+        log(f"omega bins of {b_o:.6g} deg, {round(b_o / ostep)} frames of {ostep:.6g}, for {float(bins[1]):g} asked: "
+            "a frame's light goes whole to one bin (idx-frames); the fit's bins keep their width in whole bins")  # fmt: skip
+    if reach > 1e-9 * b_o:
+        log(f"frames reach up to {reach:.4g} deg ({reach / b_o * 100:.1f}% of an omega bin) beyond their bin: the "
+            "light they recorded there is in the wrong bin (idx-frames)")  # fmt: skip
     r_e, r_o = int(fit_factor[0]), int(fit_factor[1])
-    n_e, n_o = round(360 / b_e), round(float(oedge[-1] - oedge[0]) / b_o)
+    if r_o >= 1 and b_o != float(bins[1]):  # the fit's omega bins as wide as asked, in whole lit bins
+        r_o = max(1, round(float(bins[1]) * r_o / b_o))
+    n_e, n_o = round(360 / b_e), round((om_end - om0) / b_o)
     if abs(n_e * b_e - 360) > 1e-6 or n_e % r_e or r_e < 1 or r_o < 1:
         msg = f"bins {bins}, fit_factor {fit_factor}: 360 deg must be a whole number of fit eta bins"
         raise ValueError(msg)
     n_o -= n_o % r_o
     scan = {"dty0": rows["dty0"], "ystep": rows["ystep"], "n_rows": rows["n_rows"], "om0": om0, "voxel": rows["voxel"],
             "width_beam": rows["width_beam"], "n_e": n_e, "n_o": n_o, "omega_step": ostep, "b_e": b_e, "b_o": b_o,
-            "r_e": r_e, "r_o": r_o}  # fmt: skip
+            "r_e": r_e, "r_o": r_o, "omega_reach": reach}  # fmt: skip
     y0_ds = ds["y0"]
     geom = _geometry(pars, gonio, 0.0 if y0_ds is None else y0_ds, rows["ystep"], pol_factor, intensity)
     _, _, ops = _lattice(lpars, sg)
@@ -594,9 +620,11 @@ def stage_histogram(
         The predicted intensities' factors besides ``|F|^2``, for the later stages: "lorentz_polarisation" (the
         physics), "polarisation" or "none" (e.g. simulated data without a Lorentz factor)
     bins
-        The lit histogram's bins (deg): eta, omega. 360 deg must be a whole number of them
+        The lit histogram's bins (deg): eta, omega. 360 deg must be a whole number of them. The omega bin is made a
+        whole number of frames, the nearest to the width asked (theory: indexing, idx-frames; logged where changed)
     fit_factor
-        The fit's bins as multiples of the lit bins: eta, omega (default 2 x 4: 1 x 1 deg)
+        The fit's bins as multiples of the lit bins: eta, omega (default 2 x 4: 1 x 1 deg). Where the omega bin was
+        made whole frames, the fit's omega bin keeps the width asked, in whole lit bins
     data
         "sparse" (the segmented pixels) or "raw": the raw frames of the DataSet's master file, exact Poisson counts
         with nothing cut, and their background measured from the frames, a known offset for the later stages

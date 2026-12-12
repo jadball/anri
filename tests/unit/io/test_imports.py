@@ -95,8 +95,10 @@ def test_poni_generic(tmp_path):
     assert tables["detector"]["eiger"]["shape"] == [10, 20]
 
 
-def _corner_file(path: str, n: tuple, offset: float, orientation: object = None) -> np.ndarray:
-    """A corner file of an undistorted detector, pixel centres at d + offset; returns the corners."""
+def _corner_file(path: str, n: tuple, offset: float, orientation: object = None,
+                 group: str = "entry_0000/pyFAI/Eiger2_CdTe_4M") -> np.ndarray:  # fmt: skip
+    """A corner file of an undistorted detector, pixel centres at d + offset (its group added to the file if there);
+    returns the corners."""
     import h5py
 
     p = 75e-6
@@ -104,8 +106,8 @@ def _corner_file(path: str, n: tuple, offset: float, orientation: object = None)
     corners = np.zeros((*n, 4, 3), np.float32)
     for k, (u, v) in enumerate(((-0.5, -0.5), (0.5, -0.5), (0.5, 0.5), (-0.5, 0.5))):
         corners[:, :, k, 1], corners[:, :, k, 2] = (s + offset + u) * p, (f + offset + v) * p
-    with h5py.File(path, "w") as h:
-        g = h.create_group("entry_0000/pyFAI/Eiger2_CdTe_4M")
+    with h5py.File(path, "a") as h:
+        g = h.create_group(group)
         g["pixel_size"], g["pixel_corners"], g["max_shape"] = [p, p], corners, list(n)
         if orientation is not None:
             g["orientation"] = orientation
@@ -144,6 +146,30 @@ def test_spatial_pointer(tmp_path):
     _corner_file(flipped, n, 0.5, orientation=2)
     with pytest.raises(ValueError, match="orientation 2"):
         imaged11.read_spatial({"detectorh5": flipped, "detector": "eiger"})
+
+
+def test_detectorh5_group(tmp_path):
+    """read_spatial reads a DataSet's detectorh5 from entry_0000's one group with pixel corners, whatever it is called
+    (pyFAI's "Detector" for the Frelon, ImageD11 knowing only its Eiger's and Pilatus's names); those names choose
+    among several groups, and a file whose group cannot be chosen is refused."""
+    import h5py
+
+    n = (4, 6)
+    ulp = (max(n) + 1) * float(np.finfo(np.float32).eps)
+    frelon = str(tmp_path / "frelon.h5")
+    _corner_file(frelon, n, 0.5, group="entry_0000/pyFAI/Detector")
+    _corner_file(frelon, n, 0.0, group="entry_0001/pyFAI/Detector")  # a later entry: not ImageD11's
+    with h5py.File(frelon, "a") as h:
+        h["entry_0000/pyFAI/definition_local"] = "pyFAI"  # beside the group, as pyFAI writes it
+    dx, dy = imaged11.read_spatial({"detectorh5": frelon, "detector": "frelon3"})
+    assert np.abs(dx - 0.5).max() <= 2 * ulp and np.abs(dy - 0.5).max() <= 2 * ulp  # entry_0000's, at o = 0
+    both = str(tmp_path / "both.h5")
+    _corner_file(both, n, 0.5, group="entry_0000/pyFAI/Detector")
+    _corner_file(both, n, 0.0)
+    dx, dy = imaged11.read_spatial({"detectorh5": both, "detector": "eiger"})
+    assert np.abs(dx).max() <= 2 * ulp and np.abs(dy).max() <= 2 * ulp  # the Eiger's group, by its name
+    with pytest.raises(ValueError, match="pixel_corners"):
+        imaged11.read_spatial({"detectorh5": both, "detector": "frelon3"})
 
 
 def test_poni_pointer(tmp_path):
@@ -209,6 +235,7 @@ def test_gonio_offsets(tmp_path):
     sample as ImageD11's stack does, up to one turn about the beam (par-roll-stack: a constant rotation about x, the
     same at every omega); DCT's axis offset goes on dty."""
     from anri.geom import instrument
+    from anri.maths.utils import float64
 
     inst = instrument.load("ESRF_ID11_NSCOPE")
     pars = {"distance": 150.0, "y_size": 0.075, "z_size": 0.075, "y_center": 1.0, "z_center": 1.0, "tilt_x": 0.0,
@@ -217,10 +244,11 @@ def test_gonio_offsets(tmp_path):
     tables = imaged11.import_pars(pars, "mm", "d")
     offs = params.gonio_offsets(tables["gonio"], inst, "rot", "tilt_y", "dty")
     assert sorted(offs) == ["rot", "tilt_y"]  # ImageD11 gives no axis offset: y0 is the DataSet's
-    new = instrument.frame(inst, {k: v["value"] for k, v in offs.items()}, "rot", "dty")
-    old = nscope_frame(-pars["wedge"], pars["chi"], 0.0)
-    turns = [np.asarray(gonio.scan_rotation(new, om)) @ np.asarray(gonio.scan_rotation(old, om)).T
-             for om in (0.0, 70.0, 200.0)]  # fmt: skip
+    with float64():  # the check is float64's, whatever an earlier test file left set
+        new = instrument.frame(inst, {k: v["value"] for k, v in offs.items()}, "rot", "dty")
+        old = nscope_frame(-pars["wedge"], pars["chi"], 0.0)
+        turns = [np.asarray(gonio.scan_rotation(new, om)) @ np.asarray(gonio.scan_rotation(old, om)).T
+                 for om in (0.0, 70.0, 200.0)]  # fmt: skip
     for Q in turns:
         ulps = 4 * np.finfo(float).eps  # products of two rotations, entries <= 1
         np.testing.assert_allclose(Q, turns[0], rtol=0, atol=ulps)

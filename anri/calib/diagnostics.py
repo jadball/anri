@@ -208,20 +208,25 @@ def detector_profile(detector_file: str, edges: np.ndarray | None = None) -> dic
     Returns
     -------
     dict
-        "edges", "data", "model", "background" (sums per bin); "fit" and "fit_all" (each fit's attributes); "rate"
-        and "use" (every spot's predicted peak rate and whether the result used it)
+        "edges", "data", "model", "background" (sums per bin, in the frames' units: counts, or ADU); "fit" and
+        "fit_all" (each fit's attributes); "predicted" and "use" (every spot's prediction against the linear range,
+        and whether the result used it), "limit" ("max_rate": a photon counter's peak rate, counts / s per pixel;
+        "max_value": an integrating detector's brightest cell, ADU) and its value "limit_value"
     """
     edges = np.arange(0.0, 7.01, 0.25) if edges is None else np.asarray(edges)
     nb = len(edges) - 1
-    out = {"edges": edges, "data": np.zeros(nb), "model": np.zeros(nb), "background": np.zeros(nb), "rate": [],
+    out: dict = {"edges": edges, "data": np.zeros(nb), "model": np.zeros(nb), "background": np.zeros(nb), "predicted": [],
            "use": []}  # fmt: skip
     with h5py.File(detector_file, "r") as h:
         out["fit"], out["fit_all"] = dict(h["fit"].attrs), dict(h["fit_all"].attrs)
+        resolved = read_provenance(detector_file)["resolved"]
+        out["limit"] = "max_value" if "max_value" in resolved else "max_rate"
+        out["limit_value"] = float(resolved[out["limit"]])
         for name in h["windows"]:
             w, sp = h[f"windows/{name}"], h[f"spots/{name}"]
             cnt, good, lam = w["counts"][()], w["good"][()], w["lam"][()]
             use, bg = sp["use"][()], sp["params"][()][:, 1]
-            out["rate"].append(sp["rate"][()])
+            out["predicted"].append(sp["peak" if "peak" in sp else "rate"][()])
             out["use"].append(use)
             n_frames = cnt.shape[1]
             for k in np.flatnonzero(use):
@@ -234,5 +239,5 @@ def detector_profile(detector_file: str, edges: np.ndarray | None = None) -> dic
                 ok = (b >= 0) & (b < nb)
                 for key, v in (("data", c[g]), ("model", m[g]), ("background", np.full(g.sum(), bg[k] * n_frames))):
                     out[key] += np.bincount(b[ok], v[ok], minlength=nb)
-    out["rate"], out["use"] = np.concatenate(out["rate"]), np.concatenate(out["use"])
+    out["predicted"], out["use"] = np.concatenate(out["predicted"]), np.concatenate(out["use"])
     return out

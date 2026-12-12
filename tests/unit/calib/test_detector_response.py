@@ -135,31 +135,45 @@ class TestHold(unittest.TestCase):
         np.testing.assert_array_equal(P[3:6], 0.0)
         self.assertEqual(P.shape, (n, n - 1 - 3))
 
+    def test_core_slow_rows(self):
+        """A core wider along the slow axis (det-psf-slow) adds core_slow after the core: held with the psf, and the
+        crystal's rows after it."""
+        names = detector.shared_names(True, True, 1, slow=True)
+        self.assertEqual(names[3:6], ["core", "core_slow", "fraction"])
+        self.assertEqual(detector.hold_rows("psf", halo=True, box=True, slow=True), (3, 4, 5))
+        self.assertEqual(detector.hold_rows("shape", halo=True, box=True, slow=True), (6, 7, 8, 9))
+        self.assertEqual(len(names), 10)  # the crystal: the four numbers of its covariance that turn with omega
+        with self.assertRaises(ValueError):  # a box crystal's size is always held, a chord's length not here
+            detector.hold_rows("length", halo=True, box=True, slow=True)
+        P = detector.parametrisation(len(names), hold=("psf",), halo=True, box=True, slow=True)
+        np.testing.assert_array_equal(P[3:6], 0.0)
+        self.assertEqual(P.shape, (len(names), len(names) - 3))
+
 
 class TestSolve(unittest.TestCase):
     def test_schur_complement(self):
         """_solve undamped is the Newton step of the whole system, and its Schur complement's inverse the whole
-        inverse's shared block, a spot's dead parameter (zero row: an omega offset inside one frame) left out."""
+        inverse's shared block, a spot's dead parameter (zero row: one that changes no cell) left out."""
         rng = np.random.default_rng(0)
-        ns, n_spots = 3, 4
-        F = np.zeros((n_spots, ns + 5, ns + 5))
+        ns, n_spots, kk = 3, 4, len(detector.PER_SPOT)
+        F = np.zeros((n_spots, ns + kk, ns + kk))
         for j in range(n_spots):
-            m = rng.normal(size=(ns + 5, ns + 5))
-            F[j] = m @ m.T + np.eye(ns + 5)
-        F[2, ns + 4, :], F[2, :, ns + 4] = 0.0, 0.0  # spot 2's omega offset changes no cell
-        g = rng.normal(size=(n_spots, ns + 5))
-        g[2, ns + 4] = 0.0
-        # the whole system: shared first, then each spot's 5
-        n = ns + 5 * n_spots
+            m = rng.normal(size=(ns + kk, ns + kk))
+            F[j] = m @ m.T + np.eye(ns + kk)
+        F[2, ns + kk - 1, :], F[2, :, ns + kk - 1] = 0.0, 0.0  # spot 2's last parameter changes no cell
+        g = rng.normal(size=(n_spots, ns + kk))
+        g[2, ns + kk - 1] = 0.0
+        # the whole system: shared first, then each spot's kk
+        n = ns + kk * n_spots
         H, gg = np.zeros((n, n)), np.zeros(n)
         for j in range(n_spots):
-            k = ns + 5 * j
+            o = ns + kk * j
             H[:ns, :ns] += F[j, :ns, :ns]
-            H[k : k + 5, :ns], H[:ns, k : k + 5] = F[j, ns:, :ns], F[j, :ns, ns:]
-            H[k : k + 5, k : k + 5] = F[j, ns:, ns:]
+            H[o : o + kk, :ns], H[:ns, o : o + kk] = F[j, ns:, :ns], F[j, :ns, ns:]
+            H[o : o + kk, o : o + kk] = F[j, ns:, ns:]
             gg[:ns] += g[j, :ns]
-            gg[k : k + 5] = g[j, ns:]
-        keep = np.arange(n) != ns + 5 * 2 + 4
+            gg[o : o + kk] = g[j, ns:]
+        keep = np.arange(n) != ns + kk * 2 + kk - 1
         step = np.zeros(n)
         step[keep] = -np.linalg.solve(H[np.ix_(keep, keep)], gg[keep])
         dt, ds, S = detector._solve(g, F, ns, 0.0)
@@ -179,6 +193,76 @@ class TestSolve(unittest.TestCase):
         g = rng.normal(size=(3, 8))
         dt, ds, _ = detector._solve(g, F, 3, 10.0)
         self.assertLess(g[:, :3].sum(0) @ dt + np.sum(g[:, 3:] * ds), 0.0)
+        dt, ds, _ = detector._solve(g, F, 3, 10.0, np.r_[np.ones(7), 25.0])
+        self.assertLess(g[:, :3].sum(0) @ dt + np.sum(g[:, 3:] * ds), 0.0)
+
+    def test_floor_bounds_a_weak_parameter(self):
+        """det-damping: a spot parameter whose cells change by eps (score ~ eps, information ~ eps^2: a faint spot's log
+        intensity) steps by ~1 / eps damped by its diagonal alone, by at most |g| s^2 / mu with the floor, whatever eps;
+        undamped, the floor changes nothing."""
+        rng = np.random.default_rng(2)
+        ns, n_spots, n_cells = 2, 3, 40
+        kk = len(detector.PER_SPOT)
+        floor = np.r_[np.ones(ns + kk - 1), 1.0 / 0.2**2]  # the weak parameter's scale s = 0.2
+        steps = []
+        for eps in (1e-2, 1e-4, 1e-6):
+            J = rng.normal(size=(n_spots, n_cells, ns + kk))
+            J[:, :, -1] *= eps  # the weak parameter: its cells barely change
+            r = rng.normal(size=(n_spots, n_cells))
+            g, F = np.einsum("jc,jck->jk", r, J), np.einsum("jck,jcl->jkl", J, J)
+            mu = 1.0
+            _, plain, _ = detector._solve(g, F, ns, mu, np.zeros(ns + kk))  # the diagonal alone: the old damping
+            _, ds, _ = detector._solve(g, F, ns, mu, floor)
+            steps.append((np.abs(plain[:, -1]).max(), np.abs(ds[:, -1]).max()))
+            # the weak parameter alone: |g| s^2 / mu bounds it (its coupling, of order eps, only lowers it further)
+            self.assertLessEqual(np.abs(ds[:, -1]).max(), 2 * np.abs(g[:, -1]).max() / (mu * floor[-1]) + 1e-12)
+            a0, b0, _ = detector._solve(g, F, ns, 0.0, floor)
+            a1, b1, _ = detector._solve(g, F, ns, 0.0)
+            np.testing.assert_array_equal(a0, a1)  # undamped: the floor is multiplied by mu = 0
+            np.testing.assert_array_equal(b0, b1)
+        plain = [p for p, _ in steps]
+        self.assertGreater(plain[-1], 1e3 * plain[0])  # without the floor the step grows as 1 / eps
+        self.assertLess(max(f for _, f in steps), 1.0)  # with it, bounded
+
+class TestKnots(unittest.TestCase):
+    def test_refuses_a_knot_without_spots(self):
+        """A knot of the path length with no spot within its neighbours' spacing has no information: fit_spots refuses
+        before it renders, naming the knot."""
+        n, w = 4, (3, 5, 5)
+        gr = {"counts": np.ones((n, *w)), "good": np.ones((n, *w), bool), "hkl": np.ones((n, 3), int),
+              "branch": np.ones(n), "omega": np.array([1.0, 2.0, 3.0, 4.0]),
+              "origin": (np.zeros(n, int), np.zeros(n, int), np.zeros(n, int))}  # fmt: skip
+        row = {"omega_sorted": np.linspace(0.0, 180.0, 900)}
+        start = {"bandwidth": 1e-3, "ky": 6e-5, "kz": 6e-5, "core": 1.0, "wing": 3.0, "fraction": 0.2, "length": 100.0}
+        crystal = {"ubi": np.eye(3), "centre": np.zeros(3), "dty": 0.0}
+        with self.assertRaisesRegex(ValueError, "knots have no spot"):
+            detector.fit_spots([gr], crystal, {}, row, (64, 64), start, knots=5)
+
+
+
+class TestTaper(unittest.TestCase):
+    def test_refuses_half_a_taper(self):
+        """A taper's widths without the spots' shares, or the shares without the widths: fit_spots refuses."""
+        n, w = 4, (3, 5, 5)
+        gr = {"counts": np.ones((n, *w)), "good": np.ones((n, *w), bool), "hkl": np.ones((n, 3), int),
+              "branch": np.ones(n), "omega": np.array([1.0, 2.0, 3.0, 4.0]),
+              "origin": (np.zeros(n, int), np.zeros(n, int), np.zeros(n, int))}  # fmt: skip
+        row = {"omega_sorted": np.linspace(0.0, 180.0, 900)}
+        start = {"bandwidth": 1e-3, "ky": 6e-5, "kz": 6e-5, "core": 1.0, "wing": 3.0, "fraction": 0.2, "length": 100.0}
+        crystal = {"ubi": np.eye(3), "centre": np.zeros(3), "dty": 0.0}
+        for groups, taper in (([gr], np.array([1.0, 8.0])), ([{**gr, "taper": np.zeros((n, 2))}], None)):
+            with self.assertRaisesRegex(ValueError, "both or neither"):
+                detector.fit_spots(groups, crystal, {}, row, (64, 64), start, knots=1, taper=taper)
+
+    def test_shares_refused_beyond_one(self):
+        """Shares summing to more than one (a position beyond the field the law was measured on) are refused."""
+        from anri.fwd import response
+
+        taper = {"centre": (0.0, 0.0), "radius": 100.0, "widths": (1.0, 8.0), "alpha": (0.0, 0.1), "beta": (0.3, 0.1),
+                 "gamma": (0.0, 0.1)}  # fmt: skip
+        self.assertAlmostEqual(float(response.taper_shares(taper, np.array([[100.0, 0.0]])).sum()), 0.6)
+        with self.assertRaisesRegex(ValueError, "at most 1"):
+            response.taper_shares(taper, np.array([[300.0, 0.0]]))
 
 if __name__ == "__main__":
     unittest.main()
@@ -236,3 +320,40 @@ class TestProgram(unittest.TestCase):
         size = len(lowered.compile().as_text().splitlines())
         # recorded on JAX 0.12.1 (CPU): 105,642 lines; another JAX differs, but not by half
         self.assertLess(size, 160_000, f"the scoring program has grown to {size} lines of optimised HLO")
+
+    def test_box_program(self):
+        """A crystal in a box beam (det-box-cov) runs through the same program: one source with its covariance per
+        spot, its vertical variance and horizontal mean held at the cube's a^2/12, its four other numbers fitted, and its optimised HLO under the chord's bound (the
+        program's size does not grow with the sources per spot, a batch axis: the box's cost was its 64 renders)."""
+        groups, crystal, geom, row, det, start = _program_case()
+        real_jit, seen = jax.jit, {}
+
+        def spy(f, *a, **k):
+            j = real_jit(f, *a, **k)
+            if getattr(f, "__name__", "") != "_scores":
+                return j
+
+            def call(*args):
+                seen.setdefault("calls", []).append((j, args))
+                return j(*args)
+
+            return call
+
+        with mock.patch.object(jax, "jit", spy):
+            out = detector.fit_spots(groups, crystal, geom, row, det, start, knots=1, max_iter=1, box=True)
+        self.assertEqual(out["shape"].shape, (4,))
+        self.assertTrue(np.all(np.isfinite(out["shape"])))
+        a2 = 100.0**2 / 12
+        # exp(2 log a) / 12: log a rounds by an ulp of ln a, which exp turns into a relative error 2 ln a eps, plus
+        # an ulp each for exp, the division and the mean
+        rtol = (2 * np.log(100.0) + 3) * np.finfo(float).eps
+        np.testing.assert_allclose([out["cov"][2, 2], (out["cov"][0, 0] + out["cov"][1, 1]) / 2], a2, rtol=rtol)
+        self.assertTrue(np.isfinite(out["eigen"]) and set(out["eigen_vector"]) <= set(detector.shared_names(
+            True, False, 1)) | {"ky=kz"})
+        self.assertEqual(out["size"], 100.0)
+        j, args = seen["calls"][0]
+        size = len(j.lower(*args).compile().as_text().splitlines())
+        # recorded on JAX 0.12.1 (CPU): 117,777 lines (the chord's 115,799)
+        self.assertLess(size, 160_000, f"the box's scoring program has grown to {size} lines of optimised HLO")
+        with self.assertRaisesRegex(ValueError, "hold"):
+            detector.fit_spots(groups, crystal, geom, row, det, start, knots=1, max_iter=0, box=True, hold=("length",))

@@ -476,3 +476,91 @@ class TestReadPeaks(unittest.TestCase):
         np.testing.assert_allclose(pk["omega"][i], [1.0, (0.0 + 3.0) / 4, 2.0])
         np.testing.assert_allclose(pk["dty"][i], [1.0, -1.0, -1.0])
         np.testing.assert_array_equal(pk["n2d"][i], [1, 2, 1])
+
+
+class TestRawWindows(unittest.TestCase):
+    def test_values_and_flags(self):
+        """read_raw_windows: each window's frames as stored, as floats (an integrating detector's dark-subtracted
+        ADU keep their sign and fraction); NaN outside the detector or the scan, at an integer type's largest value,
+        and where a float is not finite; a scan's frame offset (``1.1::[2:]``) counted from."""
+        from anri.io.imaged11 import read_raw_windows
+
+        rng = np.random.default_rng(0)
+        ints = rng.integers(0, 1000, (6, 8, 9)).astype(np.uint16)
+        ints[3, 4, 5] = np.iinfo(np.uint16).max
+        floats = rng.normal(0.0, 5.0, (6, 8, 9))
+        floats[2, 1, 1] = np.nan
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "master.h5")
+            with h5py.File(path, "w") as h:
+                h["1.1/measurement/eiger"] = ints
+                h["1.1/measurement/frelon"] = floats
+            first, rows, cols = np.array([1, 4]), np.array([3, -1]), np.array([4, 7])
+            got = read_raw_windows(path, "1.1::[1:]", first, rows, cols, (3, 3, 3), "eiger")
+            self.assertEqual(got.dtype, np.float64)
+            np.testing.assert_array_equal(got[0, 0], ints[2, 3:6, 4:7])  # frame 1 of the scan is the file's 2
+            self.assertTrue(np.isnan(got[0, 1, 1, 1]))  # the largest uint16: a dead pixel
+            self.assertTrue(np.all(np.isnan(got[1, 1:])))  # frames 5, 6 of the scan: beyond the file
+            self.assertTrue(np.all(np.isnan(got[1, 0, 0])) and np.all(np.isnan(got[1, 0, :, 2])))  # off the detector
+            np.testing.assert_array_equal(got[1, 0, 1:, :2], ints[5, 0:2, 7:9])
+            fl = read_raw_windows(path, "1.1", np.array([1]), np.array([0]), np.array([0]), (2, 2, 2), "frelon")
+            np.testing.assert_array_equal(fl[0, 0], floats[1, :2, :2])  # negative and fractional values kept
+            self.assertTrue(np.isnan(fl[0, 1, 1, 1]))
+
+    def test_order(self):
+        """Windows numbered in omega order read the scan's frames through ``order`` (an interlaced scan)."""
+        from anri.io.imaged11 import read_raw_windows
+
+        stack = np.arange(6)[:, None, None] * np.ones((1, 4, 4))  # each frame holds its index
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "master.h5")
+            with h5py.File(path, "w") as h:
+                h["1.1/measurement/frelon"] = stack
+            order = np.array([0, 5, 1, 4, 2, 3])  # forward frames 0, 1, 2 and the pass back, 3, 4, 5
+            got = read_raw_windows(path, "1.1", np.array([1, 4]), np.array([0, 0]), np.array([0, 0]), (3, 2, 2),
+                                   "frelon", order=order)  # fmt: skip
+            np.testing.assert_array_equal(got[0, :, 0, 0], [5, 1, 4])
+            np.testing.assert_array_equal(got[1, :2, 0, 0], [2, 3])
+            self.assertTrue(np.all(np.isnan(got[1, 2])))  # past the scan
+
+
+class TestOmegaRanges(unittest.TestCase):
+    def _ds(self, tmp, channels=True, shift=0.0):
+        path = os.path.join(tmp, "master.h5")
+        start = np.array([0.0, 0.4, 0.8, 1.0125, 0.6125, 0.2125])  # forward, then back over the gaps
+        delta = np.array([0.2, 0.2, 0.2, -0.2, -0.2, -0.2])
+        with h5py.File(path, "w") as h:
+            if channels:
+                h["1.1/measurement/diffrz_trig"] = start
+                h["1.1/measurement/diffrz_delta"] = delta
+            h["1.1/measurement/diffrz"] = start + delta / 2
+        omega = (start + delta / 2 + shift)[None]
+        return {"masterfile": path, "scans": ["1.1::[1:]"], "omegamotor": "diffrz", "omega": omega[:, 1:]}, start, delta
+
+    def test_ranges(self):
+        """Each frame's start and stop from the master file's trig and delta, a scan's slice counted from; None
+        without the channels; refused where the ranges' middles are not the DataSet's frames."""
+        from anri.io.imaged11 import read_omega_ranges
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ds, start, delta = self._ds(tmp)
+            got = read_omega_ranges(ds)
+            np.testing.assert_array_equal(got[0, :, 0], start[1:])
+            np.testing.assert_array_equal(got[0, :, 1], start[1:] + delta[1:])
+            self.assertIsNone(read_omega_ranges(self._ds(tmp, channels=False)[0]))
+            with self.assertRaises(ValueError):
+                read_omega_ranges(self._ds(tmp, shift=0.01)[0])  # 5% of a frame off
+
+    def test_delay_needs_exposure(self):
+        """A shutter's delay needs the detector's exposure time (the frame's speed): refused without it; the record's
+        middles, not the moved ones, are checked against the DataSet."""
+        from anri.io.imaged11 import read_omega_ranges
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ds, start, delta = self._ds(tmp)
+            with self.assertRaises(ValueError):
+                read_omega_ranges({**ds, "detector": "frelon3"}, delay=0.01)
+            with h5py.File(ds["masterfile"], "a") as h:
+                h["1.1/instrument/frelon3/acq_parameters/acq_expo_time"] = 0.08
+            got = read_omega_ranges({**ds, "detector": "frelon3"}, delay=0.04)  # half a frame: beyond tol if checked
+            self.assertTrue(np.all(np.sign(got[0, :, 0] - start[1:]) == np.sign(delta[1:])))
