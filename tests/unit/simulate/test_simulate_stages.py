@@ -717,6 +717,31 @@ class TestParameterFile(unittest.TestCase):
                 np.testing.assert_array_equal(np.asarray(geom["psf_mix"]), np.stack([share, sd], 1), name)
                 self.assertEqual(geom["sensor_blur"], 0.4)
 
+    def test_core_slow_from_tables(self):
+        """A core wider along the slow axis (det-psf-slow) reaches the renderer as sig_psf_slow2, core_slow^2 -
+        core^2; without it, no such key (a round core)."""
+        from anri.io import params
+
+        det = params.detector_table(PARS, (2048, 2048), "set")
+        det["psf"] = {"core": params.quantity(0.5, "px"), "core_slow": params.quantity(0.75, "px")}
+        beam = {"wavelength": params.quantity(PARS["wavelength"], "angstrom"), "bandwidth": params.quantity(3e-4, "1"),
+                "profile": "gaussian", "fwhm": params.quantity(8.0, "um"), "polarisation": params.quantity(0.98, "1")}  # fmt: skip
+        tables = {"gonio": {"instrument": "ESRF_ID11_NSCOPE", "omega": "rot", "dty": "dty"}, "beam": beam,
+                  "optics": {"si_lens": {"convergence": params.quantity([1e-4, 1e-4], "rad")}},
+                  "detector": {"frelon": det}}  # fmt: skip
+        quiet = {"omega_step": 2.0, "dty_step": 8.0, "margin": 0.25, "absorption": False, "log": lambda m: None}
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "block.toml")
+            map_file = two_phase_map(tmp)
+            for slow, want in ((True, 0.75**2 - 0.5**2), (False, None)):
+                if not slow:
+                    del det["psf"]["core_slow"]
+                with open(path, "w") as f:
+                    f.write(params.dumps_tables(tables))
+                self.assertEqual(params.response(params.load(path)["tables"])["psf_core_slow"], 0.75 if slow else None)
+                prep = sim.stages.stage_prepare(map_file, path, os.path.join(tmp, f"{slow}_prepare.h5"), **ROLES, **quiet)
+                self.assertEqual(sim.stages.load_prepare(prep)["geom"].get("sig_psf_slow2"), want)
+
     def test_taper_read_and_not_simulated(self):
         """A detector's taper table (det-taper) is read whole by the parameter reader, half of one refused, and the
         simulator, which draws one point spread for every peak, refuses it rather than leave it out."""
@@ -725,7 +750,8 @@ class TestParameterFile(unittest.TestCase):
         det = params.detector_table(PARS, (2048, 2048), "set")
         det["psf"] = {"core": params.quantity(0.5, "px")}
         det["taper"] = {"centre": params.quantity([1000.0, 1030.0], "px"), "radius": params.quantity(1000.0, "px"),
-                        "widths": params.quantity([1.0, 8.0], "px"), "beta": params.quantity([0.17, 0.0139], "1"),
+                        "widths": params.quantity([1.0, 8.0], "px"), "alpha": params.quantity([0.0, 0.0676], "1"),
+                        "beta": params.quantity([0.17, 0.0139], "1"),
                         "gamma": params.quantity([0.0215, 0.0291], "1")}  # fmt: skip
         beam = {"wavelength": params.quantity(PARS["wavelength"], "angstrom"), "bandwidth": params.quantity(3e-4, "1"),
                 "profile": "gaussian", "fwhm": params.quantity(8.0, "um"), "polarisation": params.quantity(0.98, "1")}  # fmt: skip
@@ -739,7 +765,7 @@ class TestParameterFile(unittest.TestCase):
                 f.write(params.dumps_tables(tables))
             t = params.response(params.load(path)["tables"])["taper"]
             self.assertEqual(t, {"centre": (1000.0, 1030.0), "radius": 1000.0, "widths": (1.0, 8.0),
-                                 "beta": (0.17, 0.0139), "gamma": (0.0215, 0.0291)})  # fmt: skip
+                                 "alpha": (0.0, 0.0676), "beta": (0.17, 0.0139), "gamma": (0.0215, 0.0291)})  # fmt: skip
             with self.assertRaisesRegex(ValueError, "renderer does not draw"):
                 sim.stages.stage_prepare(two_phase_map(tmp), path, os.path.join(tmp, "p.h5"), **ROLES, **quiet)
             del det["taper"]["gamma"]

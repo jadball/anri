@@ -153,6 +153,17 @@ class TestHold(unittest.TestCase):
         np.testing.assert_array_equal(P[3:6], 0.0)
         self.assertEqual(P.shape, (n, n - 1 - 3))
 
+    def test_core_slow_rows(self):
+        """A core wider along the slow axis (det-psf-slow) adds core_slow after the core: held with the psf, and the
+        crystal's rows after it."""
+        names = detector.shared_names(True, True, 1, slow=True)
+        self.assertEqual(names[3:6], ["core", "core_slow", "fraction"])
+        self.assertEqual(detector.hold_rows("psf", halo=True, box=True, slow=True), (3, 4, 5))
+        self.assertEqual(detector.hold_rows("size", halo=True, box=True, slow=True), (9, 10, 11))
+        P = detector.parametrisation(len(names), hold=("psf",), halo=True, box=True, slow=True)
+        np.testing.assert_array_equal(P[3:6], 0.0)
+        self.assertEqual(P.shape, (len(names), len(names) - 3))
+
 
 class TestSolve(unittest.TestCase):
     def test_schur_complement(self):
@@ -261,8 +272,9 @@ class TestTaper(unittest.TestCase):
         """Shares summing to more than one (a position beyond the field the law was measured on) are refused."""
         from anri.fwd import response
 
-        taper = {"centre": (0.0, 0.0), "radius": 100.0, "widths": (1.0, 8.0), "beta": (0.3, 0.1), "gamma": (0.0, 0.1)}
-        self.assertAlmostEqual(float(response.taper_shares(taper, np.array([[100.0, 0.0]])).sum()), 0.5)
+        taper = {"centre": (0.0, 0.0), "radius": 100.0, "widths": (1.0, 8.0), "alpha": (0.0, 0.1), "beta": (0.3, 0.1),
+                 "gamma": (0.0, 0.1)}  # fmt: skip
+        self.assertAlmostEqual(float(response.taper_shares(taper, np.array([[100.0, 0.0]])).sum()), 0.6)
         with self.assertRaisesRegex(ValueError, "at most 1"):
             response.taper_shares(taper, np.array([[300.0, 0.0]]))
 

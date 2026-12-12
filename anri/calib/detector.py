@@ -109,32 +109,36 @@ def box_reach(centre: np.ndarray, edges: np.ndarray, omega: np.ndarray, frame: d
     return np.abs(np.asarray(lab)[..., 1:]).max(1)
 
 
-def psf_names(halo: bool, blur: bool = False) -> tuple:
-    """Return the point spread's shared parameters: core, blur (:eq:`det-blur`), then the halo's share or wing, fraction."""
-    return ("core", *(("blur",) if blur else ()), *(("fraction",) if halo else ("wing", "fraction")))
+def psf_names(halo: bool, blur: bool = False, slow: bool = False) -> tuple:
+    """Return the point spread's shared parameters: core, core_slow, blur, then the halo's share or wing, fraction.
+
+    core_slow: :eq:`det-psf-slow`; blur: :eq:`det-blur`.
+    """
+    return ("core", *(("core_slow",) if slow else ()), *(("blur",) if blur else ()),
+            *(("fraction",) if halo else ("wing", "fraction")))  # fmt: skip
 
 
-def shared_names(box: bool, halo: bool, knots: int, blur: bool = False) -> list:
+def shared_names(box: bool, halo: bool, knots: int, blur: bool = False, slow: bool = False) -> list:
     """Return the shared parameters' names in the fit's order (theta's rows)."""
     crystal = ([*(f"rod[{k}]" for k in range(3)), *(f"size[{k}]" for k in range(3))] if box
                else [f"length[{k}]" for k in range(knots)])  # fmt: skip
-    return ["bandwidth", "ky", "kz", *psf_names(halo, blur), *crystal]
+    return ["bandwidth", "ky", "kz", *psf_names(halo, blur, slow), *crystal]
 
 
-def _shared(theta: jax.Array, box: bool = False, halo: bool = False, blur: bool = False) -> dict:
+def _shared(theta: jax.Array, box: bool = False, halo: bool = False, blur: bool = False, slow: bool = False) -> dict:
     """Return the shared parameters from the fit's vector.
 
-    The sds of the bandwidth (d lambda / lambda), the convergences (rad) and the point spread's core (px), then with
-    ``blur`` the spread of light made at a phosphor's incident face (px, :eq:`det-blur`), then the wing (px) and its
+    The sds of the bandwidth (d lambda / lambda), the convergences (rad) and the point spread's core (px; along the
+    fast axis with ``slow``, then its sd along the slow axis, :eq:`det-psf-slow`), then with ``blur`` the spread of light made at a phosphor's incident face (px, :eq:`det-blur`), then the wing (px) and its
     fraction, or with ``halo`` the halo's share (:eq:`det-halo`), and the crystal's chord along the beam at each knot
     (um), or with ``box`` its orientation's Rodrigues vector and edges (um) (:eq:`det-box`). Each is the exp of its
     row, the fraction the logistic of its row.
     """
     e = jnp.exp(theta[:3])
     out = {"bandwidth": e[0], "ky": e[1], "kz": e[2]}
-    for i, name in enumerate(psf_names(halo, blur)):
+    for i, name in enumerate(psf_names(halo, blur, slow)):
         out[name] = jax.nn.sigmoid(theta[3 + i]) if name == "fraction" else jnp.exp(theta[3 + i])
-    o = 3 + len(psf_names(halo, blur))
+    o = 3 + len(psf_names(halo, blur, slow))
     if box:
         return {**out, "rod": theta[o : o + 3], "size": jnp.exp(theta[o + 3 : o + 6])}
     return {**out, "length": jnp.exp(theta[o:])}
@@ -143,8 +147,8 @@ def _shared(theta: jax.Array, box: bool = False, halo: bool = False, blur: bool 
 def _model_chunk(theta: jax.Array, spots: jax.Array, d: dict, c: dict, window: tuple, det_shape: tuple) -> jax.Array:
     """Return the expected counts [C, n_cells] of one chunk of spots (:eq:`det-fit`)."""
     halo = d["halo"] is not None
-    p = _shared(theta, d["box"], halo, d["blur"])
-    o = 3 + len(psf_names(halo, d["blur"]))  # the crystal's parameters start here
+    p = _shared(theta, d["box"], halo, d["blur"], d["slow"])
+    o = 3 + len(psf_names(halo, d["blur"], d["slow"]))  # the crystal's parameters start here
     n = spots.shape[0]
     if d["box"]:  # the whole crystal, the same sources at every omega (det-box)
         pos, w = box_nodes(d["centre"], theta[o : o + 3], theta[o + 3 : o + 6], d["axes"])
@@ -159,7 +163,8 @@ def _model_chunk(theta: jax.Array, spots: jax.Array, d: dict, c: dict, window: t
     br = jnp.repeat(c["branch"], k)
     org = tuple(jnp.repeat(x, k, 0) for x in c["origin"])
     g = {**d["geom"], "sig_wavelength": d["geom"]["wavelength"] * p["bandwidth"], "sig_ky": p["ky"],
-         "sig_kz": p["kz"], **({"sensor_blur": p["blur"]} if d["blur"] else {})}  # fmt: skip
+         "sig_kz": p["kz"], **({"sensor_blur": p["blur"]} if d["blur"] else {}),
+         **({"sig_psf_slow2": p["core_slow"] ** 2 - p["core"] ** 2} if d["slow"] else {})}  # det-psf-slow  # fmt: skip
 
     def rendered(s: jax.Array) -> jax.Array:
         v = render_peaks(e, h, br, ent, c["hkl"], jnp.ones(n), {**g, "sig_psf": s}, d["row"], window, det_shape,
@@ -345,9 +350,10 @@ def sandwich(g: np.ndarray, F: np.ndarray, n_shared: int) -> np.ndarray:
 HOLD = ("bandwidth", "convergence", "psf", "size", "length")
 
 
-def hold_rows(name: str, halo: bool = False, box: bool = False, blur: bool = False, knots: int = 0) -> tuple:
+def hold_rows(name: str, halo: bool = False, box: bool = False, blur: bool = False, slow: bool = False,
+              knots: int = 0) -> tuple:  # fmt: skip
     """Return the rows of theta (:func:`shared_names`' order) of a held value of :data:`HOLD`."""
-    o = 3 + len(psf_names(halo, blur))
+    o = 3 + len(psf_names(halo, blur, slow))
     rows = {"bandwidth": (0,), "convergence": (1, 2), "psf": tuple(range(3, o))}
     if box:
         rows["size"] = (o + 3, o + 4, o + 5)
@@ -361,7 +367,7 @@ def hold_rows(name: str, halo: bool = False, box: bool = False, blur: bool = Fal
 
 
 def parametrisation(n_shared: int, one_convergence: bool = False, hold: tuple = (), halo: bool = False,
-                    box: bool = False, blur: bool = False) -> np.ndarray:  # fmt: skip
+                    box: bool = False, blur: bool = False, slow: bool = False) -> np.ndarray:  # fmt: skip
     """Return P, the shared parameters theta [n_shared] as P times those fitted: theta = theta0 + P dphi.
 
     One convergence makes the logs of ky and kz one fitted parameter; each held value (:data:`HOLD`,
@@ -371,15 +377,15 @@ def parametrisation(n_shared: int, one_convergence: bool = False, hold: tuple = 
     if one_convergence:
         P[2, 1] = 1.0
         P = np.delete(P, 2, axis=1)
-    knots = 0 if box else n_shared - 3 - len(psf_names(halo, blur))
-    rows = [i for h in hold for i in hold_rows(h, halo, box, blur, knots)]
+    knots = 0 if box else n_shared - 3 - len(psf_names(halo, blur, slow))
+    rows = [i for h in hold for i in hold_rows(h, halo, box, blur, slow, knots)]
     return P[:, ~np.any(P[rows] != 0, axis=0)] if rows else P
 
 
 def fit_spots(groups: list, crystal: dict, geom: dict, row: dict, det_shape: tuple, start: dict,
               knots: int = 25, max_iter: int = 100, one_convergence: bool = False, hold: tuple = (),
               log: Callable | None = None, box: bool = False, halo: tuple | None = None,
-              blur: bool = False, taper: np.ndarray | None = None) -> dict:  # fmt: skip
+              blur: bool = False, taper: np.ndarray | None = None, slow: bool = False) -> dict:  # fmt: skip
     """Fit the beam's spreads, the point spread and the crystal's chord to spots in windows of raw frames.
 
     (Theory page, detector: :eq:`det-fit`; "What the fit determines, and what it must be given".)
@@ -404,7 +410,7 @@ def fit_spots(groups: list, crystal: dict, geom: dict, row: dict, det_shape: tup
     start
         Starting values of the shared parameters (:func:`shared_names`): sds of the bandwidth (d lambda / lambda)
         and convergences (rad), the core (px), the wing (px) and its fraction, or with ``halo`` the halo's share as
-        "fraction", with ``blur`` "blur" (px), and the chord along the beam (um: one number, or one per knot), or with
+        "fraction", with ``slow`` "core_slow" (px), with ``blur`` "blur" (px), and the chord along the beam (um: one number, or one per knot), or with
         ``box`` the crystal's edges (um: one number, or three)
     knots
         Knots of the chord along the beam in omega, evenly over the scan's range (:func:`length_at`); not with ``box``
@@ -422,6 +428,9 @@ def fit_spots(groups: list, crystal: dict, geom: dict, row: dict, det_shape: tup
         A fibre-optic taper's Gaussians' sds [j] (pixels, :eq:`det-taper`), held: each group then has "taper" [n, j],
         each spot's shares on them (:func:`anri.fwd.response.taper_shares`); the point spread fitted is the one on
         the taper's axis
+    slow
+        A core wider along one pixel axis (:eq:`det-psf-slow`): "core" is then its sd along the fast axis, and
+        "core_slow" (px) along the slow axis is fitted too
     one_convergence
         Fit one convergence for both directions (ky = kz, started at their starts' geometric mean): the optics'
         whole-beam spread when a round lens is filled alike in both (theory page, detector: "What the fit
@@ -464,7 +473,7 @@ def fit_spots(groups: list, crystal: dict, geom: dict, row: dict, det_shape: tup
     def with_arrays(big: tuple) -> dict:
         g = geom_s if big[0] is None else {**geom_s, "spatial": big[0]}
         return {"ubi": big[1], "centre": big[2], "dty": float(crystal["dty"]), "geom": g, "row": big[5],
-                "knots": big[3], "box": box, "axes": big[6], "halo": halo, "blur": blur,
+                "knots": big[3], "box": box, "axes": big[6], "halo": halo, "blur": blur, "slow": slow,
                 "taper": None if taper is None else tuple(float(w) for w in taper)}  # fmt: skip
     # every spot is kept and those not used are masked (no measured cells: no information, left unmoved), so the
     # shapes, and with them the compiled program, are the same whichever spots are used: a refit of fewer spots comes
@@ -490,7 +499,7 @@ def fit_spots(groups: list, crystal: dict, geom: dict, row: dict, det_shape: tup
         msg = "a phosphor's spread by depth (blur) needs the sensor's absorption length and thickness"
         raise ValueError(msg)
     theta0 = np.array([np.log(start["bandwidth"]), np.log(start["ky"]), np.log(start["kz"]), np.log(start["core"]),
-                       *([np.log(start["blur"])] if blur else []), *([] if hb else [np.log(start["wing"])]),
+                       *([np.log(start["core_slow"])] if slow else []), *([np.log(start["blur"])] if blur else []), *([] if hb else [np.log(start["wing"])]),
                        np.log(start["fraction"] / (1 - start["fraction"])),
                        *([0.0, 0.0, 0.0, *np.log(np.broadcast_to(start["length"], (3,)))] if box
                          else np.log(np.broadcast_to(start["length"], (knots,))))])  # fmt: skip
@@ -502,7 +511,7 @@ def fit_spots(groups: list, crystal: dict, geom: dict, row: dict, det_shape: tup
     # the fitted parameters: theta = theta0 + P dphi; one convergence makes ky's and kz's logs one parameter
     if one_convergence:
         theta0[1] = theta0[2] = 0.5 * (theta0[1] + theta0[2])
-    P = parametrisation(n_shared, one_convergence, tuple(hold), hb, box, blur)
+    P = parametrisation(n_shared, one_convergence, tuple(hold), hb, box, blur, slow)
     n_fit = P.shape[1]
     T = np.zeros((n_shared + 5, n_fit + 5))
     T[:n_shared, :n_fit] = P
@@ -617,7 +626,7 @@ def fit_spots(groups: list, crystal: dict, geom: dict, row: dict, det_shape: tup
             mu = max(mu / 10.0, 1e-9)
             log(f"iteration {it}{'' if joint else ' (spots only)'}: half deviance {nll:.8g} (-{gain:.3g}), " + ", ".join(
                 f"{k} {float(v):.4g}" if v.ndim == 0 else f"{k} {np.round(np.asarray(v), 1)}"
-                for k, v in _shared(jnp.asarray(theta), box, hb, blur).items()))  # fmt: skip
+                for k, v in _shared(jnp.asarray(theta), box, hb, blur, slow).items()))  # fmt: skip
             if gain < (TOL if joint else WARM_TOL):
                 stop = "gain"
                 break
@@ -631,8 +640,8 @@ def fit_spots(groups: list, crystal: dict, geom: dict, row: dict, det_shape: tup
     dt_left, _, S = _solve(g, F, n_fit, 0.0)
     # the undamped step left, in standard errors, by parameter (of theta: a fitted one moves its columns' entries)
     z_left = np.abs(P @ (dt_left / np.sqrt(np.abs(np.diag(np.linalg.pinv(S, hermitian=True))))))
-    names = shared_names(box, hb, knots, blur)
-    o = 3 + len(psf_names(hb, blur))  # the crystal's parameters start here
+    names = shared_names(box, hb, knots, blur, slow)
+    o = 3 + len(psf_names(hb, blur, slow))  # the crystal's parameters start here
     try:
         cov = P @ np.linalg.inv(S) @ P.T
     except np.linalg.LinAlgError:
@@ -647,7 +656,7 @@ def fit_spots(groups: list, crystal: dict, geom: dict, row: dict, det_shape: tup
         corr = cov / np.outer(se, se)  # NaN in a held value's row and column
         corr_r = cov_r / np.outer(se_r, se_r)
     theta = jnp.asarray(theta)
-    p = {k: np.asarray(v, np.float64) for k, v in _shared(theta, box, hb, blur).items()}
+    p = {k: np.asarray(v, np.float64) for k, v in _shared(theta, box, hb, blur, slow).items()}
     out: dict = {k: float(v) if v.ndim == 0 else v for k, v in p.items()}
     for i, k in enumerate(names[:o]):  # each value's standard error, from that of its parametrisation (log or logit)
         jac = p[k] * (1 - p[k]) if k == "fraction" else p[k]

@@ -186,6 +186,51 @@ energy and threshold: a wrong one is absorbed by whatever else is fitted.
 holding most of its charge, nearly the pixel holding its centre: a box integration of where it stopped, not a blur. The
 core :math:`\sigma` stands for what is measured (convergence, residual charge sharing), not for the cloud's size.
 
+A detector's core need not be round: a CCD's pixels are not built the same along its two pixel axes (one is the
+parallel transfer, the other the serial register), and a spread along one need not match the other. The core is
+then a Gaussian of sds :math:`\sigma_s` and :math:`\sigma_f` along the slow and fast pixel axes. Every component of
+the mixture holds the core convolved with something round of variance :math:`s_k^2` (the halo's Gaussians, a taper's,
+or nothing), so its round sd is :math:`\sigma_k^2 = \sigma_f^2 + s_k^2`, and by :eq:`det-psf` along each axis its
+covariance is
+
+.. math::
+    :label: det-psf-slow
+
+    \Sigma_k = \operatorname{diag}(\sigma_s^2, \sigma_f^2) + s_k^2 I
+    = \sigma_k^2 I + \operatorname{diag}(\sigma_s^2 - \sigma_f^2,\ 0).
+
+**Definition:** the core, a Gaussian along the pixel axes. **Proof:** ``tests/theory/test_detector.py::test_psf_slow``
+(the covariances of the convolution, from :eq:`det-psf` along each axis),
+``tests/theory/test_detector.py::test_psf_slow_code`` (the renderer adds :math:`\sigma_s^2 - \sigma_f^2` to the slow
+variance and nothing else). It is positive definite for any :math:`\sigma_s, \sigma_f > 0`, since
+:math:`\sigma_k \ge \sigma_f`.
+
+So the mixture of round components is rendered as before with the fast width as its core, and each component's slow
+variance gains :math:`\sigma_s^2 - \sigma_f^2`: one more number, and no more rendering. Without :math:`\sigma_s` the
+core is round (:math:`\sigma_s = \sigma_f`).
+
+Assumptions: the core's axes are the pixel axes; it is the same at every signal below
+saturation (refuted if the spots' slow excess grows with their brightest pixel); and it is the same across the field.
+
+**Measured:** ID11's Frelon (camera 36) at 54 keV, MA-6512's Si cube: spots are wider along the slow axis than the
+round model by :math:`0.039 \pm 0.006` px² in variance (within 3 px of each centroid, frame-summed; 400 spots), the
+same at every :math:`\eta`, from 2,000 to 60,000 ADU in the brightest pixel, and with no skew (not a one-sided bleed).
+The slow axis is this CCD's parallel transfer: each stored row carries its own offset in every frame (neighbours along
+a row correlate by ~0.12 out to 200 px, along a column by ~0.01), so the serial register runs along the fast axis.
+It is read through four outputs (its offsets step at row and column 1024): if, as in a quadrant readout, the top and
+bottom halves transfer towards opposite edges, charge left behind in the parallel transfer would skew the spots in opposite directions in the two halves; the excess is there in both (:math:`0.054 \pm 0.011`
+and :math:`0.032 \pm 0.011` px²), and its skew has the same sign in both, near zero. So it is not a transfer trail,
+and not the residual charge in the serial register reported for the Frelon (Coan et al., 2006), which would act along
+the fast axis. Its cause is not known.
+The beam cannot make it (the same beam as the Eiger's, unfocused at this station) nor the crystal (a cube's second
+moments are the same in every direction). The 2024 grid image (no synchrotron beam), through holes that the spline
+makes a regular lattice to 0.3 px, is wider along the slow axis too: :math:`0.13 \pm 0.015` px² within 12 px of the
+central holes. ``frelon3/box_beam/detector_trial/field_check`` (``vert_*.py``, ``linenoise.py``, ``halves.py``,
+``taper/grid_aniso.py``) in the calibration tree.
+
+**Code:** ``anri.fwd.render._peak_shape`` (geom "sig_psf_slow2", :math:`\sigma_s^2 - \sigma_f^2`),
+:func:`anri.calib.detector.fit_spots` (``slow``).
+
 Which fluorescence makes the wing follows from the lower threshold :math:`E_t`. A photon of energy :math:`E` absorbed
 by a K shell may emit a K photon of energy :math:`E_K` that leaves its pixel and is absorbed in another: its own pixel
 then collects :math:`E - E_K` and the other :math:`E_K`, and each counts it if its share reaches the threshold
@@ -465,10 +510,12 @@ Behind the screen, a fibre-optic taper carries the light to a smaller CCD (the F
 the same everywhere: on a grid image of Frelon36 the holes keep their size from the middle to the corners, as the
 spatial distortion says (its local scale changes by 1.5 %), while the light beyond each hole's edge doubles to
 triples, and the edges soften. Towards the edge of the field the fibres at the taper's large face tilt away from its
-axis, and the flat field falls with the same radial shape; how the tilt spreads the light is not derived here. So
-the change is measured, as a kernel :math:`K_\rho` applied to the light leaving the screen, the identity on the
-taper's axis :math:`\vec{x}_t` and spreading a share :math:`\tau_j` of it by Gaussians of fixed sds :math:`w_j` with
-distance from it:
+axis, and the flat field falls with the same radial shape; how the tilt spreads the light is not derived here. On
+the axis too, a sixth of the light lands 4-16 pixels away: an optical wing the screen's core, its spread by depth
+(:eq:`det-blur`) and its K-fluorescence halo (:eq:`det-halo`) cannot draw, so a fit without it stretches the halo's
+share to stand in for it. So the optics behind the screen are measured, as a kernel :math:`K_\rho` applied to the
+light leaving it, spreading a share :math:`\tau_j` by Gaussians of fixed sds :math:`w_j`: :math:`\alpha_j` on the
+taper's axis :math:`\vec{x}_t`, growing with distance from it:
 
 .. math::
     :label: det-taper
@@ -477,7 +524,7 @@ distance from it:
     \qquad
     K_\rho = \Bigl(1 - \sum_j \tau_j(\rho)\Bigr)\delta + \sum_j \tau_j(\rho)\, G_{w_j},
     \qquad
-    \tau_j(\rho) = \beta_j \rho^2 + \gamma_j \rho^4,
+    \tau_j(\rho) = \alpha_j + \beta_j \rho^2 + \gamma_j \rho^4,
     \quad
     \rho = \frac{|\vec{x} - \vec{x}_t|}{r_t},
 
@@ -487,8 +534,8 @@ distance from it:
     + \sum_{i,j} \tau_j a_i\, G_{\sqrt{s_i^2 + w_j^2}},
 
 with :math:`\vec{x}` and :math:`\vec{x}_t` in raw pixels, :math:`r_t` a length that scales :math:`\rho`, and
-:math:`P` the point spread on the axis (:eq:`det-psf-mix`, :eq:`det-halo-psf`), fitted at each energy. The shares stay
-a mixture: they sum to one, and are non-negative while :math:`\beta_j, \gamma_j \ge 0` and
+:math:`P` the screen's point spread (:eq:`det-psf-mix`, :eq:`det-halo-psf`, :eq:`det-blur`), fitted at each energy.
+The shares stay a mixture: they sum to one, and are non-negative while :math:`\alpha_j, \beta_j, \gamma_j \ge 0` and
 :math:`\sum_j \tau_j \le 1` (refused otherwise). Each spot is drawn with its own shares on the same sds, so the
 renderer draws :math:`P`'s components and their widened copies once for every spot.
 
@@ -505,10 +552,17 @@ Assumptions, each with what would show it wrong:
   grid was lit by a laboratory tube 2.25 m away, at most 1.5° from the normal, while diffraction spots arrive at up
   to :math:`2\theta \approx 18°`. The angle's own effect is the sensor's parallax (:ref:`theory_detector_sensor`).
 - **One kernel at every energy.** It acts on light, after the screen: measured below the Gd K edge (a 40 kV tube),
-  applied above it. The screen's own response, which depends on the energy, is in :math:`P`, fitted on the axis's
-  spots. A detector fit whose misfit still grows with distance from the axis would refute this.
-- **Isotropic.** The Frelon's resolution differs between its rows and columns (residual charge in the serial
-  register); not modelled.
+  applied above it. The screen's own response, which depends on the energy, is in :math:`P`, fitted. Which of the
+  grid's components are the screen's and which the optics' the grid cannot say: those of 1 and 2 pixels on the axis
+  are left to :math:`P`'s fitted core and blur (light made deeper spreads less, so they change with the energy),
+  those of 4 pixels and more are :math:`\alpha`. A detector fit whose misfit still grows with distance from the axis,
+  or whose halo's share departs from its prediction, would refute this.
+- **The axis's wing and the field's spread add.** The grid measures :math:`\tau_j(\rho) - \alpha_j` against the
+  axis's response, so the exact kernel is the axis's convolved with the field's; adding them draws a share of at most
+  :math:`\sum_j \alpha_j \sum_k (\tau_k - \alpha_k)` (0.16 × 0.18 = 0.03 at :math:`\rho` = 1.3) at sd :math:`w_j`
+  or :math:`w_k` instead of :math:`\sqrt{w_j^2 + w_k^2}`.
+- **Isotropic.** The taper's components are round. The core is not: it is wider along the slow pixel axis
+  (:eq:`det-psf-slow`), and each component gains that core's slow excess.
 - **A spot's shares at its predicted pixel.** :math:`\tau` changes by at most ~0.01 across a 15-pixel window at the
   field's edge.
 
@@ -516,7 +570,8 @@ Assumptions, each with what would show it wrong:
 tube; ID11's detector files). Each hole was fitted as a disk convolved with :math:`P` and then with :math:`K`'s
 components, plus a flat background: its radius and centre by least squares, the shares by non-negative least
 squares. :math:`P` was the median response of the 41 holes within 400 pixels of the middle: a core of 0.45 pixel and
-Gaussians of 1, 2, 4, 8 and 16 pixels convolved with it. The 304 holes whose windows lie in the lit field were then
+Gaussians of 1, 2, 4, 8 and 16 pixels convolved with it, holding 0.234, 0.402, 0.208, 0.079, 0.068 and 0.010: the last
+three are :math:`\alpha`. The 304 holes whose windows lie in the lit field were then
 refitted, with :math:`K`'s components of :math:`w_j` = 1, 4, 8 and 16 pixels (a 2-pixel component took no share). The
 fits with :math:`K` are within 2 % in residual of fits free at each hole. :math:`\tau_j(\rho)` were fitted by
 non-negative least squares, with :math:`r_t` = 1000 pixels and the axis found by a search over a grid (row 1000,
@@ -526,27 +581,32 @@ column 1030; the array's middle fits as well):
     :header-rows: 1
 
     * - :math:`w_j` (pixels)
+      - :math:`\alpha_j`
       - :math:`\beta_j`
       - :math:`\gamma_j`
-      - :math:`\tau_j` at :math:`\rho` = 0.5, 1.0, 1.3
+      - :math:`\tau_j - \alpha_j` at :math:`\rho` = 0.5, 1.0, 1.3
     * - 1
+      - 0
       - 0.1701
       - 0.0215
       - 0.044, 0.192, 0.349
     * - 4
+      - 0.0790
       - 0
       - 0.0093
       - 0.001, 0.009, 0.027
     * - 8
+      - 0.0676
       - 0.0139
       - 0.0291
       - 0.005, 0.043, 0.107
     * - 16
+      - 0.0102
       - 0
       - 0.0170
       - 0.001, 0.017, 0.049
 
-The summed share against the holes' (medians, in bins of 200 pixels from the axis): 0.003 (0.000 measured) within 200
+The summed :math:`\tau - \alpha` against the holes' (medians, in bins of 200 pixels from the axis): 0.003 (0.000 measured) within 200
 pixels, 0.056 (0.047) at 400-600, 0.201 (0.199) at 800-1000, 0.313 (0.314) at 1000-1200, 0.483 (0.485) at 1200-1400.
 
 .. _theory_detector_spatial:

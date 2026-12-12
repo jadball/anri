@@ -161,6 +161,38 @@ def test_gaussian_convolution():
     assert is_zero(conv - phi(x / s) / s)
 
 
+def test_psf_slow():
+    """A core of sds (sigma_s, sigma_f) along the pixel axes convolved with a round Gaussian of variance s^2 is the
+    Gaussian of covariance diag(sigma_s^2, sigma_f^2) + s^2 I, which is sigma_k^2 I + diag(sigma_s^2 - sigma_f^2, 0)
+    with the round sd sigma_k^2 = sigma_f^2 + s^2."""
+    x1, x2, y1, y2 = sp.symbols("x1 x2 y1 y2", real=True)
+    ss, sf, s = sp.symbols("sigma_s sigma_f s", positive=True)
+    # the core is independent along slow (1) and fast (2), and so is the round component: the integrand over (y1, y2)
+    # is a product of a function of y1 and one of y2, so its integral is the product of the two (Fubini)
+    f1 = phi(y1 / ss) / ss * phi((x1 - y1) / s) / s
+    f2 = phi(y2 / sf) / sf * phi((x2 - y2) / s) / s
+    assert is_zero(phi(y1 / ss) / ss * phi(y2 / sf) / sf * phi((x1 - y1) / s) / s * phi((x2 - y2) / s) / s - f1 * f2)
+    v1, v2 = ss**2 + s**2, sf**2 + s**2
+    assert is_zero(sp.integrate(f1, (y1, -sp.oo, sp.oo)) - phi(x1 / sp.sqrt(v1)) / sp.sqrt(v1))
+    assert is_zero(sp.integrate(f2, (y2, -sp.oo, sp.oo)) - phi(x2 / sp.sqrt(v2)) / sp.sqrt(v2))
+    sk2 = sf**2 + s**2
+    assert is_zero(v1 - (sk2 + ss**2 - sf**2)) and is_zero(v2 - sk2)
+
+
+def test_psf_slow_code():
+    """_peak_shape adds sig_psf_slow2 to the slow variance only, on top of sig_psf^2 on both."""
+    ubi = np.linalg.qr(np.random.default_rng(4).normal(size=(3, 3)))[0] * 3.0
+    with float64():
+        geom = {**_geom(), "sig_psf": 0.7}
+        args = (jnp.asarray(ubi), jnp.zeros(3), jnp.array([1.0, 1.0, 0.0]), 1.0, None, {"dty_mid": 0.0})
+        _, a, _ = _peak_shape(*args, geom)
+        _, b, _ = _peak_shape(*args, {**geom, "sig_psf_slow2": 0.3})
+    d = np.array([float(y) - float(x) for x, y in zip(a, b)])
+    # one float64 addition of 0.3 to the slow variance, then the difference: an ulp of the larger, each
+    bound = 2 * EPS * np.maximum(np.abs([float(x) for x in a]), np.abs([float(y) for y in b]))
+    np.testing.assert_array_less(np.abs(d - [0.3, 0, 0, 0, 0, 0]), bound + 2 * EPS * 0.3)
+
+
 def test_box_once():
     """Integrating over a pixel adds a uniform's 1/12 to the variance, once: a pixel-integrated kernel convolved with
     pixel-integrated values adds it twice."""
@@ -611,17 +643,17 @@ def test_taper_mixture():
 
 
 def test_taper_code():
-    """taper_shares and taper_mixture against det-taper: tau_j = beta_j rho^2 + gamma_j rho^4 with rho^2 exact
+    """taper_shares and taper_mixture against det-taper: tau_j = alpha_j + beta_j rho^2 + gamma_j rho^4, rho^2 exact
     (rationals), shares (1 - sum tau) a_i then tau_j a_i, sds s_i then sqrt(s_i^2 + w_j^2). Each value a few
     operations on terms of at most its own size: 8 ulps."""
     from anri.fwd.response import taper_mixture, taper_shares
 
-    taper = {"centre": (1000, 1030), "radius": 1000, "widths": (1.0, 8.0), "beta": (0.17, 0.0139),
-             "gamma": (0.0215, 0.0291)}  # fmt: skip
+    taper = {"centre": (1000, 1030), "radius": 1000, "widths": (1.0, 8.0), "alpha": (0.0, 0.0676),
+             "beta": (0.17, 0.0139), "gamma": (0.0215, 0.0291)}  # fmt: skip
     pos = [(1000, 1030), (1500, 400), (100, 1900)]
-    beta, gamma = [sp.Rational(str(b)) for b in taper["beta"]], [sp.Rational(str(g)) for g in taper["gamma"]]
+    alpha, beta, gamma = ([sp.Rational(str(x)) for x in taper[k]] for k in ("alpha", "beta", "gamma"))
     rho2 = [sp.Rational((p[0] - 1000) ** 2 + (p[1] - 1030) ** 2, 1000**2) for p in pos]
-    tau = np.array([[float(b * r + g * r**2) for b, g in zip(beta, gamma)] for r in rho2])
+    tau = np.array([[float(a + b * r + g * r**2) for a, b, g in zip(alpha, beta, gamma)] for r in rho2])
     agree(tau, taper_shares, taper, np.array(pos, float), rtol=8 * EPS, atol=0)
     a, sd, w = [sp.Rational(1, 4), sp.Rational(3, 4)], [sp.Rational(7, 10), sp.Rational(16, 5)], [1, 8]
     with float64():

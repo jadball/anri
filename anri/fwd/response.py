@@ -118,17 +118,17 @@ def taper_shares(taper: dict, position: np.ndarray) -> np.ndarray:
     """Return the shares tau [n, j] a fibre-optic taper spreads at raw-pixel positions [n, 2] (:eq:`det-taper`).
 
     ``taper`` as :func:`anri.io.params.response` reads it: "centre" (slow, fast raw pixels, the taper's axis),
-    "radius" (pixels, the length rho is counted in), "widths" [j] (pixels) and "beta", "gamma" [j], the shares at
-    rho = 1 being beta + gamma. Numpy: fixed per spot, computed once before any compiled program. Refused where the
+    "radius" (pixels, the length rho is counted in), "widths" [j] (pixels) and "alpha", "beta", "gamma" [j]: the
+    shares alpha on the axis, alpha + beta + gamma at rho = 1. Numpy: fixed per spot, computed once before any compiled program. Refused where the
     shares are negative or sum to more than one (the point spread would not be a mixture).
     """
-    beta, gamma = np.asarray(taper["beta"], np.float64), np.asarray(taper["gamma"], np.float64)
+    alpha, beta, gamma = (np.asarray(taper[k], np.float64) for k in ("alpha", "beta", "gamma"))
     d = np.asarray(position, np.float64) - np.asarray(taper["centre"], np.float64)
     rho2 = np.sum(d**2, -1) / float(taper["radius"]) ** 2
-    tau = beta * rho2[:, None] + gamma * rho2[:, None] ** 2
+    tau = alpha + beta * rho2[:, None] + gamma * rho2[:, None] ** 2
     if np.any(tau < 0) or np.any(tau.sum(1) > 1):
         msg = (f"a taper's shares must be non-negative and sum to at most 1: from {tau.min():.3g}, summing to up to "
-               f"{tau.sum(1).max():.3g} (beta, gamma >= 0; positions within its field)")  # fmt: skip
+               f"{tau.sum(1).max():.3g} (alpha, beta, gamma >= 0; positions within its field)")  # fmt: skip
         raise ValueError(msg)
     return tau
 

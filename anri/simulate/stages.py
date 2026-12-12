@@ -490,6 +490,7 @@ def stage_prepare(
     resolved = {"wavelength": wl, "voxel_size": voxel, "dty_step": ystep, "beam_fwhm": fwhm, "convergence": list(convergence), "y0": y0, "profile": beam,
                 "bandwidth": bandwidth, "psf": psf, "psf_wing": None if psf_wing is None else list(psf_wing),
                 **(halo or {}), **({} if blur is None else {"psf_blur": float(blur)}),
+                **({} if resp.get("psf_core_slow") is None else {"psf_core_slow": float(resp["psf_core_slow"])}),
                 "sensor": None if sensor is None else list(sensor), "det_shape": list(det_shape), "polarisation": pol,
                 "sig_wavelength": wl * fwhm_to_sigma(bandwidth), "sig_beam": fwhm_to_sigma(fwhm), "tth_max": tth,
                 "n_rows": om.shape[0], "n_frames": om.shape[1], "sample_radius": radius,
@@ -660,6 +661,8 @@ def load_prepare(path: str) -> dict:
         geom["spatial"] = spatial
     if r.get("psf_blur") is not None:  # a phosphor's light spread by depth (det-blur)
         geom["sensor_blur"] = float(r["psf_blur"])
+    if r.get("psf_core_slow") is not None:  # a core wider along the slow axis (det-psf-slow)
+        geom["sig_psf_slow2"] = float(r["psf_core_slow"]) ** 2 - float(r["psf"]) ** 2
     return {"phases": phases, "names": r["phases"], "cells": cells, "geom": geom, "gonio": gonio, "omega": omega,
             "dty": dty, "det_shape": tuple(r["det_shape"]), "good": good, "pars": pars, "prov": prov}  # fmt: skip
 

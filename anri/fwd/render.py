@@ -318,8 +318,9 @@ def _peak_shape(
     cov = _peak_cov(ubi, pos, hkl, etasign, dty_row, geom, sig_rot)
     # detector point spread adds to the slow and fast variances (pixels^2)
     psf2 = geom["sig_psf"] ** 2
+    slow2 = geom.get("sig_psf_slow2", 0.0)  # a core wider along the slow axis: sigma_s^2 - sigma_f^2 (det-psf-slow)
     om2 = geom.get("sig_omega", 0.0) ** 2  # optional extra omega spread (degrees), e.g. to smooth a refinement
-    shape = (cov[0] + psf2 + _VAR_FLOOR[0], cov[1] + psf2 + _VAR_FLOOR[1], cov[2] + om2 + _VAR_FLOOR[2],
+    shape = (cov[0] + psf2 + slow2 + _VAR_FLOOR[0], cov[1] + psf2 + _VAR_FLOOR[1], cov[2] + om2 + _VAR_FLOOR[2],
              cov[3], cov[4], cov[5])  # fmt: skip
     return centroid, shape, valid
 
@@ -2087,6 +2088,8 @@ def render_row(
         calibration; SENSOR_SLICES renders of each window),
         "sensor_blur", with "sensor": a phosphor's light spread by depth, the sd (pixels) of light made at the
         incident face, linear in the distance to the output face (:eq:`det-blur`),
+        "sig_psf_slow2", a core wider along the slow axis than the fast: sigma_s^2 - sigma_f^2 (pixels^2) added to
+        every component's slow variance (:eq:`det-psf-slow`; default 0, a round core),
         "spatial", (dx, dy) [n_slow, n_fast] detector distortion maps (:func:`anri.io.imaged11.read_spatial`): the
         peaks are rendered on the raw pixels, each through the local inverse of the distortion (:func:`_undistort`),
         as a measured detector records them, and
@@ -2429,7 +2432,8 @@ def check_render(
     sd_beam = np.array([float(geom["sig_wavelength"]), float(geom["sig_ky"]), float(geom["sig_kz"])])
     psf2 = float(geom["sig_psf"]) ** 2
     sd_extra = np.sqrt(
-        [psf2 + _VAR_FLOOR[0], psf2 + _VAR_FLOOR[1], float(geom.get("sig_omega", 0.0)) ** 2 + _VAR_FLOOR[2]]
+        [psf2 + float(geom.get("sig_psf_slow2", 0.0)) + _VAR_FLOOR[0], psf2 + _VAR_FLOOR[1],
+         float(geom.get("sig_omega", 0.0)) ** 2 + _VAR_FLOOR[2]]
     )
     sorted_index = np.argsort(np.asarray(row["order"]))  # file-order frame -> sorted-omega frame
     lo_all, hi_all = np.asarray(row["omega_lo"]), np.asarray(row["omega_hi"])

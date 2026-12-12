@@ -461,15 +461,18 @@ stage's defaults:
   at the beam's energy: a spot is smeared outward along its ray by where its photons stop. The two are of different
   tiers (above), so they are two quantities; a ``sensor`` written as one quantity of both, as before, is refused.
   ``psf`` is its point spread: a Gaussian core of sd ``core`` pixels and, with ``wing`` and ``fraction`` (both or
-  neither), a wider Gaussian of sd ``wing`` holding that fraction of the counts. ``python -m anri.calib detector`` fits ``psf`` with the beam's ``bandwidth`` and the optics'
+  neither), a wider Gaussian of sd ``wing`` holding that fraction of the counts. With ``core_slow`` the core is wider
+  along the slow pixel axis (:eq:`det-psf-slow`): ``core`` is its sd along the fast axis, ``core_slow`` along the slow
+  (a CCD's charge spreads more easily one way); without it the core is round. ``python -m anri.calib detector`` fits ``psf`` with the beam's ``bandwidth`` and the optics'
   ``convergence`` (:func:`anri.calib.stages.stage_detector`), and ``python -m anri.calib params`` writes them into
   their tiers' files. Given ``--hold``, it holds some of them (``psf``, ``bandwidth``, ``convergence``) at the
   parameter file's values, which its groups record as held, with the fit each came from.
 - ``taper`` is a fibre-optic taper's spread across the field (:eq:`det-taper`), the detector's whatever the energy:
   ``centre`` (slow, fast raw pixels, its axis), ``radius`` (pixels, the length :math:`\rho` is counted in),
-  ``widths`` (the sds of its Gaussians, pixels) and ``beta`` and ``gamma`` (one per width). All five or none.
+  ``widths`` (the sds of its Gaussians, pixels) and ``alpha`` (the shares on the axis), ``beta`` and ``gamma`` (one
+  per width). All six or none.
   Measured on a grid image, not fitted: the detector stage holds it, each spot's shares at its pixel, and fits the
-  point spread on the axis (``psf``). The simulator does not draw it yet and refuses a file that gives one.
+  screen's point spread (``psf``). The simulator does not draw it yet and refuses a file that gives one.
 - ``max_rate`` is the counter's linear range, counts per second in one pixel (unit ``"1/s"``): the instantaneous rate
   above which a spot loses counts and widens (:ref:`theory_detector_counting`), e.g. the maximum count rate its maker
   specifies, 9.6e6 for an EIGER2 CdTe's 75 µm pixel [DECTRIS2025]_. The detector stage fits only the spots predicted
