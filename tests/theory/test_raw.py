@@ -55,13 +55,13 @@ def test_exposure_code():
 
 
 def test_scan_flux_code():
-    """raw-monitor-scan against anri.index.raw.scan_flux: each scan's mean, exact (Fractions) from integer readings; a
+    """raw-monitor-scan against anri.index.data.scan_flux: each scan's mean, exact (Fractions) from integer readings; a
     scan with a 0 and one scattering far above the median scan's flagged (exact: their scatter is far from 3 times the
     median), and their means interpolated between their good neighbours in the scans' order, or the nearest at an end;
     the reference the frames' mean. Float64 sums of n readings: n + 8 ulps of the largest x."""
     from fractions import Fraction
 
-    from anri.index.raw import scan_flux
+    from anri.index.data import scan_flux
 
     readings = [[100, 102, 98, 100], [90, 91, 89], [80, 0, 81, 79], [70, 71, 69, 70, 70], [60, 120, 5, 55],
                 [50, 51, 49], [40, 41, 39]]  # scans 2 (a zero) and 4 (scatter ~0.7) flagged; the rest ~0.01

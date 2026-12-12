@@ -276,7 +276,7 @@ class TestRawStage(unittest.TestCase):
 
     def test_raw_monitor_per_scan(self):
         """monitor_average="scan" (raw-monitor-scan): every frame's exposure is its scan's mean flux, nothing else
-        changes, the filter is logged; refused for sparse data and without a monitor."""
+        changes, the filter is logged; refused without a monitor (the sparse route: test_index's test_half_scan)."""
         with tempfile.TemporaryDirectory() as tmp:
             _, flux, _, _, _ = _write_raw(tmp, row_step=0.2)  # rows 20% apart: a refill between them
             cell = {"cell__a": A_FE, "cell__b": A_FE, "cell__c": A_FE, "cell_alpha": 90.0, "cell_beta": 90.0,
@@ -284,10 +284,6 @@ class TestRawStage(unittest.TestCase):
             toml = nscope_params(os.path.join(tmp, "params"), PARS, {"Fe": cell},
                                  dataset=os.path.join(tmp, "fe", "fe_raw", "fe_raw_dataset.h5"))  # fmt: skip
             quiet = lambda m: None
-            with self.assertRaises(ValueError):  # sparse data
-                ix.stages.stage_histogram(tmp, "fe", "raw", os.path.join(tmp, "x.h5"), instrument=ROLES["instrument"],
-                                          omega=ROLES["omega"], dty=ROLES["dty"], parfile=toml, rings=3,
-                                          monitor="mon", monitor_average="scan", data="sparse", log=quiet)  # fmt: skip
             with self.assertRaises(ValueError):  # no monitor
                 ix.stages.stage_histogram(tmp, "fe", "raw", os.path.join(tmp, "x.h5"), instrument=ROLES["instrument"],
                                           omega=ROLES["omega"], dty=ROLES["dty"], parfile=toml, rings=3,

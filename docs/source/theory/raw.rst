@@ -90,10 +90,12 @@ reads 0 or less in any frame, or whose readings scatter (standard deviation over
 median scan's, is flagged: its :math:`\bar M_s` is the linear interpolation between the nearest scans not flagged
 before and after it, in the DataSet's order of scans (the order they were taken), or the nearest one at either end.
 No frame is left out. :math:`M_{\text{ref}}` is the frames' mean, so that :math:`x_j` averages 1 over them, as before.
+Raw counts take :math:`x_j` into the exposure (:eq:`raw-exposure`); sparse data are divided by it in place of
+:math:`M_j / M_{\text{ref}}` (:eq:`rec-monitor`): the same flux, by either route.
 
 **Definition:** the per-scan mean as each frame's flux, and the flagged scans' interpolation.
 
-**Code:** :func:`anri.index.raw.scan_flux`.
+**Code:** :func:`anri.index.data.scan_flux`, :func:`anri.index.data.frame_flux`.
 
 **Filter:** :eq:`raw-monitor-scan` replaces each frame's reading by its scan's mean: it removes every change of the
 counter within a scan, the flux's own with its noise. A bin's exposure :math:`X_{ok}` is then wrong by the flux's

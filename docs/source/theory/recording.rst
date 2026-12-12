@@ -184,6 +184,9 @@ ImageD11's ``DataSet.set_monitor``), each recorded value :math:`r_p` becomes
 
 **Code:** :func:`anri.io.imaged11.stream_sparse` (its ``monitor`` option).
 
+With the histogram's ``monitor_average="scan"``, :math:`M_j / M_{\text{ref}}` is each frame's scan mean of
+:eq:`raw-monitor-scan` (a filter, for a counter whose frame-to-frame changes are not the flux's).
+
 The cut and the group rule below act on the raw counts. A model must therefore compute the expected recorded value
 from the raw light, :math:`\lambda_p` with the factor :math:`M_j / M_{\text{ref}}` of :eq:`rec-cell`, and
 normalise after; cutting a normalised model at :math:`c` would be a different cut on every frame.
