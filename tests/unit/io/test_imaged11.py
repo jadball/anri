@@ -400,6 +400,12 @@ class TestStreamMonitor(unittest.TestCase):
             np.testing.assert_array_equal(row, [0, 0, 0, -1])  # no beam: dropped
             _, _, _, _, val = next(iter(stream_sparse(path, edges, "rot_center", "dty", 100, monitor="fpico6")))
             np.testing.assert_allclose(val[:3], 10.0 * mon.mean() / mon[:3])  # default reference: the mean
+            # given values in place of the readings (e.g. each frame's scan mean): every frame kept, none read
+            given = {"1.1": np.array([0.5, 0.5, 2.0, 2.0])}
+            _, _, _, row, val = next(iter(stream_sparse(path, edges, "rot_center", "dty", 100, monitor="fpico6",
+                                                        monitor_ref=1.0, monitor_values=given)))  # fmt: skip
+            np.testing.assert_allclose(val, 10.0 / given["1.1"])
+            np.testing.assert_array_equal(row, [0, 0, 0, 0])
 
     def test_positions_from_the_dataset(self):
         """A fly scan in one sparse group, which the DataSet slices into rotations ("1.1::[0:3]"): omega and dty come

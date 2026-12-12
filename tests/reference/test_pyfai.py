@@ -96,8 +96,10 @@ class TestPyFAI(unittest.TestCase):
 
     def test_write(self):
         """anri.io.pyfai.write_poni, read by pyFAI: in every orientation, with and without a distortion file, the
-        written PONI file puts every pixel where the PONI file anri read put it (par-pyfai-write). Float32 corners of
-        a 0.1 m detector: 1e-3 um."""
+        written PONI file puts every pixel where the PONI file anri read put it (par-pyfai-write), and pyFAI's pixel
+        corners, which its split-pixel integration uses, are around the same centres (par-pyfai-oriented: in
+        orientations 1, 2 and 4 pyFAI indexes a corner file's centres and its corners differently, so a file is
+        written in orientation 3). Float32 corners of a 0.1 m detector: 1e-3 um."""
         s, f = (x.ravel().astype(float) for x in np.mgrid[0:4, 0:5])
         for orientation in (1, 2, 3, 4):
             for moved in (True, False):
@@ -107,8 +109,11 @@ class TestPyFAI(unittest.TestCase):
                     pyfai.write_poni(tables, "d", os.path.join(d, "w.poni"))
                     w = pyFAI.load(os.path.join(d, "w.poni"))
                     theirs = np.stack(w.calc_pos_zyx(d1=s, d2=f, corners=False), 1)
+                    centres = np.stack(w.calc_pos_zyx(corners=False), -1)
+                    corners = np.stack(w.calc_pos_zyx(corners=True), -1).mean(2)  # [4, 5, (z, y, x)]
                 np.testing.assert_allclose(theirs, np.stack(g.calc_pos_zyx(d1=s, d2=f, corners=False), 1),
                                            rtol=0, atol=1e-9)  # fmt: skip
+                np.testing.assert_allclose(corners, centres, rtol=0, atol=1e-9)
 
     def test_spline(self):
         """A Fit2D spline in a PONI file: pyFAI's pixel positions are anri's imported detector at the spline's maps

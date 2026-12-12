@@ -730,6 +730,29 @@ class TestFitStage(unittest.TestCase):
                 ix.stages.stage_histogram(tmp, "fe", "half", os.path.join(tmp, "x.h5"), **ROLES, rings=3, log=quiet)
             hist = ix.stages.stage_histogram(tmp, "fe", "half", os.path.join(tmp, "h.h5"), **ROLES, rings=3, parfile=toml,
                                              log=quiet)  # fmt: skip
+            # the monitor averaged per scan (raw-monitor-scan) on the sparse route: a counter whose scan means are 1, but
+            # 8 in the last scan, so the reference is 2; scan 4 reads 0 or 3 (its own mean 1.5): flagged, interpolated
+            # to 1. Each row (one scan) is then the plain histogram over its x, exactly (powers of 2)
+            ds_h = anri.io.imaged11.read_dataset(dsfile)
+            names = [str(g) for g in ds_h["scans"]]
+            with h5py.File(sparse, "r+") as h:
+                for i, g in enumerate(names):
+                    n_f = len(h[f"{g}/nnz"])
+                    m = np.tile([0.75, 1.25], n_f // 2) * (8.0 if i == len(names) - 1 else 1.0)
+                    h[f"{g}/measurement/mon"] = np.tile([0.0, 3.0], n_f // 2) if i == 3 else m
+            msgs = []
+            mon = ix.stages.stage_histogram(tmp, "fe", "half", os.path.join(tmp, "hm.h5"), instrument=ROLES["instrument"],
+                                            omega=ROLES["omega"], dty=ROLES["dty"], rings=3, parfile=toml,
+                                            monitor="mon", monitor_average="scan", log=msgs.append)  # fmt: skip
+            self.assertTrue(any("1 scans flagged" in m for m in msgs))
+            plain_d, mon_d = ix.stages.load_histogram(hist), ix.stages.load_histogram(mon)
+            n_k = plain_d["scan"]["n_rows"]
+            x = np.where(np.arange(len(names)) == len(names) - 1, 4.0, 0.5)  # 8 / 2 and 1 / 2
+            row = np.digitize(np.asarray(ds_h["dty"])[:, 0], np.asarray(ds_h["ybinedges"])) - 1
+            x_row = np.ones(n_k)
+            x_row[row] = x
+            a, b = np.asarray(plain_d["H"]).reshape(-1, n_k), np.asarray(mon_d["H"]).reshape(-1, n_k)  # [..., row]
+            np.testing.assert_array_equal(b, a / x_row[None, :].astype(np.float32))
             # load_histogram: the data as recorded, or the fit's data with the bins out of reach zeroed (idx-reachable)
             raw, fit_data = ix.stages.load_histogram(hist), ix.stages.load_histogram(hist, etacut=0.3)
             with h5py.File(hist, "r") as h:

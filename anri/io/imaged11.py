@@ -1168,6 +1168,7 @@ def stream_sparse(
     spatial: tuple | None = None,
     saturation: float | None = None,
     dty_factor: float | None = None,
+    monitor_values: dict | None = None,
 ) -> Iterator[tuple]:
     """Read sparse pixels a chunk at a time, with each frame's dty row.
 
@@ -1214,6 +1215,10 @@ def stream_sparse(
     dty_factor
         Micrometres per unit of the dty readings: the DataSet's "dty_scale" (:func:`read_dataset`); default
         :func:`dty_scale` of ``dty_motor``
+    monitor_values
+        ``{group: [n_frames]}`` values used in place of the counter's readings (with ``monitor`` and
+        ``monitor_ref``), e.g. each frame's scan mean (:func:`anri.index.data.frame_flux`, :eq:`raw-monitor-scan`);
+        default the counter's readings (:func:`read_monitor`)
 
     Yields
     ------
@@ -1226,7 +1231,9 @@ def stream_sparse(
     if groups is None:
         with h5py.File(sparsefile, "r") as h:
             groups = list(h.keys())
-    mons = read_monitor(sparsefile, groups, monitor, masterfile) if monitor is not None else {}
+    mons = {}
+    if monitor is not None:
+        mons = monitor_values if monitor_values is not None else read_monitor(sparsefile, groups, monitor, masterfile)
     if monitor is not None and monitor_ref is None:
         monitor_ref = float(np.mean(np.concatenate(list(mons.values()))))
     slices = _scan_slices(scans) if scans is not None else {}
