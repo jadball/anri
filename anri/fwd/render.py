@@ -104,6 +104,9 @@ def _centroid_rotated(
 _propagate_rotation = make_propagator(_centroid_rotated, argnums=(4,), has_aux=True, out_elems=_COV_ELEMS)
 _propagate_rotation_full = make_propagator(_centroid_rotated, argnums=(4,), has_aux=True, diagonal=False,
                                            out_elems=_COV_ELEMS)  # fmt: skip
+# Covariance of (sc, fc, omega) from an entry's spread in position (sample frame, um^2, [3, 3]): a crystal wholly lit by
+# a box beam carried by its covariance (theory page, detector: det-box-cov); linear in it
+_propagate_position_full = make_propagator(_centroid, argnums=(1,), has_aux=True, diagonal=False, out_elems=_COV_ELEMS)
 
 
 def _peak_cov(
@@ -114,12 +117,16 @@ def _peak_cov(
     dty: ArrayLike,
     geom: dict,
     sig_rot: ArrayLike | None = None,
+    pos_cov: ArrayLike | None = None,
 ) -> jax.Array:
     """[6] elements of the (sc, fc, omega) covariance, in the order of _COV_ELEMS.
 
     sig_rot: the entry's intrinsic orientation spread over a small sample-frame rotation vector: a scalar, the standard
     deviation of each component (radians, isotropic), or [3, 3], its covariance (radians^2). It enters linearly, as
     J S J^T. None (the default) leaves it out entirely, at no cost.
+
+    pos_cov: [3, 3] the covariance of the entry's sources about pos (sample frame, um^2), as J C J^T with J the
+    centroid's Jacobian in pos (theory page, detector: :eq:`det-box-cov`). None (the default) leaves it out.
     """
     cov_in = jnp.diag(jnp.array([geom["sig_wavelength"], geom["sig_ky"], geom["sig_kz"]]) ** 2)
     zero = jnp.zeros((), ubi.dtype)  # not a Python 0.0: the propagator's primals would be float64 under x64
@@ -131,6 +138,9 @@ def _peak_cov(
         else:  # an isotropic sd
             rot_in = jnp.eye(3, dtype=ubi.dtype) * sig**2
             cov = cov + _propagate_rotation(ubi, pos, hkl, etasign, jnp.zeros(3, ubi.dtype), dty, geom, rot_in)
+    if pos_cov is not None:
+        cov = cov + _propagate_position_full(ubi, pos, hkl, etasign, geom["wavelength"], zero, zero, dty, geom,
+                                             jnp.asarray(pos_cov, ubi.dtype))  # fmt: skip
     return cov
 
 
@@ -246,7 +256,9 @@ def render_peaks(
         [B] int indices of the peaks: map entry, row of ``hkls``, and 0 / 1 for etasign +1 / -1
     entries
         Map entries, see :func:`render_row`; here also optionally "offset" [N, 3], a shift of each entry's peaks'
-        centres in (sc, fc, omega) (pixels, pixels, degrees), as a fit frees each spot's centre
+        centres in (sc, fc, omega) (pixels, pixels, degrees), as a fit frees each spot's centre, and "pos_cov"
+        [N, 3, 3], the covariance of each entry's sources about its "pos" (sample frame, um^2: a crystal wholly lit by a
+        box beam, :eq:`det-box-cov`)
     hkls, F2
         [Nh, 3] hkls and [Nh] structure factors squared
     geom, row
@@ -300,7 +312,8 @@ def window_origins(
 
 
 def _peak_shape(
-    ubi: jax.Array, pos: jax.Array, hkl: jax.Array, etasign: ArrayLike, sig_rot: jax.Array | None, row: dict, geom: dict
+    ubi: jax.Array, pos: jax.Array, hkl: jax.Array, etasign: ArrayLike, sig_rot: jax.Array | None, row: dict, geom: dict,
+    pos_cov: jax.Array | None = None,
 ) -> tuple:
     """Return a peak's centroid, covariance and whether it diffracts: the expensive, geometric part of rendering.
 
@@ -315,7 +328,7 @@ def _peak_shape(
     """
     dty_row = row["dty_mid"]
     centroid, valid = _centroid(ubi, pos, hkl, etasign, geom["wavelength"], 0.0, 0.0, dty_row, geom)
-    cov = _peak_cov(ubi, pos, hkl, etasign, dty_row, geom, sig_rot)
+    cov = _peak_cov(ubi, pos, hkl, etasign, dty_row, geom, sig_rot, pos_cov)
     # detector point spread adds to the slow and fast variances (pixels^2)
     psf2 = geom["sig_psf"] ** 2
     slow2 = geom.get("sig_psf_slow2", 0.0)  # a core wider along the slow axis: sigma_s^2 - sigma_f^2 (det-psf-slow)
@@ -765,7 +778,8 @@ def _render_peaks(
         ubi, pos, hkl = _entry_ubi(entries, e), entries["pos"][e], hkls[h]
         etasign = 1.0 - 2.0 * br
         sig = entries["sig_rot"][e] if "sig_rot" in entries else None
-        mu, shape, valid = _peak_shape(ubi, pos, hkl, etasign, sig, row, geom)
+        pc = entries["pos_cov"][e] if "pos_cov" in entries else None  # det-box-cov: a crystal by its covariance
+        mu, shape, valid = _peak_shape(ubi, pos, hkl, etasign, sig, row, geom, pc)
         if "offset" in entries:  # a fitted shift of the centre (sc, fc, omega): anri.calib.detector.fit_spots
             mu = mu + entries["offset"][e]
         # the beam's variation within the peak's omega profile folded into its Gaussian; each frame keeps the
@@ -1730,7 +1744,8 @@ def _splat_kernels(
         def one(e: jax.Array, h: jax.Array, br: jax.Array, o: jax.Array) -> tuple:
             ubi, hkl, etasign = _entry_ubi(ent, e), hk[h], 1.0 - 2.0 * br
             sig = ent["sig_rot"][e] if "sig_rot" in ent else None
-            mu_det, shape, valid = _peak_shape(ubi, ent["pos"][e], hkl, etasign, sig, r, g)
+            pc = ent["pos_cov"][e] if "pos_cov" in ent else None
+            mu_det, shape, valid = _peak_shape(ubi, ent["pos"][e], hkl, etasign, sig, r, g, pc)
             mu = jnp.stack([o[0].astype(mu_det.dtype), o[1].astype(mu_det.dtype), mu_det[2]])
             frac, _, fclip, _, _, om_fr, in_range, (jo, i0, j0), (f_o, f_fr, decay) = _sensor_cells(
                 mu_det, mu, shape, None, r, window, det_shape, g

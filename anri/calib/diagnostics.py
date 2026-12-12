@@ -215,7 +215,7 @@ def detector_profile(detector_file: str, edges: np.ndarray | None = None) -> dic
     """
     edges = np.arange(0.0, 7.01, 0.25) if edges is None else np.asarray(edges)
     nb = len(edges) - 1
-    out = {"edges": edges, "data": np.zeros(nb), "model": np.zeros(nb), "background": np.zeros(nb), "predicted": [],
+    out: dict = {"edges": edges, "data": np.zeros(nb), "model": np.zeros(nb), "background": np.zeros(nb), "predicted": [],
            "use": []}  # fmt: skip
     with h5py.File(detector_file, "r") as h:
         out["fit"], out["fit_all"] = dict(h["fit"].attrs), dict(h["fit_all"].attrs)

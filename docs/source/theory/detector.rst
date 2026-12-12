@@ -1125,22 +1125,77 @@ the sample frame:
     \qquad
     \kappa_4(\vec{d} \cdot \vec{x}) = -\frac{1}{120}\sum_i a_i^4 (\vec{q}_i \cdot \vec{d})^4,
 
-**Definition:** :math:`\vec{c}` is the crystal's centre (the rotation's fit), :math:`\matr{Q}` its edges' directions
-:math:`\vec{q}_i` (a Rodrigues vector, fitted, times the start's), :math:`\vec{a}` its edges' lengths (fitted, by
-their logarithms); :math:`\matr{M} = [\vec{m}(\hat{x}), \vec{m}(\hat{y}), \vec{m}(\hat{z})]` how far a spot moves
+**Definition:** :math:`\vec{c}` is the crystal's centre (the rotation's fit), :math:`\matr{Q}` its edges'
+directions :math:`\vec{q}_i`, :math:`\vec{a}` its edges' lengths; :math:`\matr{M} = [\vec{m}(\hat{x}), \vec{m}(\hat{y}), \vec{m}(\hat{z})]` how far a spot moves
 per unit a source moves (:eq:`det-spot-move`), on a detector normal to the beam with pixels of side :math:`p` and the
-ray's direction :math:`\hat{k}`, :math:`\vec{t} = (k_y, k_z)/k_x` (:math:`|\vec{t}| = \tan 2\theta`). These replace
-the chord's nodes in :eq:`det-fit`; the rest of it is unchanged.
+ray's direction :math:`\hat{k}`, :math:`\vec{t} = (k_y, k_z)/k_x` (:math:`|\vec{t}| = \tan 2\theta`). The fit
+carries the box by its covariance (:eq:`det-box-cov`, below).
 
 So a cube of edge :math:`a` spreads every spot by :math:`a^2/12p^2` (0.39 px² for 100 µm on the Frelon) in every
 direction on the detector, whatever its orientation, and by :math:`a^2\tan^2 2\theta/12p^2` more along the radius. A
 chord has only the radial term, :math:`(L^2/12)(\tan 2\theta/p)^2`. Fitted to a box beam's spots, it puts the rest in
 the point spread's core and in the chord: on the Frelon Si rotation (2θ of 4-19°) the core came out 1.18 pixels, the
 chord 250-900 µm, the bandwidth fell to :math:`10^{-8}` and the convergences ran to zero, none converging, the
-convergences ~300 standard errors from where the fit wanted them. The orientation :math:`\matr{Q}` of a cube is not
-in its covariance, only in its fourth cumulants (:math:`-a^4/120` along an edge, :math:`-a^4/360` along a body
-diagonal), so it is weakly determined, the edges well. Its nodes are the product of :math:`4` Gauss-Legendre points
-on each edge, 64 per spot: exact for every moment up to order 7 in each edge.
+convergences ~300 standard errors from where the fit wanted them.
+
+What a box beam's spots determine follows from their second moments. A source covariance :math:`\matr{C}` moves into
+a spot's :math:`(s, f)` covariance as :math:`\matr{M}\matr{C}\matr{M}^{\mathsf{T}}` (:eq:`det-spot-move` is linear),
+and for a cube, :math:`\matr{C} = (a^2/12)\matr{I}` whatever its orientation, on a detector normal to the beam at
+distance :math:`D`, beside the bandwidth's radial variance (sd :math:`\sigma_\lambda` of
+:math:`\delta\lambda/\lambda`):
+
+.. math::
+    :label: det-box-degenerate
+
+    \Sigma_t = \frac{a^2}{12p^2}, \quad \Sigma_r = \frac{a^2}{12p^2\cos^2 2\theta}, \quad
+    \Sigma_{r,\lambda} = \frac{4D^2\sigma_\lambda^2\tan^2\theta}{p^2\cos^4 2\theta}, \quad
+    \frac{\Sigma_r - \Sigma_t}{\Sigma_{r,\lambda}} = \frac{a^2}{12D^2\sigma_\lambda^2}\left(1 - 6\theta^2 + 15\theta^4
+    + O(\theta^6)\right).
+
+**Proof:** ``tests/theory/test_detector.py::test_box_degenerate`` (:math:`\matr{M}` of :eq:`det-box` applied to
+:math:`(a^2/12)\matr{I}`; the bandwidth's radial variance from :math:`r = D\tan 2\theta` and
+:math:`\partial 2\theta/\partial\ln\lambda = 2\tan\theta`; the ratio's series).
+
+The tangential term :math:`\Sigma_t` is the same for every spot: it adds to the core's :math:`\sigma^2` exactly, so the
+spots' tangential widths measure :math:`\sigma^2 + a^2/12p^2` and not the two apart (on ID11's Frelon, 46.2 µm pixels,
+an 80 or 120 µm cube in place of 100 µm moves :math:`\sigma^2` by -0.14 or +0.17 px²: a core of 0.82 pixel becomes
+~0.90 or ~0.71). The radial excess :math:`\Sigma_r - \Sigma_t` has the bandwidth's dependence on θ to within the
+factor :math:`1 - 6\theta^2`, ~16 % over 2θ ≤ 19°, on a signal of 0.04 px² at 2θ = 19° beside the bandwidth's 0.2
+(183 mm, the Eiger's bandwidth): the size and the bandwidth trade there, and only the held bandwidth tells them apart.
+A cube's orientation is not in :math:`\matr{C}` at all; only the fourth cumulant of :eq:`det-box` carries it. A chord
+along a pencil beam has no tangential term (:math:`(L^2/12)(\tan 2\theta/p)^2`, radial, above): there the tangential
+widths measure the core alone, which is why a focused beam smaller than the crystal calibrates the point spread and a
+box beam does not.
+
+**Anri's rule:** a crystal in a box beam is fitted by what its spots' second moments determine: the shape of its
+covariance, its size held at the size given (the edge of the cube of the same volume), so the point spread's core is
+conditional on that size. The stage says so; another size :math:`a'` moves the core's variance by
+:math:`(a^2 - a'^2)/12p^2`. The crystal is one source at its centre :math:`\vec{c}` with the covariance
+
+.. math::
+    :label: det-box-cov
+
+    \matr{C} = \frac{a^2}{12}\exp(\matr{S}), \quad \operatorname{tr}\matr{S} = 0, \qquad
+    \matr{\Sigma}_{(s, f, \omega)} \mathrel{+}= \matr{J}\matr{C}\matr{J}^{\mathsf{T}}, \quad
+    \matr{J} = \frac{\partial(s, f, \omega)}{\partial\vec{x}}\Big|_{\vec{c}}.
+
+**Definition:** :math:`\matr{S}` is symmetric and traceless, five fitted numbers :math:`(S_{11}, S_{22}, S_{12},
+S_{13}, S_{23})` with :math:`S_{33} = -S_{11} - S_{22}` (sample frame), so :math:`\det\matr{C} = (a^2/12)^3` for every
+:math:`\matr{S}`: the volume is the held cube's, and :math:`\matr{S} = 0` is the cube; :math:`\matr{J}` is the
+Jacobian of the spot's centroid in its source's position (its omega row is zero in a parallel beam). It replaces the
+chord's nodes in :eq:`det-fit`; the rest is unchanged. **Proof:** ``tests/theory/test_detector.py::test_box_cov`` (the
+covariance of an affine image, the ray's direction fixed: exact; the determinant), ``test_box_cov_code``
+(:func:`anri.fwd.render._peak_cov` adds :math:`\matr{J}\matr{C}\matr{J}^{\mathsf{T}}` with
+:math:`\matr{J}` from :eq:`det-spot-move`).
+
+**Code:** :func:`anri.calib.detector.box_cov`, ``anri.fwd.render._peak_cov`` (``pos_cov``).
+
+A Gaussian of covariance :math:`\matr{C}` has the box's mean and covariance, not its fourth cumulant (:eq:`det-box`:
+:math:`-a^4/120` along an edge to :math:`-a^4/360` along a body diagonal). After the core the spot's excess kurtosis
+from the box is at most :math:`(a^4/120p^4)/(\sigma^2 + a^2/12p^2)^2 = 0.16` (100 µm, 46.2 µm pixels, a core of 0.82
+pixel), the size of the misfit of the point spread's own form (the halo, the taper's spread) and not told from it.
+The box's flat top took 64 sources per spot (4 Gauss-Legendre points per edge), each rendered with every component of
+the point spread; the covariance is one.
 
 The model holds while the beam's flat top holds the whole crystal: at every spot's omega, every corner within
 :math:`(\mathrm{size} - \mathrm{fwhm})/2` of the beam's centre across it (the lab's :math:`y` and :math:`z` at the
@@ -1153,9 +1208,7 @@ Fitted as a logarithm, it would run to zero without converging. Absorption acros
 of Si at 54 keV absorbs ~1 % (an attenuation length of ~1 cm).
 
 **Proof:** ``tests/theory/test_detector.py::test_box_moments`` (the box's covariance and fourth cumulant, and
-:math:`\matr{M}\matr{M}^{\mathsf{T}}`), ``tests/theory/test_detector.py::test_box_nodes_code``.
-
-**Code:** :func:`anri.calib.detector.box_nodes`.
+:math:`\matr{M}\matr{M}^{\mathsf{T}}`).
 
 The fit is Fisher scoring: the Poisson information :math:`\sum_c \partial_p\lambda_c\,\partial_q\lambda_c /
 \lambda_c` from one forward Jacobian of every window, a Levenberg-Marquardt damping of each block's diagonal, and each

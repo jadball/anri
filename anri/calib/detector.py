@@ -22,17 +22,18 @@ from collections.abc import Callable
 import jax
 import jax.numpy as jnp
 import numpy as np
+from jax.scipy.linalg import expm
 
 from anri.fwd import response
 from anri.fwd.render import _peak_cov, render_peaks
 from anri.geom.gonio import scan_to_lab, scan_to_sample
-from anri.maths.rotation import rod_to_mat
+from anri.maths.utils import float64
 
 NODES = 4  # Gauss-Legendre points along the chord, and along each edge of a box crystal (moments exact to order 7)
 SHARED = ("bandwidth", "ky", "kz", "core", "wing", "fraction", "length")  # "length": the chord at each knot (um)
 # SHARED is the default fit's; shared_names gives every fit's: a phosphor's halo (det-halo) has the core and the halo's
-# share ("fraction") in place of core, wing and fraction, and a crystal in a box beam (det-box) its orientation's
-# Rodrigues vector "rod" (3, times the start's axes) and its edges "size" (3, um) in place of the chord's knots
+# share ("fraction") in place of core, wing and fraction, and a crystal in a box beam the shape of its covariance,
+# "shape" (5: det-box-cov; its size held), in place of the chord's knots
 BOX_CONVERGENCE = 1e-6  # rad: a box beam's convergence without an optics table, the source's angular size (det-box)
 # a phosphor's K-fluorescence halo (det-halo): the sds (px) of the Gaussians fitted to it, and the quadrature's nodes
 PER_SPOT = ("intensity", "background", "d_sc", "d_fc", "d_omega")
@@ -78,22 +79,21 @@ def beam_nodes(omega: jax.Array, centre: jax.Array, length: jax.Array, geom: dic
     return jax.vmap(one)(omega, length)
 
 
-def box_nodes(centre: jax.Array, rod: jax.Array, log_size: jax.Array, axes: jax.Array) -> tuple:
-    """Return the sources over a rectangular crystal (:eq:`det-box`), :data:`NODES` Gauss-Legendre points per edge.
+def box_cov(log_size: jax.Array, shape: jax.Array) -> jax.Array:
+    """Return a box crystal's covariance (sample frame, um^2): (a^2 / 12) exp(S) (:eq:`det-box-cov`).
 
-    The box's edges are the columns of rod_to_mat(rod) @ axes, of lengths exp(log_size) (um), about ``centre``, in
-    the sample frame: the same at every omega.
-
-    Returns
-    -------
-    tuple
-        Points [NODES^3, 3] (sample frame) and their weights [NODES^3] (summing to 1)
+    ``log_size`` the log of a, the edge of the cube of its volume (um), held; ``shape`` [5] the traceless symmetric S's
+    (S11, S22, S12, S13, S23), S33 = -S11 - S22, so det C = (a^2 / 12)^3 whatever the shape.
     """
-    x, w = np.polynomial.legendre.leggauss(NODES)
-    u = 0.5 * np.stack(np.meshgrid(x, x, x, indexing="ij"), -1).reshape(-1, 3)  # in [-1/2, 1/2]^3
-    wt = (w[:, None, None] * w[None, :, None] * w[None, None, :]).reshape(-1) / 8
-    E = (rod_to_mat(rod) @ axes) * jnp.exp(log_size)[None, :]  # each column an edge
-    return centre + jnp.asarray(u, E.dtype) @ E.T, jnp.asarray(wt, E.dtype)
+    s11, s22, s12, s13, s23 = (shape[k] for k in range(5))
+    S = jnp.array([[s11, s12, s13], [s12, s22, s23], [s13, s23, -s11 - s22]])
+    return jnp.exp(2 * log_size) / 12 * expm(S)
+
+
+def box_edges(cov: np.ndarray) -> np.ndarray:
+    """Return the edges of the box of covariance ``cov`` (um^2), along its principal axes: columns [3, 3], um."""
+    lam, V = np.linalg.eigh(np.asarray(cov, np.float64))
+    return V * np.sqrt(12 * np.clip(lam, 0, None))[None, :]
 
 
 def box_reach(centre: np.ndarray, edges: np.ndarray, omega: np.ndarray, frame: dict, dty: float) -> np.ndarray:
@@ -120,8 +120,7 @@ def psf_names(halo: bool, blur: bool = False, slow: bool = False) -> tuple:
 
 def shared_names(box: bool, halo: bool, knots: int, blur: bool = False, slow: bool = False) -> list:
     """Return the shared parameters' names in the fit's order (theta's rows)."""
-    crystal = ([*(f"rod[{k}]" for k in range(3)), *(f"size[{k}]" for k in range(3))] if box
-               else [f"length[{k}]" for k in range(knots)])  # fmt: skip
+    crystal = [f"shape[{k}]" for k in range(5)] if box else [f"length[{k}]" for k in range(knots)]
     return ["bandwidth", "ky", "kz", *psf_names(halo, blur, slow), *crystal]
 
 
@@ -131,8 +130,8 @@ def _shared(theta: jax.Array, box: bool = False, halo: bool = False, blur: bool 
     The sds of the bandwidth (d lambda / lambda), the convergences (rad) and the point spread's core (px; along the
     fast axis with ``slow``, then its sd along the slow axis, :eq:`det-psf-slow`), then with ``blur`` the spread of light made at a phosphor's incident face (px, :eq:`det-blur`), then the wing (px) and its
     fraction, or with ``halo`` the halo's share (:eq:`det-halo`), and the crystal's chord along the beam at each knot
-    (um), or with ``box`` its orientation's Rodrigues vector and edges (um) (:eq:`det-box`). Each is the exp of its
-    row, the fraction the logistic of its row.
+    (um), or with ``box`` the shape of its covariance, S's five numbers (:eq:`det-box-cov`). Each is the exp of its
+    row, the fraction the logistic of its row, the shape its rows as they are.
     """
     e = jnp.exp(theta[:3])
     out = {"bandwidth": e[0], "ky": e[1], "kz": e[2]}
@@ -140,7 +139,7 @@ def _shared(theta: jax.Array, box: bool = False, halo: bool = False, blur: bool 
         out[name] = jax.nn.sigmoid(theta[3 + i]) if name == "fraction" else jnp.exp(theta[3 + i])
     o = 3 + len(psf_names(halo, blur, slow))
     if box:
-        return {**out, "rod": theta[o : o + 3], "size": jnp.exp(theta[o + 3 : o + 6])}
+        return {**out, "shape": theta[o : o + 5]}
     return {**out, "length": jnp.exp(theta[o:])}
 
 
@@ -150,14 +149,16 @@ def _model_chunk(theta: jax.Array, spots: jax.Array, d: dict, c: dict, window: t
     p = _shared(theta, d["box"], halo, d["blur"], d["slow"])
     o = 3 + len(psf_names(halo, d["blur"], d["slow"]))  # the crystal's parameters start here
     n = spots.shape[0]
-    if d["box"]:  # the whole crystal, the same sources at every omega (det-box)
-        pos, w = box_nodes(d["centre"], theta[o : o + 3], theta[o + 3 : o + 6], d["axes"])
-        pos, w = jnp.broadcast_to(pos, (n, *pos.shape)), jnp.broadcast_to(w, (n, *w.shape))
+    if d["box"]:  # the whole crystal: one source at its centre with its covariance, at every omega (det-box-cov)
+        pos = jnp.broadcast_to(d["centre"], (n, 1, 3))
+        w = jnp.ones((n, 1), pos.dtype)
     else:
         pos, w = beam_nodes(c["omega"], d["centre"], length_at(c["omega"], d["knots"], theta[o:]), d["geom"], d["dty"])
     k = pos.shape[1]  # sources per spot
     ent = {"ubi": jnp.broadcast_to(d["ubi"], (n * k, 3, 3)), "pos": pos.reshape(-1, 3),
            "density": w.reshape(-1), "offset": jnp.repeat(spots[:, 2:5], k, 0)}  # fmt: skip
+    if d["box"]:
+        ent["pos_cov"] = jnp.broadcast_to(box_cov(d["log_size"], theta[o : o + 5]), (n * k, 3, 3))
     e = jnp.arange(n * k)
     h = jnp.repeat(jnp.arange(n), k)
     br = jnp.repeat(c["branch"], k)
@@ -346,8 +347,9 @@ def sandwich(g: np.ndarray, F: np.ndarray, n_shared: int) -> np.ndarray:
     return Sinv @ (u.T @ u) @ Sinv
 
 
-# the shared values a fit may hold, by name ("size": a box crystal's edges, det-box; "length": every knot's chord)
-HOLD = ("bandwidth", "convergence", "psf", "size", "length")
+# the shared values a fit may hold, by name ("shape": a box crystal's, det-box-cov, whose size is always held;
+# "length": every knot's chord)
+HOLD = ("bandwidth", "convergence", "psf", "shape", "length")
 
 
 def hold_rows(name: str, halo: bool = False, box: bool = False, blur: bool = False, slow: bool = False,
@@ -356,12 +358,12 @@ def hold_rows(name: str, halo: bool = False, box: bool = False, blur: bool = Fal
     o = 3 + len(psf_names(halo, blur, slow))
     rows = {"bandwidth": (0,), "convergence": (1, 2), "psf": tuple(range(3, o))}
     if box:
-        rows["size"] = (o + 3, o + 4, o + 5)
+        rows["shape"] = tuple(range(o, o + 5))
     else:
         rows["length"] = tuple(range(o, o + knots))
     if name not in rows:
         msg = f"hold {name!r}: of {sorted(rows)}" + (" (length: a chord's knots only)" if box else
-                                                     " (size: a box crystal's edges only)")
+                                                     " (shape: a box crystal's only)")
         raise ValueError(msg)
     return rows[name]
 
@@ -400,8 +402,7 @@ def fit_spots(groups: list, crystal: dict, geom: dict, row: dict, det_shape: tup
         in the row's sorted order, first slow pixel [n, F], first fast pixel [n, F])
         (:func:`anri.fwd.render.render_peaks`), and optionally "use" [n], which spots to fit (default all)
     crystal
-        "ubi" [3, 3], "centre" [3] (sample frame: the rotation's fitted position) and "dty" (the rotation's); with
-        ``box``, optionally "axes" [3, 3], the start of its edges' directions (columns; default the sample's axes)
+        "ubi" [3, 3], "centre" [3] (sample frame: the rotation's fitted position) and "dty" (the rotation's)
     geom, row
         As :func:`anri.fwd.render.render_row`: the geometry with the sensor's kernel and the distortion (raw pixels),
         and a beam wide against the crystal (its chord stands for the pencil beam); the scan's frames
@@ -411,12 +412,13 @@ def fit_spots(groups: list, crystal: dict, geom: dict, row: dict, det_shape: tup
         Starting values of the shared parameters (:func:`shared_names`): sds of the bandwidth (d lambda / lambda)
         and convergences (rad), the core (px), the wing (px) and its fraction, or with ``halo`` the halo's share as
         "fraction", with ``slow`` "core_slow" (px), with ``blur`` "blur" (px), and the chord along the beam (um: one number, or one per knot), or with
-        ``box`` the crystal's edges (um: one number, or three)
+        ``box`` the crystal's size (um: the edge of the cube of its volume, held: :eq:`det-box-cov`)
     knots
         Knots of the chord along the beam in omega, evenly over the scan's range (:func:`length_at`); not with ``box``
     box
-        The crystal in a box beam (:eq:`det-box`): a rectangular box, wholly lit, its orientation and edges fitted in
-        place of the chord
+        The crystal in a box beam, wholly lit (:eq:`det-box-cov`): one source at its centre with its covariance, the
+        shape of which is fitted in place of the chord, its size held at ``start["length"]``; the core fitted is
+        conditional on that size (:eq:`det-box-degenerate`)
     halo
         A phosphor's K-fluorescence halo in place of the wing (:eq:`det-halo`): (shares [m], sds [m] px), its kernel
         as a mixture of Gaussians (:func:`anri.fwd.response.halo_mixture`); each is convolved with the core, and the halo holds
@@ -437,8 +439,8 @@ def fit_spots(groups: list, crystal: dict, geom: dict, row: dict, det_shape: tup
         determines, and what it must be given")
     hold
         Shared values held at their starts, of :data:`HOLD`: "bandwidth", "convergence", "psf" (fitted on another
-        rotation: theory page, parameters, "Partners and held values"), with ``box`` "size" (the crystal's edges at
-        their start), without it "length" (the chord at every knot, at ``start["length"]``: theory page, detector,
+        rotation: theory page, parameters, "Partners and held values"), with ``box`` "shape" (the crystal's
+        covariance a cube's), without it "length" (the chord at every knot, at ``start["length"]``: theory page, detector,
         "The detector stage"); their standard errors are 0
     max_iter, log
         Fisher-scoring iterations of the joint fit (each one forward Jacobian of every window), after a warm start of
@@ -448,10 +450,10 @@ def fit_spots(groups: list, crystal: dict, geom: dict, row: dict, det_shape: tup
     -------
     dict
         Each shared parameter (:func:`shared_names`) and its standard error (``<name>_se``; "length" [knots] the chord along the beam at
-        each knot, at omega "knots" degrees; with ``box`` instead "size" [3] the edges, um, and "axes" [3, 3] their
-        directions, columns, sample frame, "rod" the Rodrigues vector that turns the start's into them);
-        "correlation" [n, n], of the shared parameters in the fit's own parametrisation (logs of the spreads and
-        lengths, the fraction's logit, the Rodrigues vector), from the Fisher information at
+        each knot, at omega "knots" degrees; with ``box`` instead "shape" [5], "size" (held, um), "cov" [3, 3] the
+        crystal's covariance (um^2, sample frame) and "edges" [3, 3] those of the box of that covariance, columns
+        along its principal axes, um); "correlation" [n, n], of the shared parameters in the fit's own
+        parametrisation (logs of the spreads and lengths, the fraction's logit, the shape), from the Fisher information at
         the optimum with each spot's parameters profiled out; the same from the sandwich over spots
         (``<name>_se_robust``, "correlation_robust": :func:`sandwich`, :eq:`det-sandwich`); per group "spots" [n, 5]
         (:data:`PER_SPOT`, NaN where not used) and "lam" [n, F, S, W] (the model); "nll" (the half deviance: the
@@ -473,7 +475,7 @@ def fit_spots(groups: list, crystal: dict, geom: dict, row: dict, det_shape: tup
     def with_arrays(big: tuple) -> dict:
         g = geom_s if big[0] is None else {**geom_s, "spatial": big[0]}
         return {"ubi": big[1], "centre": big[2], "dty": float(crystal["dty"]), "geom": g, "row": big[5],
-                "knots": big[3], "box": box, "axes": big[6], "halo": halo, "blur": blur, "slow": slow,
+                "knots": big[3], "box": box, "log_size": big[6], "halo": halo, "blur": blur, "slow": slow,
                 "taper": None if taper is None else tuple(float(w) for w in taper)}  # fmt: skip
     # every spot is kept and those not used are masked (no measured cells: no information, left unmoved), so the
     # shapes, and with them the compiled program, are the same whichever spots are used: a refit of fewer spots comes
@@ -482,7 +484,10 @@ def fit_spots(groups: list, crystal: dict, geom: dict, row: dict, det_shape: tup
     data = tuple(_group(gr["counts"], np.asarray(gr["good"], bool) & u[:, None, None, None], gr,
                         np.arange(len(gr["hkl"]))) for gr, u in zip(groups, uses))  # fmt: skip
     knots = 1 if box else knots
-    axes = np.asarray(crystal.get("axes", np.eye(3)), float)
+    # a box crystal's size: the edge of the cube of its volume (det-box-cov), the geometric mean of edges given
+    edges0 = np.broadcast_to(np.asarray(start["length"], float), (3,))
+    size = float(edges0[0]) if np.all(edges0 == edges0[0]) else float(np.exp(np.mean(np.log(edges0))))
+    log_size = float(np.log(size)) if box else 0.0
     if knots > 1:  # a knot with no spot between its neighbours has no information: the system is singular
         om_used = np.concatenate([np.asarray(gr["omega"])[u] for gr, u in zip(groups, uses)])
         edges = np.r_[knot_omega[0] - 1, knot_omega, knot_omega[-1] + 1]
@@ -501,10 +506,10 @@ def fit_spots(groups: list, crystal: dict, geom: dict, row: dict, det_shape: tup
     theta0 = np.array([np.log(start["bandwidth"]), np.log(start["ky"]), np.log(start["kz"]), np.log(start["core"]),
                        *([np.log(start["core_slow"])] if slow else []), *([np.log(start["blur"])] if blur else []), *([] if hb else [np.log(start["wing"])]),
                        np.log(start["fraction"] / (1 - start["fraction"])),
-                       *([0.0, 0.0, 0.0, *np.log(np.broadcast_to(start["length"], (3,)))] if box
+                       *([0.0] * 5 if box
                          else np.log(np.broadcast_to(start["length"], (knots,))))])  # fmt: skip
     n_shared = len(theta0)
-    unknown = (set(hold) - set(HOLD)) | (set(hold) & ({"length"} if box else {"size"}))
+    unknown = (set(hold) - set(HOLD)) | (set(hold) & ({"length"} if box else {"shape"}))
     if unknown or (one_convergence and "convergence" in hold):
         msg = f"hold: {sorted(unknown)} not of {sorted(HOLD)}" if unknown else "one_convergence with the convergence held"
         raise ValueError(msg)
@@ -519,7 +524,7 @@ def fit_spots(groups: list, crystal: dict, geom: dict, row: dict, det_shape: tup
     big = (None if spatial is None else tuple(jnp.asarray(x) for x in spatial), jnp.asarray(crystal["ubi"]),
            jnp.asarray(crystal["centre"]), jnp.asarray(knot_omega),
            tuple((g["chunks"], g["counts"], g["good"]) for g in data),
-           {k: jnp.asarray(v) for k, v in row.items()}, jnp.asarray(axes))  # fmt: skip
+           {k: jnp.asarray(v) for k, v in row.items()}, jnp.asarray(log_size))  # fmt: skip
 
     @jax.jit
     def _scores(theta: jax.Array, sps: tuple, big: tuple) -> tuple:
@@ -662,9 +667,11 @@ def fit_spots(groups: list, crystal: dict, geom: dict, row: dict, det_shape: tup
         jac = p[k] * (1 - p[k]) if k == "fraction" else p[k]
         out[f"{k}_se"], out[f"{k}_se_robust"] = float(se[i] * jac), float(se_r[i] * jac)
     if box:
-        out["axes"] = np.asarray(rod_to_mat(jnp.asarray(p["rod"])) @ axes, np.float64)
-        out["rod_se"], out["rod_se_robust"] = se[o : o + 3], se_r[o : o + 3]
-        out["size_se"], out["size_se_robust"] = se[o + 3 : o + 6] * p["size"], se_r[o + 3 : o + 6] * p["size"]
+        out["shape_se"], out["shape_se_robust"] = se[o : o + 5], se_r[o : o + 5]
+        out["size"] = size
+        with float64():
+            out["cov"] = np.asarray(box_cov(jnp.asarray(log_size), jnp.asarray(p["shape"])), np.float64)
+        out["edges"] = box_edges(out["cov"])
     else:
         out["length_se"], out["length_se_robust"] = se[o:] * p["length"], se_r[o:] * p["length"]
         out["knots"] = knot_omega
@@ -683,7 +690,8 @@ def fit_spots(groups: list, crystal: dict, geom: dict, row: dict, det_shape: tup
                 "stop": stop, "decrement": dec, "decrement_all": dec_all, "rounding": noise[0],
                 "step_left": {k: float(v) for k, v in zip(names, z_left)}})  # fmt: skip
     log(f"{out['n_spots']} spots: " + ", ".join(f"{k} {out[k]:.4g} ({out[k + '_se']:.2g})" for k in names[:o])
-        + (f", edges {np.round(out['size'], 1)} ({np.round(out['size_se'], 1)}) um" if box
+        + (f", the box of the crystal's covariance {np.round(np.linalg.norm(out['edges'], axis=0), 1)} um (its "
+           f"size held at {out['size']:.4g} um)" if box
            else f", length {np.round(out['length'], 1)} um") + (f" ({', '.join(hold)} held)" if hold else "")
         + f"; {'converged' if converged else 'not converged'} after {it} iterations (stopped by {stop}; Newton "
         f"decrement {dec:.2g} shared, {dec_all:.2g} with the spots', half deviance rounding {noise[0]:.2g})"

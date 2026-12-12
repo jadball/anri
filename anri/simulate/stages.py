@@ -410,6 +410,9 @@ def stage_prepare(
             raise ValueError(msg)
         thr = resp.get("threshold")  # a photon counter's lower threshold; none: an integrating detector
         h = response.sensor_halo({**resp, "sensor": sensor}, io_params.HC / wl, (pars["y_size"], pars["z_size"]), thr)
+        if h is None:  # sensor_halo needs the sensor's K lines, checked above
+            msg = "the sensor's fluorescence lines are needed for its halo"
+            raise ValueError(msg)
         halo = {"psf_halo": float(resp["psf_halo"]), "halo_shares": h["shares"].tolist(),
                 "halo_sds": h["sds"].tolist(), "halo_lines": [list(x) for x in h["lines"]], "halo_error": h["error"]}
         log(f"detector: the sensor's K-fluorescence halo (det-halo) holding {halo['psf_halo']:g}, {len(h['lines'])} "

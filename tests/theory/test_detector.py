@@ -1128,26 +1128,92 @@ def test_box_moments():
         assert is_zero(quad - m[kk]) == (kk <= 7)
 
 
-def test_box_nodes_code():
-    """det-box's code: the nodes' weighted mean, covariance and fourth cumulant along a direction against the box's
-    (the 4-point rule is exact for them: test_box_moments), in float64."""
-    from anri.calib.detector import box_nodes
-    from anri.maths.rotation import rod_to_mat
+def test_box_degenerate():
+    """det-box-degenerate: a cube's covariance (a^2/12) I through M (det-spot-move, detector normal to the beam, the
+    ray at 2theta in the x-y plane): tangential a^2/12p^2, radial a^2/(12 p^2 cos^2 2theta); the bandwidth's radial
+    variance from r = D tan 2theta and Bragg's law; and the ratio's series in theta."""
+    p, a, D, sig = sp.symbols("p a D sigma", positive=True)
+    th = sp.Symbol("theta", positive=True)
+    A = p * sp.Matrix([[0, 0], [1, 0], [0, 1]])
+    n = sp.Matrix([1, 0, 0])
+    k = sp.Matrix([sp.cos(2 * th), sp.sin(2 * th), 0])
+    Ap = (A.T * A).inv() * A.T
+    M = sp.Matrix.hstack(*[Ap * (d - k * (n.T * d)[0] / (n.T * k)[0]) for d in sp.eye(3).columnspace()])
+    S = M * (a**2 / 12 * sp.eye(3)) * M.T  # the spot moves along y with 2theta: y radial, z tangential
+    St, Sr = a**2 / (12 * p**2), a**2 / (12 * p**2 * sp.cos(2 * th) ** 2)
+    assert is_zero(S[1, 1] - St) and is_zero(S[0, 0] - Sr) and is_zero(S[0, 1])
+    # the cube's orientation drops out: any rotation Q leaves (a^2/12) Q Q^T = (a^2/12) I
+    r = vec("r")
+    Q = sp.eye(3) + 2 / (1 + (r.T * r)[0]) * (skew(r) + r * r.T - (r.T * r)[0] * sp.eye(3))
+    assert is_zero(Q * Q.T - sp.eye(3))
+    # the bandwidth: sin theta = lam / 2d, so d theta / d ln lam = tan theta; r = D tan 2theta on the detector
+    lam, dd = sp.symbols("lambda d", positive=True)
+    t_of = sp.asin(lam / (2 * dd))
+    assert is_zero(sp.diff(t_of, lam) * lam - sp.tan(t_of))
+    Srl = (D * sp.diff(sp.tan(2 * th), th) * sp.tan(th) * sig / p) ** 2
+    assert is_zero(Srl - 4 * D**2 * sig**2 * sp.tan(th) ** 2 / (p**2 * sp.cos(2 * th) ** 4))
+    ratio = (Sr - St) / Srl
+    series = sp.series(ratio * 12 * D**2 * sig**2 / a**2, th, 0, 6).removeO()
+    assert is_zero(sp.expand(series - (1 - 6 * th**2 + 15 * th**4)))
 
-    centre, rod, size = np.array([3.0, -11.0, 2.0]), np.array([0.2, -0.4, 0.3]), np.array([100.0, 80.0, 120.0])
-    axes = np.asarray(rod_to_mat(np.array([0.1, 0.0, -0.2])))
+
+def test_box_cov():
+    """det-box-cov: the covariance of an affine image J x + b of sources of covariance C is J C J^T (exact: the ray's
+    direction is fixed, so the spot moves linearly with its source, det-spot-move); and det(exp S) = 1 for a symmetric
+    traceless S, so det C = (a^2/12)^3 whatever the shape."""
+    J = sp.Matrix(3, 3, sp.symbols("j0:9", real=True))
+    x, m, b = vec("x"), vec("m"), vec("b")
+    # y - E y = J (x - m) for y = J x + b, so (y - Ey)(y - Ey)^T = J (x - m)(x - m)^T J^T: its expectation J C J^T
+    assert is_zero(((J * x + b) - (J * m + b)) - J * (x - m))
+    assert is_zero((J * (x - m)) * (J * (x - m)).T - J * ((x - m) * (x - m).T) * J.T)
+    # exp of a symmetric S = Q diag(l) Q^T is Q diag(exp l) Q^T; traceless: l3 = -l1 - l2
+    l1, l2 = sp.symbols("l1 l2", real=True)
+    r = vec("r")
+    Q = sp.eye(3) + 2 / (1 + (r.T * r)[0]) * (skew(r) + r * r.T - (r.T * r)[0] * sp.eye(3))
+    E = Q * sp.diag(sp.exp(l1), sp.exp(l2), sp.exp(-l1 - l2)) * Q.T
+    assert is_zero(sp.simplify(E.det() - 1))
+
+
+def test_box_cov_code():
+    """det-box-cov's code: box_cov is (a^2/12) exp(S) (S from its five numbers; exp through S's eigenvectors here), and
+    _peak_cov with pos_cov adds J C J^T, J = [M R; 0] from det-spot-move (M) and the sample-to-lab map at the spot's
+    omega (R), in float64."""
+    from anri.calib.detector import box_cov
+    from anri.fwd.render import _peak_cov
+    from anri.geom.gonio import scan_to_lab
+
+    shape, a = np.array([0.3, -0.2, 0.15, -0.1, 0.25]), 100.0
     with float64():
-        pos, w = (np.asarray(x, np.float64) for x in box_nodes(jnp.asarray(centre), jnp.asarray(rod),
-                                                               jnp.asarray(np.log(size)), jnp.asarray(axes)))
-        Q = np.asarray(rod_to_mat(jnp.asarray(rod))) @ axes
-    E = Q * size[None, :]
-    scale = (np.abs(centre).max() + size.sum()) ** 2  # the largest product on the path
-    n = 3 * 64  # each sum of 64 terms of a few products (Higham's gamma_k)
-    np.testing.assert_allclose(w.sum(), 1.0, rtol=0, atol=64 * EPS)
-    d = pos - centre
-    np.testing.assert_allclose(w @ pos, centre, **tol(np.sqrt(scale), n))
-    np.testing.assert_allclose((w[:, None] * d).T @ d, E @ E.T / 12, **tol(scale, n))
-    v = np.array([0.3, -0.5, 0.81]) / np.linalg.norm([0.3, -0.5, 0.81])
-    y = d @ v
-    k4 = w @ y**4 - 3 * (w @ y**2) ** 2
-    np.testing.assert_allclose(k4, -np.sum((size * (Q.T @ v)) ** 4) / 120, **tol(scale**2, n))
+        C = np.asarray(box_cov(jnp.asarray(np.log(a)), jnp.asarray(shape)), np.float64)
+    S = np.array([[0.3, 0.15, -0.1], [0.15, -0.2, 0.25], [-0.1, 0.25, -0.1]])
+    lam, V = np.linalg.eigh(S)
+    C_ref = a**2 / 12 * (V * np.exp(lam)) @ V.T
+    # expm's Pade approximant and the reference's eigh: each a few tens of ulps of exp(S)'s largest value
+    np.testing.assert_allclose(C, C_ref, **tol(a**2 / 12 * np.exp(lam.max()), 64))
+    np.testing.assert_allclose(np.linalg.det(C), (a**2 / 12) ** 3, rtol=64 * EPS)
+
+    ubi = np.linalg.qr(np.random.default_rng(4).normal(size=(3, 3)))[0] * 3.0
+    pos, hkl = np.array([3.0, -7.0, 2.0]), np.array([1.0, 1.0, 0.0])
+    with float64():
+        geom = _geom()
+        args = (jnp.asarray(ubi), jnp.asarray(pos), jnp.asarray(hkl), 1.0, 0.0, geom)
+        a0 = np.asarray(_peak_cov(*args), np.float64)
+        a1 = np.asarray(_peak_cov(*args, None, jnp.asarray(C)), np.float64)
+        mu, _, _ = _peak_shape(jnp.asarray(ubi), jnp.asarray(pos), jnp.asarray(hkl), 1.0, None, {"dty_mid": 0.0}, geom)
+        mu = np.asarray(mu, np.float64)
+        x0 = np.asarray(scan_to_lab(jnp.asarray(pos), geom["frame"], mu[2], 0.0), np.float64)
+        R = np.stack([np.asarray(scan_to_lab(jnp.asarray(pos + e), geom["frame"], mu[2], 0.0), np.float64) - x0
+                      for e in np.eye(3)], 1)  # fmt: skip  # the frame's map is affine: its columns are R's
+    s_step, f_step = np.asarray(geom["s_step_lab"]), np.asarray(geom["f_step_lab"])
+    P = np.asarray(geom["det_origin_lab"]) + mu[0] * s_step + mu[1] * f_step  # the spot on the detector, lab
+    k = (P - x0) / np.linalg.norm(P - x0)
+    A = np.stack([s_step, f_step], 1)
+    nv = np.cross(s_step, f_step)
+    M = np.linalg.pinv(A) @ (np.eye(3) - np.outer(k, nv) / (nv @ k))
+    J = np.vstack([M @ R, np.zeros(3)])
+    full = J @ C @ J.T
+    want = np.array([full[0, 0], full[1, 1], full[2, 2], full[0, 1], full[0, 2], full[1, 2]])
+    # each side rounds to a few ulps of the largest covariance on its path (the bandwidth's, in a0 and a1; J C J^T's
+    # 3 x 3 products): tol's 64 ulps of the largest of them
+    scale = max(np.abs(a0).max(), np.abs(a1).max(), np.abs(want).max())
+    np.testing.assert_allclose(a1 - a0, want, **tol(scale, 64))

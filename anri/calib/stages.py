@@ -653,9 +653,11 @@ def stage_detector(
     together (:func:`anri.calib.detector.fit_spots`): the bandwidth, both convergences, the point spread (a core, a
     wing and its fraction) and the crystal's path length along the beam at each omega (any shape: the sd of the
     sources along the beam, at ``knots`` omegas). In a box beam (the parameter file's ``[beam] profile = "box"``, with
-    its ``size``) the whole crystal is lit: it is a box of fitted edges and orientation instead, the convergence is
-    held (the source's angular size, which moves no spot measurably), and the stage checks that the fitted crystal
-    stays inside the beam's flat top (theory page, detector: :eq:`det-box`). The sensor's kernel is given (the detector's
+    its ``size``) the whole crystal is lit: it is one source with a covariance instead (theory page, detector:
+    :eq:`det-box-cov`), of which the spots determine the shape (fitted) and not the size, which trades exactly with the
+    point spread's core (:eq:`det-box-degenerate`): the size is held at ``size``, and the core fitted is conditional on
+    it. The convergence is held (the source's angular size, which moves no spot measurably), and the stage checks that
+    the box of the fitted covariance stays inside the beam's flat top. The sensor's kernel is given (the detector's
     ``sensor``), the crystal's orientation spread taken as zero. The spots are fitted twice: all of them, then those
     whose predicted instantaneous peak rate (:func:`anri.calib.detector.peak_rate`) is inside the counter's linear
     range (``max_rate``), or, for an integrating detector, whose predicted brightest cell is below ``max_value``; the
@@ -673,8 +675,8 @@ def stage_detector(
         An anri parameter file (``.toml``): the detector's distortion, mask, sensor and ``max_rate``, and the start
         of the beam's spreads and point spread. Required
     size
-        The crystal's rough size along the beam, um: the start of its path length (fitted), or in a box beam of each
-        of its edges. Required
+        The crystal's rough size along the beam, um: the start of its path length (fitted), or in a box beam its
+        size, the edge of the cube of its volume, held (the core fitted is conditional on it). Required
     knots
         Omegas, evenly over the scan, at which the path length is fitted (linear in its log between them); not in a
         box beam
@@ -710,8 +712,9 @@ def stage_detector(
         Shared values held, comma-separated, of "bandwidth", "convergence" and "psf" (e.g. "psf,bandwidth"), at the
         parameter file's: fitted on another rotation and shared, such as a second lens's at the same energy (theory
         page, parameters: the worked example), which :func:`write_params` records as held, with the fits they came
-        from; and "length", the crystal's path length at every knot held at ``size`` (theory page, detector: "The
-        detector stage"), where the free length stops in a worse optimum
+        from; "length", the crystal's path length at every knot held at ``size`` (theory page, detector: "The
+        detector stage"), where the free length stops in a worse optimum; and in a box beam "shape", the crystal's
+        covariance held at a cube's
     command, log
         The command line, if run from one (recorded), and progress messages
 
@@ -782,15 +785,18 @@ def stage_detector(
     if box and one_convergence:
         msg = "a box beam holds the convergence (det-box): one_convergence does not apply"
         raise ValueError(msg)
-    if "size" in held and not box:
-        msg = "hold size: a box crystal's edges ([beam] profile = \"box\"); a chord along the beam is fitted"
+    if "shape" in held and not box:
+        msg = "hold shape: a box crystal's covariance ([beam] profile = \"box\"); a chord along the beam is fitted"
+        raise ValueError(msg)
+    if "length" in held and box:
+        msg = "hold length: a chord's; a box crystal's size is always held at size (det-box-cov)"
         raise ValueError(msg)
     if box and resp.get("size") is None:
         msg = "a box beam needs its size ([beam] size, (h, v) um): the stage checks the crystal is wholly inside it"
         raise ValueError(msg)
     if box and "convergence" not in held:
         held = (*held, "convergence")
-        log("a box beam: the crystal a box of fitted edges (det-box), the convergence held at "
+        log("a box beam: the crystal one source with its covariance (det-box-cov), the convergence held at "
             + (f"the optics table's {resp['convergence']}" if resp.get("convergence") else
                f"{detector.BOX_CONVERGENCE:g} rad, the source's angular size"))  # fmt: skip
     files = io_params.detector_files(g)
@@ -857,6 +863,9 @@ def stage_detector(
 
         hal = response.sensor_halo(resp, io_params.HC / pars["wavelength"], (pars["y_size"], pars["z_size"]),
                                    None if quasi else resp["threshold"])  # fmt: skip
+        if hal is None:  # halo is set by the sensor's fluorescence lines, so sensor_halo has them
+            msg = "the sensor's fluorescence lines are needed for its halo"
+            raise ValueError(msg)
         a_h, s_h, err_h = hal["shares"], hal["sds"], hal["error"]
         halo_mix = (a_h, s_h)
         halo_resolved = {"halo_lines": [list(x) for x in hal["lines"]], "halo_error": err_h}
@@ -865,8 +874,10 @@ def stage_detector(
             f"absorption length {ell:g} um, " + ("by their energy" if quasi else f"counted above {resp['threshold']:g} keV")
             + f"; as {len(a_h)} Gaussians of sd {np.round(s_h, 2).tolist()} px holding {np.round(a_h, 3).tolist()} "
             f"(encircled energy within {err_h:.2g}), each convolved with the core")  # fmt: skip
-    if "size" in held:
-        log(f"the crystal's edges held at {float(size):g} um (a cube; its orientation fitted)")
+    if box:
+        log(f"the crystal's size held at {float(size):g} um (the edge of the cube of its volume), its covariance's "
+            "shape " + ("held: a cube's" if "shape" in held else "fitted") + "; the core fitted is conditional on the "
+            f"size: another size a' moves its variance by ({float(size):g}^2 - a'^2) / 12 p^2 (det-box-degenerate)")
     # the spots: raw pixel and frame of each matched peak, slow or fast by its predicted omega spread
     import jax
     import jax.numpy as jnp
@@ -979,23 +990,24 @@ def stage_detector(
             f"misfits them): the second fit keeps {ab[0]:.4g} mu + {ab[1]:.4g}")  # fmt: skip
         ab2 = ab
     res = fit(use, "below max_value" if quasi else "below max_rate", ab2)
-    reach = None
+    box_resolved = {}
     if box:  # the model holds while the beam's flat top holds the whole crystal at every spot's omega (det-box)
         om_all = np.concatenate([np.asarray(x["omega"]) for x in groups])
-        reach = detector.box_reach(centre, res["axes"] * res["size"][None, :], om_all, geom["frame"], dty).max(0)
+        reach = detector.box_reach(centre, res["edges"], om_all, geom["frame"], dty).max(0)
         top = (np.asarray(resp["size"]) - (resp.get("fwhm") or 0.0)) / 2
         log(f"the crystal reaches {reach[0]:.1f} um across the beam horizontally and {reach[1]:.1f} um vertically, "
             f"the beam's flat top {top[0]:.1f} and {top[1]:.1f} um"
             + ("" if np.all(reach <= top) else ": WARNING: beyond it, the model (a crystal wholly lit) does not hold"))
+        box_resolved = {"box_reach": [float(x) for x in reach], "beam_size": list(resp["size"])}
     resolved = {"dataset_file": prov["resolved"]["dataset_file"], "masterfile": ds["masterfile"], "scan": scan,
                 "parfile": parfile, "detector": g["detector"], "detector_mask": files["mask"],
                 "spatial_correction": files["spatial_source"], "sensor": list(resp["sensor"]),
                 ("max_value" if quasi else "max_rate"): limit,
                 "exposure": exposure, "step": step, "swept": swept, "frame_ranges": ranges is not None, "dty": dty,
                 "start": start, "hold": list(held), "filling_mode": fill, "optics": resp.get("optics"), "box": box,
-                **({"box_reach": [float(x) for x in reach], "beam_size": list(resp["size"])} if box else {}),
+                **box_resolved,
                 **halo_resolved, **{f"taper_{k}": v for k, v in (taper or {}).items()}}  # fmt: skip
-    shared = ("bandwidth", "ky", "kz", *detector.psf_names(halo, blur, aniso), *(("rod", "size") if box else ("length",)))
+    shared = ("bandwidth", "ky", "kz", *detector.psf_names(halo, blur, aniso), *(("shape",) if box else ("length",)))
     with h5py.File(out, "w") as hf:
         write_provenance(hf, "detector", source, options, resolved, command)
         for name, r in (("fit", res), ("fit_all", all_fit)):
@@ -1004,7 +1016,7 @@ def stage_detector(
                 gg.attrs[k], gg.attrs[k + "_se"], gg.attrs[k + "_se_robust"] = r[k], r[k + "_se"], r[k + "_se_robust"]
             gg.attrs["names"] = detector.shared_names(box, halo, 1 if box else len(r["knots"]), blur, aniso)  # correlation's order
             if box:
-                gg.attrs["axes"] = r["axes"]
+                gg.attrs["size"], gg.attrs["cov"], gg.attrs["edges"] = r["size"], r["cov"], r["edges"]
             else:
                 gg.attrs["knots"] = r["knots"]
             if halo:
@@ -1352,7 +1364,7 @@ def _response_groups(detector_file: str, prov: dict, start: dict, detector: str 
                                                    (("wing", "wing", "px"), ("fraction", "fraction", "1"))))},
                 list(psf_names(halo, blur, aniso))),
     }  # fmt: skip
-    hold = [f for f in hold if f in families]  # "size" held the crystal, not the instrument
+    hold = [f for f in hold if f in families]  # "shape" or "length" held the crystal, not the instrument
     groups = [{"name": t, "quantities": qs, "correlation": sub(c)} for f, (t, qs, c) in families.items() if f not in hold]
     # a box beam without optics held its convergence at a constant (detector.BOX_CONVERGENCE), not a file's value
     held = [f"{families[f][0]}.{q}" for f in hold for q in families[f][1] if not (f == "convergence" and optics is None)]

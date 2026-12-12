@@ -159,7 +159,10 @@ class TestHold(unittest.TestCase):
         names = detector.shared_names(True, True, 1, slow=True)
         self.assertEqual(names[3:6], ["core", "core_slow", "fraction"])
         self.assertEqual(detector.hold_rows("psf", halo=True, box=True, slow=True), (3, 4, 5))
-        self.assertEqual(detector.hold_rows("size", halo=True, box=True, slow=True), (9, 10, 11))
+        self.assertEqual(detector.hold_rows("shape", halo=True, box=True, slow=True), (6, 7, 8, 9, 10))
+        self.assertEqual(len(names), 11)  # the crystal: its covariance's shape, five numbers
+        with self.assertRaises(ValueError):  # a box crystal's size is always held, a chord's length not here
+            detector.hold_rows("length", halo=True, box=True, slow=True)
         P = detector.parametrisation(len(names), hold=("psf",), halo=True, box=True, slow=True)
         np.testing.assert_array_equal(P[3:6], 0.0)
         self.assertEqual(P.shape, (len(names), len(names) - 3))
@@ -334,3 +337,34 @@ class TestProgram(unittest.TestCase):
         size = len(lowered.compile().as_text().splitlines())
         # recorded on JAX 0.12.1 (CPU): 105,642 lines; another JAX differs, but not by half
         self.assertLess(size, 160_000, f"the scoring program has grown to {size} lines of optimised HLO")
+
+    def test_box_program(self):
+        """A crystal in a box beam (det-box-cov) runs through the same program: one source with its covariance per
+        spot, its size held (det C = (a^2/12)^3), its shape fitted, and its optimised HLO under the chord's bound (the
+        program's size does not grow with the sources per spot, a batch axis: the box's cost was its 64 renders)."""
+        groups, crystal, geom, row, det, start = _program_case()
+        real_jit, seen = jax.jit, {}
+
+        def spy(f, *a, **k):
+            j = real_jit(f, *a, **k)
+            if getattr(f, "__name__", "") != "_scores":
+                return j
+
+            def call(*args):
+                seen.setdefault("calls", []).append((j, args))
+                return j(*args)
+
+            return call
+
+        with mock.patch.object(jax, "jit", spy):
+            out = detector.fit_spots(groups, crystal, geom, row, det, start, knots=1, max_iter=1, box=True)
+        self.assertEqual(out["shape"].shape, (5,))
+        self.assertTrue(np.all(np.isfinite(out["shape"])))
+        np.testing.assert_allclose(np.linalg.det(out["cov"]), (100.0**2 / 12) ** 3, rtol=1e-12)
+        self.assertEqual(out["size"], 100.0)
+        j, args = seen["calls"][0]
+        size = len(j.lower(*args).compile().as_text().splitlines())
+        # recorded on JAX 0.12.1 (CPU): 117,777 lines (the chord's 115,799)
+        self.assertLess(size, 160_000, f"the box's scoring program has grown to {size} lines of optimised HLO")
+        with self.assertRaisesRegex(ValueError, "hold"):
+            detector.fit_spots(groups, crystal, geom, row, det, start, knots=1, max_iter=0, box=True, hold=("length",))
