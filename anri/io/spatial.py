@@ -70,29 +70,78 @@ def read(table: dict, folder: str = "", shape: tuple | None = None, check: bool 
     return dx, dy
 
 
+def _corner_group(h: h5py.File, path: str, group: str | None) -> h5py.Group:
+    """Return a NexusDetector file's detector group: the one given, else the only one with pixel corners."""
+    if group is None:
+        found: list = []
+        h.visititems(lambda n, o: found.append(n) if isinstance(o, h5py.Group) and "pixel_corners" in o else None)
+        if len(found) != 1:
+            msg = f"{path}: expected one detector group with pixel_corners, found {found}"
+            raise ValueError(msg)
+        group = found[0]
+    return h[group]
+
+
+def _backwards(u1: np.ndarray, u2: np.ndarray) -> tuple[bool, bool]:
+    """Return whether pixel centres' coordinates (slow, fast) fall as their index rises (:eq:`par-pyfai-raw`)."""
+    b1 = u1.shape[0] > 1 and bool(np.nanmean(np.diff(u1, axis=0)) < 0)
+    b2 = u2.shape[1] > 1 and bool(np.nanmean(np.diff(u2, axis=1)) < 0)
+    return b1, b2
+
+
+def _flips(declared: int, back: tuple[bool, bool]) -> tuple[bool, bool]:
+    """Return the detector's flips (slow, fast) for a corner file of pyFAI's declared orientation (:eq:`par-pyfai-raw`)."""
+    if declared not in (0, 3):
+        return FLIPS[declared]
+    return back
+
+
+def corner_flips(path: str, group: str | None = None, orientation: int | None = None) -> tuple[bool, bool]:
+    """Return the flips (slow, fast) of the detector a NexusDetector file holds (:eq:`par-pyfai-raw`).
+
+    The flips of the orientation pyFAI applies (``orientation``, a PONI file's; default the file's own), or, in
+    orientation 3, the axes along which the file's coordinates run backwards: a flipped detector in raw order, as
+    :func:`anri.io.pyfai.write_poni` writes it.
+    """
+    with h5py.File(path, "r") as h:
+        g = _corner_group(h, path, group)
+        own = int(g["orientation"][()]) if "orientation" in g else 3
+        p1, p2 = (float(x) for x in g["pixel_size"][()])
+        corners = g["pixel_corners"][()]
+    back = _backwards(corners[:, :, :, 1].astype(np.float64).mean(2) / p1,
+                      corners[:, :, :, 2].astype(np.float64).mean(2) / p2)  # fmt: skip
+    return _flips(int(orientation) if orientation is not None else own, back)
+
+
 def _corners(path: str, offset: float, group: str | None, check: bool,
              orientation: int | None = None) -> tuple[np.ndarray, np.ndarray]:  # fmt: skip
-    """Return the maps of a NexusDetector file's pixel corners (:eq:`par-spatial`, nexus; :eq:`par-pyfai-oriented`)."""
+    """Return the maps of a NexusDetector file's pixel corners (:eq:`par-spatial`, :eq:`par-pyfai-oriented`, :eq:`par-pyfai-raw`)."""
     with h5py.File(path, "r") as h:
-        if group is None:
-            found: list = []
-            h.visititems(lambda n, o: found.append(n) if isinstance(o, h5py.Group) and "pixel_corners" in o else None)
-            if len(found) != 1:
-                msg = f"{path}: expected one detector group with pixel_corners, found {found}"
-                raise ValueError(msg)
-            group = found[0]
-        g = h[group]
+        g = _corner_group(h, path, group)
         own = int(g["orientation"][()]) if "orientation" in g else 3
-        if orientation is None and own not in (0, 3):
-            msg = (f"{path}: corners for orientation {own}, in pyFAI's flipped frame (the theory page, 'Distortion, "
-                   "then the flip'): give the pointer's orientation (a PONI file's), or ImageD11's reading is wrong")  # fmt: skip
-            raise ValueError(msg)
-        flip = FLIPS[int(orientation) if orientation is not None else (own or 3)]
         p1, p2 = (float(x) for x in g["pixel_size"][()])
         corners = g["pixel_corners"][()]  # [n_slow, n_fast, 4 corners, (z, t1, t2)], metres
-    s, f = np.mgrid[0 : corners.shape[0], 0 : corners.shape[1]]
-    cy = corners[:, :, :, 1].astype(np.float64).mean(2) / p1 - s  # indexed by pyFAI's d', along d'
-    cx = corners[:, :, :, 2].astype(np.float64).mean(2) / p2 - f
+    u1 = corners[:, :, :, 1].astype(np.float64).mean(2) / p1  # each stored pixel's centre, in pixels
+    u2 = corners[:, :, :, 2].astype(np.float64).mean(2) / p2
+    back = _backwards(u1, u2)
+    if orientation is None and (own not in (0, 3) or any(back)):
+        what = f"corners for orientation {own}" if own not in (0, 3) else "corners running backwards (a flipped detector)"
+        msg = (f"{path}: {what}, in pyFAI's frame (the theory page, 'Distortion, then the flip'): give the pointer's "
+               "orientation (a PONI file's), or ImageD11's reading is wrong")  # fmt: skip
+        raise ValueError(msg)
+    declared = int(orientation) if orientation is not None else (own or 3)
+    flip = _flips(declared, back)
+    # pyFAI's pixel centres: in orientations 1, 2 and 4 the array's index is d' = phi(d) along a flipped axis; in 3
+    # it is d. Either way u is then phi(d + Delta) + o at raw pixel d, phi flipping the detector's flipped axes
+    if declared not in (0, 3):
+        if flip[0]:
+            u1, u2 = u1[::-1], u2[::-1]
+        if flip[1]:
+            u1, u2 = u1[:, ::-1], u2[:, ::-1]
+    n1, n2 = u1.shape
+    s, f = np.mgrid[0:n1, 0:n2]
+    cy = u1 - (n1 - 1 - s if flip[0] else s)  # o + sigma Delta
+    cx = u2 - (n2 - 1 - f if flip[1] else f)
     if check:
         for name, c in (("slow", cy), ("fast", cx)):
             mean = float(np.nanmean(c))
@@ -100,11 +149,8 @@ def _corners(path: str, offset: float, group: str | None, check: bool,
                 msg = (f"{path}: the corners' mean offset along {name} is {mean:.3f} pixels, not near the stated "
                        f"centre_offset {offset}")  # fmt: skip
                 raise ValueError(msg)
-    dy, dx = cy - offset, cx - offset
-    if flip[0]:  # raw pixel d holds d' = N - 1 - d's map, its sign reversed along the flipped axis
-        dy, dx = -dy[::-1], dx[::-1]
-    if flip[1]:
-        dy, dx = dy[:, ::-1], -dx[:, ::-1]
+    dy = (-1.0 if flip[0] else 1.0) * (cy - offset)
+    dx = (-1.0 if flip[1] else 1.0) * (cx - offset)
     return dx.astype(np.float32), dy.astype(np.float32)
 
 

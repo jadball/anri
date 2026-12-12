@@ -158,8 +158,12 @@ def read_poni(path: str, detector: str, centre_offset: float | None = None) -> d
                    "pyFAI's convention, 0 in ID11's newSpatial.h5)")  # fmt: skip
             raise ValueError(msg)
         offset = spatial["centre_offset"] = float(centre_offset)
-        spatial["orientation"] = info["orientation"]  # the file is in this orientation's frame (par-pyfai-oriented)
+        spatial["orientation"] = info["orientation"]  # the orientation pyFAI applies to the file (par-pyfai-oriented)
     flip = _FLIPS[info["orientation"]]
+    if spatial is not None and spatial["kind"] == "nexus":  # in orientation 3, a flipped detector runs backwards
+        from anri.io import spatial as _spatial
+
+        flip = _spatial.corner_flips(spatial["file"], spatial["group"], info["orientation"])
     (p1, p2), (n1, n2) = info["pixel"], info["shape"]
     dist = float(poni.get("distance", poni.get("dist")))
     poni1, poni2 = float(poni["poni1"]), float(poni["poni2"])
@@ -186,9 +190,10 @@ def write_poni(tables: dict, detector: str, path: str) -> str:
 
     The inverse of :func:`read_poni` (:eq:`par-pyfai-write`): of the orientations that put the detector in front of
     the sample, the one that turns least. A detector with a distortion map (``spatial``) becomes a ``NexusDetector``
-    file beside the PONI file, ``<stem>_corners.h5``, in that orientation's frame (:eq:`par-pyfai-oriented`), with
-    pixel centres at d + 1/2 (read it back with ``centre_offset=0.5``), named by its absolute path (pyFAI opens it
-    from the working directory); without one, a generic ``Detector``. Neither file is overwritten.
+    file beside the PONI file, ``<stem>_corners.h5``, of orientation 3, in raw order with that orientation's flips in
+    its coordinates (:eq:`par-pyfai-raw`; pyFAI's pixel centres and its split pixels agree only so), with pixel
+    centres at d + 1/2 (read it back with ``centre_offset=0.5``), named by its absolute path (pyFAI opens it from the
+    working directory); without one, a generic ``Detector``. Neither file is overwritten.
 
     Parameters
     ----------
@@ -236,8 +241,8 @@ def write_poni(tables: dict, detector: str, path: str) -> str:
     r3 = math.atan2(float(R[1, 0]), float(R[0, 0]))
     if table.get("spatial"):
         dx, dy = spatial.read(table["spatial"], shape=(n1, n2))
-        _write_corners(corner_path, detector, dx, dy, (p1, p2), flip, orientation)
-        name, config = "NexusDetector", {"filename": corner_path, "orientation": orientation}
+        _write_corners(corner_path, detector, dx, dy, (p1, p2), flip)
+        name, config = "NexusDetector", {"filename": corner_path, "orientation": 3}  # the flips are in the corners
     else:
         name, config = "Detector", {"pixel1": p1, "pixel2": p2, "max_shape": [n1, n2], "orientation": orientation}
     lines = [f"# written by anri from the detector table {detector!r} (par-pyfai-write)",
@@ -251,21 +256,18 @@ def write_poni(tables: dict, detector: str, path: str) -> str:
     return path
 
 
-def _write_corners(path: str, name: str, dx: np.ndarray, dy: np.ndarray, pixel: tuple, flip: tuple,
-                   orientation: int) -> None:  # fmt: skip
-    """Write raw maps as a NexusDetector file in an orientation's frame (:eq:`par-pyfai-oriented`), as pyFAI reads it."""
+def _write_corners(path: str, name: str, dx: np.ndarray, dy: np.ndarray, pixel: tuple, flip: tuple) -> None:
+    """Write raw maps as a NexusDetector file of orientation 3 in raw order, the flips in its coordinates (:eq:`par-pyfai-raw`)."""
     import datetime
 
     n1, n2 = dx.shape
     s, f = np.mgrid[0:n1, 0:n2].astype(np.float64)
     u1, u2 = s + dy.astype(np.float64), f + dx.astype(np.float64)  # raw pixels, displaced
-    if flip[0]:  # pyFAI's coordinate along d', stored at d' = N - 1 - d
-        u1, u2 = (n1 - 1.0 - u1)[::-1], u2[::-1]
-    if flip[1]:
-        u1, u2 = u1[:, ::-1], (n2 - 1.0 - u2)[:, ::-1]
     corners = np.zeros((n1, n2, 4, 3))
-    for c, (a, b) in enumerate(((0, 0), (1, 0), (1, 1), (0, 1))):  # pixel d' spans [u, u + 1]: centre d' + 1/2
-        corners[:, :, c, 1], corners[:, :, c, 2] = (u1 + a) * pixel[0], (u2 + b) * pixel[1]
+    w1 = n1 - 1.0 - u1 if flip[0] else u1  # pyFAI's coordinate phi(d + Delta) of each raw pixel
+    w2 = n2 - 1.0 - u2 if flip[1] else u2
+    for c, (a, b) in enumerate(((0, 0), (1, 0), (1, 1), (0, 1))):  # pyFAI's corner order: the pixel spans [w, w + 1]
+        corners[:, :, c, 1], corners[:, :, c, 2] = (w1 + a) * pixel[0], (w2 + b) * pixel[1]
     with h5py.File(path, "w") as h:
         h.attrs["NX_class"], h.attrs["default"] = "NXroot", "entry_0000"
         e = h.create_group("entry_0000")
@@ -279,7 +281,7 @@ def _write_corners(path: str, name: str, dx: np.ndarray, dy: np.ndarray, pixel: 
         g["API_VERSION"], g["CORNERS"], g["IS_FLAT"], g["IS_CONTIGUOUS"] = np.bytes_("1.2"), 4, True, False
         g["binning"], g["force_pixel"] = np.array([1, 1], np.int32), False
         g["max_shape"] = g["shape"] = np.array([n1, n2], np.int32)
-        g["orientation"] = np.int32(orientation)
+        g["orientation"] = np.int32(3)
         g["pixel_size"] = np.array(pixel, np.float64)
         g["pixel_size"].attrs["unit"] = "m"
         # float32, the only type pyFAI takes; compressed as pyFAI writes it (gzip 9, shuffle, chunks of 1/16 of each
