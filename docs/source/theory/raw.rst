@@ -71,6 +71,38 @@ decomposition, exactly), ``tests/theory/test_raw.py::test_exposure_code``.
 
 Without a monitor, :math:`x_j = 1` and :math:`X_{ok}` is the frames over the median, as before.
 
+A counter's reading need not be the flux frame by frame. On ID03 (R260, 4-bunch), fpico4's readings scatter by
+4.3 % from frame to frame within a scan (the median scan), and that scatter is not the beam's: it correlates with the
+diffuse scatter the detector records in the same frames by 0.04 (median over the scans). Its mean over a scan's
+3610 frames follows the flux to 0.2 % (against the ring current, and across a refill against the diffuse scatter).
+In four scans the counter read zero in 472 frames, and scattered by 21-38 % in the rest, while the detector's diffuse
+scatter in those frames was the scan's own. With ``monitor_average="scan"``, each frame is given its scan's mean,
+
+.. math::
+    :label: raw-monitor-scan
+
+    x_j = \frac{\bar M_{s(j)}}{M_{\text{ref}}}, \qquad
+    \bar M_s = \frac{1}{n_s} \sum_{j \in s} M_j, \qquad
+    M_{\text{ref}} = \frac{\sum_s n_s \bar M_s}{\sum_s n_s},
+
+with :math:`s(j)` frame :math:`j`'s scan (a DataSet scan, a row) and :math:`n_s` its frames. A scan whose counter
+reads 0 or less in any frame, or whose readings scatter (standard deviation over mean) by more than 3 times the
+median scan's, is flagged: its :math:`\bar M_s` is the linear interpolation between the nearest scans not flagged
+before and after it, in the DataSet's order of scans (the order they were taken), or the nearest one at either end.
+No frame is left out. :math:`M_{\text{ref}}` is the frames' mean, so that :math:`x_j` averages 1 over them, as before.
+
+**Definition:** the per-scan mean as each frame's flux, and the flagged scans' interpolation.
+
+**Code:** :func:`anri.index.raw.scan_flux`.
+
+**Filter:** :eq:`raw-monitor-scan` replaces each frame's reading by its scan's mean: it removes every change of the
+counter within a scan, the flux's own with its noise. A bin's exposure :math:`X_{ok}` is then wrong by the flux's
+departure from its scan's mean in the bin's frames, at most the flux's range within the scan: the storage ring's
+current falls by 0.06 % over one 13 s scan of R260. A flagged scan's exposure is wrong by the flux's departure from a
+straight line between its good neighbours (0.1 % over R260's four, 52 s). The stage logs what it removed: the
+counter's scatter within the scans, and each flagged scan's own mean beside the interpolated value. It is not the
+default: with ``monitor_average="frame"`` each frame keeps its own reading (:eq:`raw-exposure`).
+
 The background
 --------------
 

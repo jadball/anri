@@ -54,6 +54,39 @@ def test_exposure_code():
     np.testing.assert_array_equal(ex, want / 2)  # two frames per bin
 
 
+def test_scan_flux_code():
+    """raw-monitor-scan against anri.index.raw.scan_flux: each scan's mean, exact (Fractions) from integer readings; a
+    scan with a 0 and one scattering far above the median scan's flagged (exact: their scatter is far from 3 times the
+    median), and their means interpolated between their good neighbours in the scans' order, or the nearest at an end;
+    the reference the frames' mean. Float64 sums of n readings: n + 8 ulps of the largest x."""
+    from fractions import Fraction
+
+    from anri.index.raw import scan_flux
+
+    readings = [[100, 102, 98, 100], [90, 91, 89], [80, 0, 81, 79], [70, 71, 69, 70, 70], [60, 120, 5, 55],
+                [50, 51, 49], [40, 41, 39]]  # scans 2 (a zero) and 4 (scatter ~0.7) flagged; the rest ~0.01
+    scan = np.concatenate([np.full(len(r), i) for i, r in enumerate(readings)])
+    m = np.concatenate([np.asarray(r, np.float64) for r in readings])
+    n = [len(r) for r in readings]
+    mean = [Fraction(sum(r), len(r)) for r in readings]
+    flagged = [False, False, True, False, True, False, False]
+    m_s = list(mean)
+    m_s[2] = (mean[1] + mean[3]) / 2  # halfway between scans 1 and 3
+    m_s[4] = (mean[3] + mean[5]) / 2
+    ref = sum(k * v for k, v in zip(n, m_s)) / sum(n)
+    want_x = np.array([float(v / ref) for v in m_s])
+    want_own = np.array([float(v / ref) for v in mean])
+    x, own, got_flagged, _ = scan_flux(m, scan, len(readings))
+    np.testing.assert_array_equal(got_flagged, flagged)
+    t = tol(float(want_x.max()), len(m) + 8)
+    np.testing.assert_allclose(x, want_x, **t)
+    np.testing.assert_allclose(own, want_own, **tol(float(want_own.max()), len(m) + 8))
+    # a flagged scan at the end takes the nearest good scan's mean
+    x_end, _, f_end, _ = scan_flux(np.array([10.0, 10.0, 10.0, 0.0]), np.array([0, 0, 1, 1]), 2)
+    np.testing.assert_array_equal(f_end, [False, True])
+    np.testing.assert_array_equal(x_end, [1.0, 1.0])
+
+
 def test_eta_shape_sums():
     """raw-eta-shape meets raw-background's normalisation: sum_e N_e g_e = N, so the background's sum over eta in a
     frame is l(t) N_t, what the frame's profile measures."""

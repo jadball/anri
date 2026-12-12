@@ -38,6 +38,7 @@ PROFILE_STEP = 0.002  # deg 2theta: the sampled frames' profile for the ring tol
 FRAMES_PER_TASK = 96  # frames per worker task
 FIT_CHUNK = 2048  # profiles per call of the profile fit (one compile)
 RING_MERGE = 1e-4  # 1 / angstrom: the phase's reflections this close in d* are one ring (as ring_table's default)
+MONITOR_SCATTER = 3.0  # a scan's counter is flagged above this many times the median scan's scatter (raw-monitor-scan)
 
 
 # ----------------------------------------------------------------------------------------------------------- pixels
@@ -121,6 +122,48 @@ def dataset_frames(ds: dict, bin_dty: np.ndarray, ybinedges: ArrayLike, gridstep
     row = dty_to_row(np.asarray(bin_dty, float)[scan_, index_], np.asarray(ybinedges, float), gridstep)
     return {"group": np.asarray(group), "frame": np.concatenate(frame), "scan": scan_, "index": index_,
             "omega": om[scan_, index_], "row": row.astype(np.int32)}  # fmt: skip
+
+
+def scan_flux(m: ArrayLike, scan: ArrayLike, n_scans: int, k: float = MONITOR_SCATTER) -> tuple:
+    """Each frame's flux from its scan's mean monitor reading, flagged scans interpolated (:eq:`raw-monitor-scan`).
+
+    Parameters
+    ----------
+    m
+        [n_frames] the monitor counter's reading in each frame
+    scan
+        [n_frames] each frame's scan, an index into the DataSet's scans (the order they were taken)
+    n_scans
+        The number of scans
+    k
+        A scan is flagged when its readings' standard deviation over their mean exceeds k times the median scan's,
+        or when any reading is 0 or less
+
+    Returns
+    -------
+    tuple
+        x [n_scans], each scan's flux over the frames' mean (flagged scans interpolated; a frame's x is its scan's);
+        own [n_scans], each scan's own mean reading on the same scale (NaN for a scan without frames); flagged
+        [n_scans] (bool); rel [n_scans], its readings' standard deviation over their mean. All float64
+    """
+    m, scan = np.asarray(m, np.float64), np.asarray(scan, np.int64)
+    n = np.bincount(scan, minlength=n_scans).astype(np.float64)
+    has = n > 0
+    mean = np.where(has, np.bincount(scan, m, n_scans) / np.maximum(n, 1.0), np.nan)
+    dev = np.bincount(scan, (m - np.nan_to_num(mean)[scan]) ** 2, n_scans)
+    with np.errstate(divide="ignore", invalid="ignore"):  # a scan reading 0 throughout: flagged by its zeros
+        rel = np.where(has, np.sqrt(dev / np.maximum(n, 1.0)) / np.abs(np.where(has, mean, 1.0)), np.nan)
+    zero = np.bincount(scan, m <= 0, n_scans) > 0
+    clean = has & ~zero
+    if not clean.any():
+        msg = "monitor: every scan has a reading of 0 or less"
+        raise ValueError(msg)
+    flagged = has & (zero | (rel > k * np.median(rel[clean])))
+    good = has & ~flagged
+    i = np.arange(n_scans)
+    m_s = np.interp(i, i[good], mean[good])  # flagged scans: between their good neighbours; at an end, the nearest
+    ref = np.sum(n * m_s) / np.sum(n)
+    return m_s / ref, mean / ref, flagged, rel
 
 
 def _tasks(fr: dict, select: np.ndarray, size: int = FRAMES_PER_TASK) -> list:
@@ -396,6 +439,7 @@ def merge_eta(X: np.ndarray, n_r: int, n_e: int, r_e: int) -> np.ndarray:
 def raw_histograms(
     d: dict, ring_t: dict, good: np.ndarray, tth_tol: float | None, saturation: float | None, monitor: str | None,
     bg_knot: float, workers: int, sino_step: float, log: Callable, detector: str = "eiger",
+    monitor_average: str = "frame",
 ) -> dict:  # fmt: skip
     """Both passes over the raw frames of a dataset opened by :func:`anri.index.stages.open_dataset`.
 
@@ -595,12 +639,24 @@ def raw_histograms(
         with h5py.File(master, "r") as h:
             vals = {gname: np.asarray(h[f"{gname}/measurement/{monitor}"][()], float) for gname in set(fr["group"])}
         m_raw = np.array([vals[gname][f] for gname, f in zip(fr["group"], fr["frame"])])
-        good_f = m_raw > 0
-        mon = np.where(good_f, m_raw / m_raw[good_f].mean(), 0.0)
-        for s_ in (seg_lit, seg_fit, seg_s):
-            s_[~good_f] = -1
-        log(f"monitor {monitor}: flux per frame {mon[good_f].min():.3f} .. {mon[good_f].max():.3f} of the mean, in the "
-            f"model's exposure (data stay counts); {int((~good_f).sum())} frames without flux left out")  # fmt: skip
+        if monitor_average == "scan":  # raw-monitor-scan: each scan's mean, flagged scans interpolated; no frame left out
+            x_s, own, flagged, rel = scan_flux(m_raw, fr["scan"], len(ds["scans"]))
+            mon = x_s[fr["scan"]]
+            log(f"monitor {monitor}, averaged per scan (raw-monitor-scan, a filter): flux per scan "
+                f"{mon.min():.3f} .. {mon.max():.3f} of the mean, in the model's exposure (data stay counts); the "
+                f"counter's scatter within a scan, removed: {np.nanmedian(rel) * 100:.2f}% (median scan), "
+                f"{np.nanmax(rel) * 100:.2f}% (largest); {int(flagged.sum())} scans flagged (a reading <= 0, or "
+                f"scatter > {MONITOR_SCATTER:g} x the median)")  # fmt: skip
+            for i in np.flatnonzero(flagged):
+                log(f"  scan {ds['scans'][i]}: scatter {rel[i] * 100:.1f}%, {int(np.sum(m_raw[fr['scan'] == i] <= 0))} "
+                    f"readings <= 0; its own mean {own[i]:.4f}, interpolated {x_s[i]:.4f} (of the mean)")  # fmt: skip
+        else:
+            good_f = m_raw > 0
+            mon = np.where(good_f, m_raw / m_raw[good_f].mean(), 0.0)
+            for s_ in (seg_lit, seg_fit, seg_s):
+                s_[~good_f] = -1
+            log(f"monitor {monitor}: flux per frame {mon[good_f].min():.3f} .. {mon[good_f].max():.3f} of the mean, in "
+                f"the model's exposure (data stay counts); {int((~good_f).sum())} frames without flux left out")  # fmt: skip
 
     t1 = time.perf_counter()
     H_lit = np.zeros((n_o, n_c), np.float32)

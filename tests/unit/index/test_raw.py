@@ -120,9 +120,9 @@ class TestFitProfiles(unittest.TestCase):
         diff = np.linalg.norm(a["coef"] - b["coef"], axis=1)
         self.assertTrue(np.all(diff <= bound), f"worst {np.max(diff / bound):.3g} of the bound")
 
-def _write_raw(tmp, n_rows=2, n_fr=360):
-    """A raw master file and an ImageD11-layout DataSet for it: Poisson background at rate(2theta) x the flux, spots
-    on the first ring, and one pixel there saturated in one frame. Returns the frames [rows, frames, s, f], the flux
+def _write_raw(tmp, n_rows=2, n_fr=360, row_step=0.0):
+    """A raw master file and an ImageD11-layout DataSet for it: Poisson background at rate(2theta) x the flux (each
+    row's times 1 + row_step x row), spots on the first ring, and one pixel there saturated in one frame. Returns the frames [rows, frames, s, f], the flux
     [rows, frames], every pixel's 2theta, the rate per pixel and the saturated pixel (flat index)."""
     g = np.random.default_rng(3)
     cell = {"cell__a": A_FE, "cell__b": A_FE, "cell__c": A_FE, "cell_alpha": 90.0, "cell_beta": 90.0,
@@ -137,6 +137,7 @@ def _write_raw(tmp, n_rows=2, n_fr=360):
     on_ring = np.flatnonzero((np.abs(tth - ring0) < 0.05) & (np.abs(np.arange(tth.size) % SHAPE[1] - 150) < 140))
     om = (np.arange(n_fr) + 0.5) * (360.0 / n_fr)
     flux = 1.0 + 0.1 * np.sin(np.arange(n_rows * n_fr) / 50.0).reshape(n_rows, n_fr)
+    flux *= 1.0 + row_step * np.arange(n_rows)[:, None]
     frames = np.zeros((n_rows, n_fr, *SHAPE), np.uint16)
     master = os.path.join(tmp, "raw.h5")
     with h5py.File(master, "w") as h:
@@ -272,6 +273,35 @@ class TestRawStage(unittest.TestCase):
             msgs = []
             ix.stages.stage_filter(search, os.path.join(tmp, "f2.h5"), max_iter=2, log=msgs.append)
             self.assertTrue(any(f"all {n_grid} are fitted" in m for m in msgs))
+
+    def test_raw_monitor_per_scan(self):
+        """monitor_average="scan" (raw-monitor-scan): every frame's exposure is its scan's mean flux, nothing else
+        changes, the filter is logged; refused for sparse data and without a monitor."""
+        with tempfile.TemporaryDirectory() as tmp:
+            _, flux, _, _, _ = _write_raw(tmp, row_step=0.2)  # rows 20% apart: a refill between them
+            cell = {"cell__a": A_FE, "cell__b": A_FE, "cell__c": A_FE, "cell_alpha": 90.0, "cell_beta": 90.0,
+                    "cell_gamma": 90.0, "cell_lattice_[P,A,B,C,I,F,R]": 229}  # fmt: skip
+            toml = nscope_params(os.path.join(tmp, "params"), PARS, {"Fe": cell},
+                                 dataset=os.path.join(tmp, "fe", "fe_raw", "fe_raw_dataset.h5"))  # fmt: skip
+            quiet = lambda m: None
+            with self.assertRaises(ValueError):  # sparse data
+                ix.stages.stage_histogram(tmp, "fe", "raw", os.path.join(tmp, "x.h5"), instrument=ROLES["instrument"],
+                                          omega=ROLES["omega"], dty=ROLES["dty"], parfile=toml, rings=3,
+                                          monitor="mon", monitor_average="scan", data="sparse", log=quiet)  # fmt: skip
+            with self.assertRaises(ValueError):  # no monitor
+                ix.stages.stage_histogram(tmp, "fe", "raw", os.path.join(tmp, "x.h5"), instrument=ROLES["instrument"],
+                                          omega=ROLES["omega"], dty=ROLES["dty"], parfile=toml, rings=3,
+                                          monitor_average="scan", data="raw", log=quiet)  # fmt: skip
+            msgs = []
+            out = ix.stages.stage_histogram(tmp, "fe", "raw", os.path.join(tmp, "h.h5"), instrument=ROLES["instrument"],
+                                            omega=ROLES["omega"], dty=ROLES["dty"], parfile=toml, rings=3,
+                                            tth_tol=0.15, data="raw", monitor="mon", monitor_average="scan", workers=2,
+                                            log=msgs.append)  # fmt: skip
+            d = ix.stages.load_histogram(out)
+        # one row per scan, one frame per omega bin: each bin's exposure is its row's mean flux over the frames' mean
+        want = np.repeat((flux.mean(1) / flux.mean())[:, None], flux.shape[1], 1)
+        np.testing.assert_allclose(np.asarray(d["scan"]["exposure"]), want, rtol=4 * float(np.finfo(np.float32).eps))
+        self.assertTrue(any("averaged per scan" in m and "0 scans flagged" in m for m in msgs))
 
 
 if __name__ == "__main__":

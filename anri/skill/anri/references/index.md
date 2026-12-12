@@ -18,7 +18,7 @@ d = ix.stages.load_histogram("<sample>_<dataset>_histogram.h5")
 The plots (`anri.index.plots`) draw them: `update = plot_x(fig, diag)` draws once, and `update(**values)` redraws
 for other option values. Save the figure with `fig.savefig` and look at it.
 
-## 1. histogram: `--phases`, `--phase`, `--rings`, `--tth-tol`, `--monitor`, `--gridstep`, `--saturation`, `--detector-mask`, `--pol-factor`, `--intensity`, `--bins`, `--fit-factor`, `--data`, `--bg-knot`, `--workers`
+## 1. histogram: `--phases`, `--phase`, `--rings`, `--tth-tol`, `--monitor`, `--monitor-average`, `--gridstep`, `--saturation`, `--detector-mask`, `--pol-factor`, `--intensity`, `--bins`, `--fit-factor`, `--data`, `--bg-knot`, `--workers`
 
 The one pass over the whole dataset: every pixel binned into the lit histogram and the fit's histogram. Re-run it
 after changing the rings.
@@ -29,6 +29,7 @@ after changing the rings.
 | `--rings` as a list, `--ring-merge` | the table `plot_rings` returns lists every ring shown, used or not, with multiplicity, `\|F\|^2` and gap: for low symmetry pick strong rings well apart (`--rings 9,10,11`); merge rings the data cannot separate | `ring_windows(cake, [9, 10, 11])`; `plot_rings` |
 | `--detector-mask` | the measured share of each ring per η bin: dips are module gaps and the mask, 0 is off the detector | `rings/coverage` in the histogram file; `plot_coverage` |
 | `--monitor` | intensity per dty row: steps from one row to the next are flux changes between the rows' scans | `row_profile`; `plot_rows` |
+| `--monitor-average` | raw data: does the counter follow the flux frame by frame? Correlate it, within a scan, with the diffuse scatter between the rings (`background/profile_frames` in the histogram file). If not (an electrically noisy counter, or one that drops to 0 while the detector still sees beam), use `scan`: each scan's mean, bad scans interpolated, logged scan by scan. A filter: report it | ask the human; the log's monitor lines |
 | `--gridstep` | the number of voxels the fit can afford: rows summed in groups make voxels larger and the fit much cheaper | the log's `memory:` line |
 | `--saturation` | the detector's saturation count; saturated bins become lower bounds in the fit | ask the human |
 | `--phases`, `--phase` | each phase's CIF: its lattice, space group, structure factors and the attenuation the fit's absorption uses; `--phase` the one indexed (default: the first). A CIF in a non-standard setting is refused: transform it | ask the human for the phases and their CIFs |

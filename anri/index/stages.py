@@ -508,8 +508,8 @@ def stage_histogram(
     phase: str | None = None, parfile: str | None = None,
     instrument: str | None = None, omega: str | None = None, dty: str | None = None, rings: int | list[int] = 6, ring_merge: float = 1e-4,
     tth_tol: float | None = None,
-    monitor: str | None = None, dty_source: str = "dataset", frame_dty: bool = True, gridstep: int = 1,
-    grid_pad: float = 0.0, saturation: float | None = None, detector_mask: str | None = None, pol_factor: float | None = None,
+    monitor: str | None = None, monitor_average: str = "frame", dty_source: str = "dataset", frame_dty: bool = True,
+    gridstep: int = 1, grid_pad: float = 0.0, saturation: float | None = None, detector_mask: str | None = None, pol_factor: float | None = None,
     intensity: str = INTENSITY[0], bins: tuple = (B_E, B_O), fit_factor: tuple = (R_E, R_O), data: str = "sparse",
     bg_knot: float = 2.0, workers: int = 8, check: bool = False, command: str | None = None,
     origin: dict | None = None, log: Callable = print,
@@ -546,6 +546,10 @@ def stage_histogram(
         2theta tolerance of the rings (deg; default: measured per ring)
     monitor
         Normalise intensities by this counter in each scan's measurement, frame by frame (e.g. fpico6)
+    monitor_average
+        Raw: "frame" (each frame's own reading, :eq:`raw-exposure`) or "scan": each frame given its scan's mean
+        reading, and a scan whose counter reads 0 or scatters far more than the median scan's interpolated from its
+        neighbours (:eq:`raw-monitor-scan`, a filter: for a counter whose frame-to-frame changes are noise, not flux)
     dty_source
         Which dty bins the frames into rows: "dataset" (each row's) or "frames" (each frame's own)
     frame_dty
@@ -620,6 +624,9 @@ def stage_histogram(
     if data not in ("sparse", "raw"):
         msg = f"data {data!r}: 'sparse' or 'raw'"
         raise ValueError(msg)
+    if monitor_average not in ("frame", "scan") or (monitor_average == "scan" and (data != "raw" or not monitor)):
+        msg = f"monitor_average {monitor_average!r}: 'frame', or 'scan' with data='raw' and a monitor"
+        raise ValueError(msg)
     d = open_dataset(analysisroot, sample, dataset, phases=phases, phase=phase, parfile=parfile,
                      instrument=instrument, omega=omega, dty=dty, monitor=monitor,
                      dty_source=dty_source, gridstep=gridstep, saturation=saturation, pol_factor=pol_factor,
@@ -664,7 +671,7 @@ def stage_histogram(
             raise ValueError(msg)
 
         raw = raw_histograms(d, ring_t, good, tth_tol, saturation, monitor, bg_knot, workers, o_s, log,
-                             detector=ds["detector"] or "eiger")  # fmt: skip
+                             detector=ds["detector"] or "eiger", monitor_average=monitor_average)  # fmt: skip
         ring_off, ring_hw, tol, good = raw["offset"], raw["half_width"], raw["tol"], raw["good"]
     else:
         groups, chunk = d["groups"], d["chunk"]
