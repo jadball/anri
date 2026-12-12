@@ -92,6 +92,18 @@ class TestParams(unittest.TestCase):
         with self.assertRaises(KeyError):
             params.stage_table({"gonio": {"omega": "rot"}, "g": {"omega": "rot"}}, "g", stage_g)
 
+    def test_scan_gonio_skips_group_record(self):
+        """A fitted offsets group's record (calib params: ``group``, ``correlation``) is not read as a stage."""
+        from anri.geom import instrument
+
+        inst = instrument.load("ESRF_ID11_NSCOPE")
+        offsets = {"rot": {"value": 0.05, "unit": "deg"}, "dty": {"value": -1.5, "unit": "um"},
+                   "group": {"fit": "abc", "partners": [], "held": []}, "correlation": [[1.0, 0.1], [0.1, 1.0]]}  # fmt: skip
+        g = params.scan_gonio({"gonio": {"offsets": offsets}}, inst, "rot", "dty")
+        self.assertEqual(g["offsets"], {"rot": 0.05, "dty": -1.5})
+        with self.assertRaises(KeyError):  # a real unknown stage is still refused
+            params.scan_gonio({"gonio": {"offsets": {"nostage": {"value": 1.0, "unit": "deg"}}}}, inst, "rot", "dty")
+
     def test_record(self):
         values = {"source": "f", "out": None, "n": 3, "step": None, "name": "c", "bins": [0.5, 0.25], "rings": 6,
                   "flag": True, "phases": None, "command": None, "origin": None, "log": print}  # fmt: skip
