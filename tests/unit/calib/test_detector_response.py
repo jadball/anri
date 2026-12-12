@@ -344,7 +344,10 @@ class TestProgram(unittest.TestCase):
         self.assertEqual(out["shape"].shape, (4,))
         self.assertTrue(np.all(np.isfinite(out["shape"])))
         a2 = 100.0**2 / 12
-        np.testing.assert_allclose([out["cov"][2, 2], (out["cov"][0, 0] + out["cov"][1, 1]) / 2], a2, rtol=4 * 2.2e-16)
+        # exp(2 log a) / 12: log a rounds by an ulp of ln a, which exp turns into a relative error 2 ln a eps, plus
+        # an ulp each for exp, the division and the mean
+        rtol = (2 * np.log(100.0) + 3) * np.finfo(float).eps
+        np.testing.assert_allclose([out["cov"][2, 2], (out["cov"][0, 0] + out["cov"][1, 1]) / 2], a2, rtol=rtol)
         self.assertTrue(np.isfinite(out["eigen"]) and set(out["eigen_vector"]) <= set(detector.shared_names(
             True, False, 1)) | {"ky=kz"})
         self.assertEqual(out["size"], 100.0)
