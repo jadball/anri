@@ -107,7 +107,8 @@ Two lenses at one energy (one Si cube rotated behind each), in order:
 ## Before you run it
 
 1. **Ask the human** whether the sample is a calibrant (a certified lattice: index it with a CIF of that lattice,
-   `anri.io.phases.write_cif`; the reference is always the phase's CIF) and what the
+   `anri.io.phases.write_cif`; the reference is always the phase's CIF; never the test data's `Si.cif`, whose
+   5.4437 angstrom is not a certified lattice, to fit a wavelength) and what the
    energy was. A calibrant frees the wavelength (the `--free` default); any other sample frees `lattice`, its scale,
    instead: the two cannot both be free. Ask also for the detector's distortion files and mask, if the DataSet does
    not name them.

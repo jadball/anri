@@ -438,7 +438,8 @@ def stage_rotation(
     resolved = {"dataset_file": os.path.abspath(source), "peaks_file": pks_file, "parfile": parfile,
                 "phase": phase, "phase_file": loaded[phase]["file"], "space_group": sg, "lattice": lpars.tolist(),
                 "instrument": instrument, "omega": omega, "dty": dty, "y0": y0, "n_grains": len(ubi),
-                "n_strong": int(strong.nrows), **{f"start_{k}": pars0[k] for k in fit.GEOMETRY}}  # fmt: skip
+                "n_strong": int(strong.nrows), **{f"start_{k}": pars0[k] for k in fit.GEOMETRY},
+                **{f"start_{fit.OFFSET}{k}": float(g["gonio"]["offsets"].get(k, 0.0)) for k in fitted_offsets}}  # fmt: skip
     m = res["matched"]
     with h5py.File(out, "w") as h:
         write_provenance(h, "rotation", None, options, resolved, command)

@@ -1055,6 +1055,8 @@ def scan_gonio(tables: dict, inst: dict, omega: str, dty: str | None) -> dict:
 
     offs = {}
     for name, q in ((tables.get("gonio") or {}).get("offsets") or {}).items():
+        if name in _GROUP_KEYS:  # the table's record as a fitted group, not a stage
+            continue
         stage = inst["stages"][instrument.index(inst, name)]
         offs[name] = float(value_in(q, "deg" if stage["kind"] == "rotation" else "um"))
     return {"instrument": inst, "omega": omega, "dty": dty, "offsets": offs}
