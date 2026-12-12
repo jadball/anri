@@ -36,6 +36,7 @@ BG_WINDOW = (
 BG_MEDIAN = 0.5  # deg 2theta: half-width of the running median the lines are found against (raw-profile-fit)
 PROFILE_STEP = 0.002  # deg 2theta: the sampled frames' profile for the ring tolerances (as ring_profile)
 FRAMES_PER_TASK = 96  # frames per worker task
+AHEAD = 4  # tasks per worker read ahead of the next one owed to put (read_frames)
 FIT_CHUNK = 2048  # profiles per call of the profile fit (one compile)
 RING_MERGE = 1e-4  # 1 / angstrom: the phase's reflections this close in d* are one ring (as ring_table's default)
 
@@ -170,26 +171,92 @@ def _reduce(task: tuple) -> tuple:
     return start, reduce_raw_frames(_WORKER["masterfile"], group, a, b, _WORKER["tables"], **_WORKER["kw"])
 
 
+def _serve(conn: object, masterfile: str, tables: list, kw: dict) -> None:
+    """Reduce each task received on ``conn`` (a reading process) and send back (True, outputs) or (False, traceback)."""
+    import traceback
+
+    _init(masterfile, tables, kw)
+    while True:
+        task = conn.recv()
+        if task is None:
+            return
+        try:
+            conn.send((True, _reduce(task)[1]))
+        except Exception:  # noqa: BLE001  (any failure goes back to the parent, which stops the run naming the task)
+            conn.send((False, traceback.format_exc()))
+
+
 def read_frames(masterfile: str, tasks: list, tables: list, workers: int, put: Callable, log: Callable, label: str,
                 **kw: object) -> None:  # fmt: skip
     """Run :func:`anri.io.imaged11.reduce_raw_frames` over the tasks in ``workers`` processes.
 
-    Each task's outputs go to ``put(start, outputs)`` as they arrive (in order), so that nothing is held twice.
+    Each task's outputs go to ``put(start, outputs)`` in the tasks' order, so that nothing is held twice; at most
+    ``AHEAD`` per worker are read ahead of the next one owed. A worker that dies (e.g. a corrupt compressed chunk
+    crashing the decompressor) or raises stops the run with its task named.
+
+    The workers are spawned processes, each with its own pipe: no ``multiprocessing`` queue or lock, whose named
+    semaphores live in /dev/shm, which the cluster's nodes do not keep (a worker then dies starting up and a
+    ``ProcessPoolExecutor`` hangs).
     """
-    from concurrent.futures import ProcessPoolExecutor
     from multiprocessing import get_context
+    from multiprocessing.connection import wait
 
     t0, n_frames = time.perf_counter(), sum(t[3] - t[2] for t in tasks)
     done, step = 0, max(1, len(tasks) // 10)
-    # spawn, not fork: the parent has JAX's threads running
-    with ProcessPoolExecutor(workers, mp_context=get_context("spawn"), initializer=_init,
-                             initargs=(masterfile, tables, kw)) as ex:  # fmt: skip
-        for i, (start, outs) in enumerate(ex.map(_reduce, tasks)):
-            put(start, outs)
-            done += tasks[i][3] - tasks[i][2]
-            if (i + 1) % step == 0 or i + 1 == len(tasks):
-                dt = time.perf_counter() - t0
-                log(f"{label}: {done} / {n_frames} frames, {dt:.0f} s ({done / max(dt, 1e-9):.0f} frames/s)")
+    ctx = get_context("spawn")  # spawn, not fork: the parent has JAX's threads running
+    procs, conns = [], []
+    for _ in range(max(1, min(workers, len(tasks)))):
+        here, there = ctx.Pipe()
+        p = ctx.Process(target=_serve, args=(there, masterfile, tables, kw), daemon=True)
+        p.start()
+        there.close()
+        procs.append(p)
+        conns.append(here)
+    busy: dict = {}  # worker -> task index
+    ready: dict = {}  # task index -> outputs, waiting for the earlier ones
+    nxt, owed = 0, 0
+    limit = AHEAD * len(procs)
+    try:
+        while owed < len(tasks):
+            for w in range(len(procs)):  # keep every free worker busy, within the read-ahead limit
+                if w not in busy and nxt < len(tasks) and nxt < owed + limit:
+                    conns[w].send(tasks[nxt])
+                    busy[w] = nxt
+                    nxt += 1
+            for obj in wait([conns[w] for w in busy] + [procs[w].sentinel for w in busy]):
+                w = conns.index(obj) if obj in conns else [p.sentinel for p in procs].index(obj)
+                if w not in busy:
+                    continue
+                if obj is procs[w].sentinel and not conns[w].poll():
+                    procs[w].join()
+                    g, a, b = tasks[busy[w]][1:]
+                    msg = f"{label}: a reading process died (exit code {procs[w].exitcode}) on {g} frames {a}..{b - 1}"
+                    raise RuntimeError(msg)
+                ok, out = conns[w].recv()
+                if not ok:
+                    g, a, b = tasks[busy[w]][1:]
+                    msg = f"{label}: reading {g} frames {a}..{b - 1} failed:\n{out}"
+                    raise RuntimeError(msg)
+                ready[busy.pop(w)] = out
+            while owed in ready:
+                put(tasks[owed][0], ready.pop(owed))
+                done += tasks[owed][3] - tasks[owed][2]
+                owed += 1
+                if owed % step == 0 or owed == len(tasks):
+                    dt = time.perf_counter() - t0
+                    log(f"{label}: {done} / {n_frames} frames, {dt:.0f} s ({done / max(dt, 1e-9):.0f} frames/s)")
+    finally:
+        for c in conns:
+            try:
+                c.send(None)
+            except OSError:
+                pass
+        for p in procs:
+            p.join(timeout=10)
+            if p.is_alive():
+                p.terminate()
+        for c in conns:
+            c.close()
 
 
 # ------------------------------------------------------------------------------------------------- background fits

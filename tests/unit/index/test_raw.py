@@ -299,6 +299,24 @@ class TestRawStage(unittest.TestCase):
         np.testing.assert_allclose(np.asarray(d["scan"]["exposure"]), want, rtol=4 * float(np.finfo(np.float32).eps))
         self.assertTrue(any("averaged per scan" in m and "0 scans flagged" in m for m in msgs))
 
+    def test_read_frames_errors(self):
+        """read_frames: the outputs come in the tasks' order whatever order the workers finish in, and a task a worker
+        cannot read stops the run with that task named (no hang)."""
+        with tempfile.TemporaryDirectory() as tmp:
+            frames, *_ = _write_raw(tmp, n_rows=1, n_fr=40)
+            master = os.path.join(tmp, "raw.h5")
+            pos = np.arange(frames[0, 0].size)
+            tables = [ix.raw._table(pos, np.zeros(pos.size), 1, True, "counts")]
+            tasks = [(a, "1.1", a, a + 4) for a in range(0, 40, 4)]
+            got = []
+            ix.raw.read_frames(master, tasks, tables, 3, lambda s, o: got.append((s, o[0][:, 0])), lambda m: None,
+                               "test", detector="eiger")  # fmt: skip
+            self.assertEqual([s for s, _ in got], [t[0] for t in tasks])
+            np.testing.assert_array_equal(np.concatenate([o for _, o in got]), frames[0].reshape(40, -1).sum(1))
+            with self.assertRaisesRegex(RuntimeError, "9.1 frames 0..3"):
+                ix.raw.read_frames(master, [*tasks[:2], (8, "9.1", 0, 4)], tables, 2, lambda s, o: None,
+                                   lambda m: None, "test", detector="eiger")  # fmt: skip
+
     def test_raw_skip_frames(self):
         """skip_frames: the listed frames are never read (junk there changes nothing: H and H_lit equal those of the
         same frames zeroed and read), their exposure is 0 and every other bin's unchanged; a listed frame the
