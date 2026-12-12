@@ -1276,3 +1276,63 @@ def test_box_cov_code():
     # 3 x 3 products): tol's 64 ulps of the largest of them
     scale = max(np.abs(a0).max(), np.abs(a1).max(), np.abs(want).max())
     np.testing.assert_allclose(a1 - a0, want, **tol(scale, 64))
+
+
+def test_pencil_determines():
+    """det-pencil-determines: one Si crystal on the axis in a pencil beam, 30 spots over a rotation (40 digits,
+    tests/theory/peak_model.py). Each spot's (sc, fc, omega) moves with the log wavelength, the beam's direction
+    (by, bz) and the source's place along the beam (xs) as u = -(dF/dc)^-1 dF/dtheta (the implicit function theorem;
+    dF/dc invertible at every spot); the spots' second moments, linear in (core_s^2, core_f^2, sigma_lambda^2,
+    sigma_y^2, sigma_z^2, chord^2 / 12) with columns diag(1, 0, 0), diag(0, 1, 0) and u u^T, have rank 6, and 5 with
+    one core (diag(1, 1, 0))."""
+    import mpmath as mp
+
+    from tests.theory import peak_model as pm
+
+    with mp.workdps(pm.DPS):
+        ubi, q, r = pm.start(3, [0, 0, 0])
+        ent = [(0, 0), (1, 1), (2, 2), (0, 1), (0, 2), (1, 2)]
+        rows = []
+        for d in pm.peaks(q, ubi, r, 30):
+            Fc = mp.matrix(3, 3)
+            for j in range(3):
+
+                def f(x: object, j: int = j, d: tuple = d) -> object:
+                    dd = list(d)
+                    dd[j] = x
+                    return pm.residual(q, tuple(dd), ubi)
+
+                col = pm.cstep(f, d[j])
+                for i in range(3):
+                    Fc[i, j] = col[i]
+            assert abs(mp.det(Fc)) > mp.mpf("1e-12")
+            Ft = pm.jacobian(q, d, ubi, ["lam", "by", "bz", "xs"])
+            for i in range(3):
+                Ft[i, 0] *= q["lam"]  # d / d log lambda
+            u = -(mp.inverse(Fc) * Ft)
+            for i, j in ent:
+                rows.append([1 if i == j == 0 else 0, 1 if i == j == 1 else 0, *[u[i, k] * u[j, k] for k in range(4)]])
+        J = mp.matrix(rows)
+        assert pm.singular(J)[0] > mp.mpf("1e-4")
+        J1 = mp.matrix([[x[0] + x[1], *x[2:]] for x in rows])
+        assert pm.singular(J1)[0] > mp.mpf("1e-4")
+
+
+def test_mixture_determines():
+    """det-mix-determines: a point spread f N(0, w^2) + (1 - f) N(0, c^2) along any axis has variance
+    m2 = c^2 + f D (D = w^2 - c^2), fourth cumulant 3 f (1 - f) D^2 and sixth 15 f (1 - f) (1 - 2 f) D^3; a Gaussian of
+    any variance convolved with it adds to m2 only; and the Jacobian of (m2, k4, k6) in (c^2, D, f) has determinant
+    -45 f (1 - f) D^4."""
+    t = sp.Symbol("t", real=True)
+    c2, D, f, b = sp.symbols("c2 D f b", positive=True)
+    w2 = c2 + D
+    mgf = f * sp.exp(w2 * t**2 / 2) + (1 - f) * sp.exp(c2 * t**2 / 2)  # a scale mixture of Gaussians
+    K = sp.series(sp.log(mgf), t, 0, 8).removeO()
+    k = {n: sp.simplify(K.coeff(t, n) * sp.factorial(n)) for n in (2, 4, 6)}
+    assert is_zero(k[2] - (c2 + f * D))
+    assert is_zero(k[4] - 3 * f * (1 - f) * D**2)
+    assert is_zero(k[6] - 15 * f * (1 - f) * (1 - 2 * f) * D**3)
+    Kb = sp.series(sp.log(mgf * sp.exp(b * t**2 / 2)), t, 0, 8).removeO()  # convolved with N(0, b)
+    assert is_zero(Kb - K - b * t**2 / 2)
+    Jm = sp.Matrix([[sp.diff(k[n], v) for v in (c2, D, f)] for n in (2, 4, 6)])
+    assert is_zero(sp.factor(Jm.det()) + 45 * f * (1 - f) * D**4)

@@ -64,6 +64,9 @@ rounds of decreasing tolerance; from the second, sectors further than ``clip`` r
 (:math:`1.4826 = 1/\Phi^{-1}(3/4)` times the median absolute residual, ``tests/theory/test_calibration.py::test_mad_factor``) from their ring are left out (another phase, a spot on a ring's
 tail). A round stops when every step is below a tenth of its parameter's error. The covariance of the free parameters
 is :math:`(\matr{J}^T\matr{J})^{-1}\, \chi^2 / (N - n)`, with :math:`N` sectors and :math:`n` free parameters.
+It reports the smallest eigenvalue of their correlation matrix and its eigenvector (as the detector stage does: a
+combination below :math:`10^{-6}` is not determined, below :math:`10^{-3}` determined weakly,
+:eq:`cal-rings-determine`).
 
 **Code:** :func:`anri.calib.rings.fit_rings`, :func:`anri.calib.stages.stage_rings`.
 
@@ -77,6 +80,26 @@ The wavelength stays as given. A ring of radius :math:`R` on an untilted detecto
 (``tests/theory/test_calibration.py::test_rings_tie_distance_to_wavelength``): rings constrain the product
 :math:`L\lambda`, separating the two only through :math:`\theta^2`, and the distance absorbs a wrong wavelength (1.8 %
 in the calibration guide's phantom, +2 % in the distance). Both are left for the scan.
+
+**What the rings determine.** At an untilted detector with the beam centre right, a pixel of a ring at
+:math:`T = \tan 2\theta` in the direction :math:`\phi` from the centre (the fast axis along :math:`\cos\phi`) has
+
+.. math::
+    :label: cal-rings-determine
+
+    \frac{\partial\,2\theta}{\partial(L, y_c, z_c, t_x, t_y, t_z)} = \cos^2 2\theta\,
+    \Big(-\frac{T}{L},\ -\frac{p\cos\phi}{L},\ -\frac{p\sin\phi}{L},\ 0,\ -T^2\sin\phi,\ T^2\cos\phi\Big),
+
+**Proof:** ``tests/theory/test_calibration.py::test_rings_determine`` (from :eq:`frm-det`, exactly; the
+determinant below; the rank over sectors, exact in rationals),
+
+with :math:`p` the pixel size. The distance is the rings' mean; each harmonic of :math:`\phi` holds a centre and a
+tilt, which differ only by :math:`T^2`: over two rings their determinant is
+:math:`(p/L)\cos^2 2\theta_1\cos^2 2\theta_2\,(T_2^2 - T_1^2)`. So the five free parameters are determined, rank 5,
+by two rings or more at different :math:`2\theta`, and one ring leaves two combinations of centre and tilt
+(rank 3; a tilted detector's ellipse breaks them by terms of the tilts' order). At small angles the rings' :math:`T^2` are all small and close (:math:`T^2 < 0.03` below
+:math:`2\theta = 10°`), so a tilt :math:`\tau` is nearly a centre shift of :math:`L T^2 \tau / p` pixels: the rings
+determine the tilts poorly at high energy, and the fit reports it (below).
 
 Searching before fitting
 ^^^^^^^^^^^^^^^^^^^^^^^^
@@ -194,6 +217,8 @@ determined step).
 **Proof:** ``tests/theory/test_calibration.py::test_schur_step``, ``tests/theory/test_calibration.py::test_schur_code``.
 
 The covariance of the free parameters is :math:`\matr{S}^{-1}\, \chi^2 / (3N - n - 3G)`, with :math:`N` peaks and :math:`G` orientations.
+The fit reports the smallest eigenvalue of their correlation matrix and its eigenvector, from :math:`\matr{S}` (a
+combination below :math:`10^{-6}` is not determined, below :math:`10^{-3}` determined weakly).
 
 **Code:** :func:`anri.calib.fit.fit_geometry`.
 
@@ -354,6 +379,29 @@ choices agree. The rotation's file stores the y0 used as the ``dty`` stage's off
 :eq:`cal-schur`. The heights are coupled by the choice above, so they are free numbers of the shared system (one per
 grain but the last, whose height is minus their sum), with the geometry. A calibrant frees the wavelength, any other
 sample the lattice scale (:eq:`dif-ewald`, "What the scan separates" above); wedge and chi stay fixed.
+
+**What a rotation determines.** With the geometry, the wavelength, the lattice scale and every grain's rotation and
+translation free, the residuals' Jacobian :math:`\matr{J}` (its rank the data's, by the implicit function theorem:
+each peak's :math:`(s_c, f_c, \omega)` and its Miller indices determine each other) has
+
+.. math::
+    :label: cal-rot-determines
+
+    \operatorname{rank}\matr{J} = n - 2, \qquad \ker\matr{J} = \operatorname{span}\{(\delta\lambda, \delta s) \propto
+    (\lambda, s),\ \ \delta t_{g,z} = \delta \text{ for every } g \text{ with } \delta\vec{d}_0 = \delta\hat{z}\},
+
+**Proof:** ``tests/theory/test_calibration.py::test_rotation_determines`` (three silicon grains, 24 peaks, at 40
+digits: the two vectors are null to :math:`10^{-35}`, the next singular value of the scaled columns
+:math:`6 \times 10^{-2}`; the fit's parametrisation, and one crystal with its height held, of full rank),
+
+the two gauges above (:eq:`dif-ewald`, :eq:`cal-origin-gauge`), each removed by Anri's choices (the wavelength or the
+scale held; the heights' mean held). Nothing else is free of the data: tilt_x, which no ring sees, is determined
+by the peaks' omegas. The weakest combination left is the distance against the wavelength (and the scale), which
+only the omegas separate. On the Frelon's silicon rotation (ma6512) their correlation is -0.9993 (the correlation
+matrix's smallest eigenvalue :math:`7 \times 10^{-4}`): each is known to :math:`1.6 \times 10^{-4}`, but a
+systematic error of the omegas moves them together. **Measured.** The scan's fit (:eq:`cal-scan-residual`) frees a subset of these (the heights and the scale
+held, the origins given), so with its origins at these grains' centres it is of full rank too; origins elsewhere
+along the beam are not proved here. The fit reports its correlation matrix's smallest eigenvalue and eigenvector, as above.
 
 **Code:** :func:`anri.calib.fit.match_grains`, :func:`anri.calib.fit.fit_grains`, :func:`anri.calib.stages.stage_rotation`.
 

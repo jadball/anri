@@ -1389,15 +1389,56 @@ What the fit determines, and what it must be given. Three groups of terms blur a
   :math:`\sigma_y = \sigma_z`. That holds for an unfocused beam onto the lens; a slit in front of it, a
   transfocator focusing upstream, or 1D lenses can break it, and it is the human's to say.
 
+With those given, the rest is determined together. A spot's centroid :math:`\vec{c} = (s_c, f_c, \omega)` moves with
+the log wavelength, the beam's direction :math:`(\beta_y, \beta_z)` and the source's place :math:`x` along a pencil
+beam as :math:`\vec{u}_k = \partial\vec{c}/\partial\theta_k`, and its covariance is
+
+.. math::
+    :label: det-pencil-determines
+
+    \matr{\Sigma}_j = \operatorname{diag}(\sigma_s^2, \sigma_f^2, 0) + \sigma_\lambda^2\,\vec{u}_{j\lambda}\vec{u}_{j\lambda}^{\mathsf{T}}
+    + \sigma_y^2\,\vec{u}_{jy}\vec{u}_{jy}^{\mathsf{T}} + \sigma_z^2\,\vec{u}_{jz}\vec{u}_{jz}^{\mathsf{T}}
+    + \frac{t^2}{12}\,\vec{u}_{jx}\vec{u}_{jx}^{\mathsf{T}},
+
+**Proof:** ``tests/theory/test_detector.py::test_pencil_determines`` (one silicon crystal, 30 spots over a rotation, at
+40 digits: :math:`\vec{u}` by the implicit function theorem from the peak's residual of :eq:`cal-rot-model`; the
+six variances' columns of rank 6, five with one core),
+
+linear in the six variances (the core's two, the bandwidth's, the convergences', the chord's), whose columns over a
+rotation have full rank: the spots' second moments determine them jointly. The smallest singular value of the
+scaled columns is :math:`5 \times 10^{-3}`, so they are determined weakly, as the correlations above say; the
+stage reports how weakly on the data. A chord at several knots is local: each knot's spots determine it.
+
+The core's mixture with the wing is shared by every spot, and the beam's terms are Gaussian, which add nothing to a
+profile's cumulants above the second. Along any axis the mixture :math:`f\,N(0, w^2) + (1 - f)\,N(0, c^2)`, with
+:math:`D = w^2 - c^2`, has
+
+.. math::
+    :label: det-mix-determines
+
+    m_2 = c^2 + fD, \qquad \kappa_4 = 3f(1 - f)D^2, \qquad \kappa_6 = 15f(1 - f)(1 - 2f)D^3, \qquad
+    \det\frac{\partial(m_2, \kappa_4, \kappa_6)}{\partial(c^2, D, f)} = -45f(1 - f)D^4,
+
+**Proof:** ``tests/theory/test_detector.py::test_mixture_determines`` (the cumulants of a scale mixture of
+Gaussians; a Gaussian convolved adds to :math:`m_2` only; the determinant),
+
+so the second moments give :math:`m_2` (the core's place in :eq:`det-pencil-determines`) and the fourth and sixth
+cumulants the wing and its fraction, unless the fraction is 0 or 1 or the wing is the core. A halo of computed shape
+(:eq:`det-halo`) has its share alone free, which :math:`\kappa_4` gives. Not proved: the phosphor's spread by depth
+(``blur``) and a taper's spread together with the rest.
+
 **Anri's rule:** the detector stage fits the bandwidth, both convergences, the point spread (core, wing and its
 fraction) and the crystal's path length along the beam at each omega (one convergence for both directions with
 ``one_convergence``, an assumption about the optics the human makes); it is given the sensor's kernel and takes the calibrant's orientation spread as
 zero. It reports the correlations of its fitted parameters (from the Fisher information of :eq:`det-fit` at the optimum) beside
 their values: a correlation near one means a systematic error in one term has moved the other. It reports too the
 smallest eigenvalue of that correlation matrix and its eigenvector, the combination of parameters the data determine
-least; below :math:`10^{-3}` (a combination known 30 times worse than its parameters alone) it says that combination
-is not determined, and the parameters in it, their standard errors and the fit's convergence are not to be quoted:
-a term must then be held, or the model changed, as :eq:`det-box-determines` did for a box crystal. A model's
+least. Below :math:`10^{-6}` it says that combination is not determined (an exact null of an information summed from
+float32 blocks shows at about :math:`10^{-7}`), and the parameters in it, their standard errors and the fit's
+convergence are not to be quoted: a term must then be held, or the model changed, as :eq:`det-box-determines` did for
+a box crystal. Below :math:`10^{-3}` (parameters correlated beyond 0.999) it says the combination is determined
+weakly: the standard errors carry the correlation, but a systematic error in one of its parameters moves the others
+by as much, which no standard error shows. A model's
 parameters are freed only where a derivation shows the data determine them together (a numbered equation with its
 proof, as :eq:`det-box-determines`), never because a residual is as large as an effect.
 

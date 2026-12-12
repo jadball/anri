@@ -12,10 +12,15 @@ from typing import Any
 
 import jax
 import jax.numpy as jnp
+import numpy as np
 from jax.scipy.special import ndtr
 from jax.scipy.stats import norm
 from jax.typing import ArrayLike
 
+# a fit's correlation matrix's smallest eigenvalue (least_determined): below EIGEN_ZERO a combination is not determined
+# (an exact null of an information summed from float32 blocks shows at ~1e-7); below EIGEN_MIN it is determined weakly,
+# its parameters correlated beyond 0.999: their standard errors carry it, but a systematic error in one moves the other
+EIGEN_ZERO, EIGEN_MIN = 1e-6, 1e-3
 _FWHM_PER_SIGMA = 2.0 * math.sqrt(2.0 * math.log(2.0))  # 2.3548...
 
 
@@ -232,3 +237,28 @@ def float32() -> AbstractContextManager:
 
     # only in older JAX (e.g. 0.4.30); getattr keeps the type checker, run with a newer JAX, from flagging it
     return getattr(importlib.import_module("jax.experimental"), "disable_x64")()  # noqa: B009
+
+
+def least_determined(S: np.ndarray) -> tuple:
+    """Return the smallest eigenvalue of the correlation matrix of a fit's information ``S`` [k, k], and its eigenvector.
+
+    The correlation of S^-1: the combination of the parameters the data determine least, in units of the parameters'
+    own standard errors (theory page, detector: "What the fit determines, and what it must be given"). Below
+    :data:`EIGEN_ZERO` it is not determined; below :data:`EIGEN_MIN`, weakly. A singular S (a combination that changes no datum) gives 0 and the null
+    vector of S scaled by its diagonal. NumPy, on the host: S is a fit's small shared block.
+    """
+    S = np.asarray(S, np.float64)
+    d = np.sqrt(np.clip(np.diag(S), 0, None))
+    try:
+        cov = np.linalg.inv(S)
+        ok = np.all(np.isfinite(cov)) and np.all(np.diag(cov) > 0)
+    except np.linalg.LinAlgError:
+        ok = False
+    if not ok:
+        with np.errstate(invalid="ignore", divide="ignore"):
+            Sn = np.where(np.outer(d, d) > 0, S / np.outer(d, d), 0.0)
+        lam, V = np.linalg.eigh(Sn)
+        return 0.0, V[:, 0]
+    sd = np.sqrt(np.diag(cov))
+    lam, V = np.linalg.eigh(cov / np.outer(sd, sd))
+    return float(max(lam[0], 0.0)), V[:, 0]

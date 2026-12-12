@@ -23,10 +23,11 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
+from anri.calib.fit import eigen_note
 from anri.fwd import response
 from anri.fwd.render import _peak_cov, render_peaks
 from anri.geom.gonio import scan_to_lab, scan_to_sample
-from anri.maths.utils import float64
+from anri.maths.utils import EIGEN_MIN, EIGEN_ZERO, float64, least_determined
 
 NODES = 4  # Gauss-Legendre points along the chord, and along each edge of a box crystal (moments exact to order 7)
 SHARED = ("bandwidth", "ky", "kz", "core", "wing", "fraction", "length")  # "length": the chord at each knot (um)
@@ -37,7 +38,6 @@ SHARED = ("bandwidth", "ky", "kz", "core", "wing", "fraction", "length")  # "len
 BOX_CONVERGENCE = 1e-6  # rad: a box beam's convergence without an optics table, the source's angular size (det-box)
 # a phosphor's K-fluorescence halo (det-halo): the sds (px) of the Gaussians fitted to it, and the quadrature's nodes
 PER_SPOT = ("intensity", "background", "d_sc", "d_fc")  # no omega: a spot's is the crystal's (det-omega-zero)
-EIGEN_MIN = 1e-3  # the correlation matrix's smallest eigenvalue below which a combination is not determined
 TOL = 1e-3  # converged: a step gains less log-likelihood than this, or the Newton decrement is below it (det-stop)
 WARM_TOL, WARM_ITER = 1.0, 30  # the spots-only warm start: it stops at a gain below 1 in log-likelihood, or 30 steps
 CHUNK = 8  # spots per step of the likelihood's map (memory: the renderer's cells of CHUNK x NODES x 2 peaks)
@@ -422,7 +422,7 @@ def fit_spots(groups: list, crystal: dict, geom: dict, row: dict, det_shape: tup
         parametrisation (logs of the spreads and lengths, the fraction's logit, the shape), from the Fisher information at
         the optimum with each spot's parameters profiled out; "eigen" the smallest eigenvalue of the fitted
         parameters' correlation matrix and "eigen_vector" its eigenvector, by fitted parameter (names joined by "="
-        where one fitted parameter moves several), "determined" whether that eigenvalue is at least :data:`EIGEN_MIN`
+        where one fitted parameter moves several), "determined" and "weak" (:func:`anri.calib.fit.determined`)
         (theory page, detector: "What the fit determines, and what it must be given"); the same from the sandwich over
         spots (``<name>_se_robust``, "correlation_robust": :func:`sandwich`, :eq:`det-sandwich`); per group "spots"
         [n, 4]
@@ -646,7 +646,7 @@ def fit_spots(groups: list, crystal: dict, geom: dict, row: dict, det_shape: tup
                 "n_spots": int(sum(u.sum() for u in uses)), "converged": converged, "iterations": it,
                 "stop": stop, "decrement": dec, "decrement_all": dec_all, "rounding": noise[0],
                 "eigen": eig, "eigen_vector": {k: float(v) for k, v in zip(fit_names, eig_vec)},
-                "determined": bool(eig >= EIGEN_MIN),
+                "determined": bool(eig >= EIGEN_ZERO), "weak": bool(eig < EIGEN_MIN),
                 "step_left": {k: float(v) for k, v in zip(names, z_left)}})  # fmt: skip
     log(f"{out['n_spots']} spots: " + ", ".join(f"{k} {out[k]:.4g} ({out[k + '_se']:.2g})" for k in names[:o])
         + (f", the box of the crystal's covariance {np.round(np.linalg.norm(out['edges'], axis=0), 1)} um (its "
@@ -657,33 +657,8 @@ def fit_spots(groups: list, crystal: dict, geom: dict, row: dict, det_shape: tup
         + ("" if converged else "; the step left, in standard errors: " + ", ".join(
             f"{names[i]} {z_left[i]:.2g}" for i in np.argsort(-z_left)[:3])))  # fmt: skip
     big_parts = ", ".join(f"{fit_names[i]} {eig_vec[i]:+.2f}" for i in np.argsort(-np.abs(eig_vec))[:4])
-    log(f"the correlation matrix's smallest eigenvalue {eig:.2g}, along {big_parts}"
-        + ("" if eig >= EIGEN_MIN else f": below {EIGEN_MIN:g}, that combination is not determined; its parameters, "
-           "their standard errors and the convergence are not to be quoted (hold one, or change the model)"))
+    log(f"the correlation matrix's smallest eigenvalue {eig:.2g}, along {big_parts}" + eigen_note(eig))
     return out
-
-
-def least_determined(S: np.ndarray) -> tuple:
-    """Return the smallest eigenvalue of the correlation matrix of information ``S`` [k, k] and its eigenvector.
-
-    The correlation of S^-1 (theory page, detector: "What the fit determines, and what it must be given"). A singular
-    S (a combination that changes no cell) gives 0 and the null vector of S scaled by its diagonal.
-    """
-    S = np.asarray(S, np.float64)
-    d = np.sqrt(np.clip(np.diag(S), 0, None))
-    try:
-        cov = np.linalg.inv(S)
-        ok = np.all(np.isfinite(cov)) and np.all(np.diag(cov) > 0)
-    except np.linalg.LinAlgError:
-        ok = False
-    if not ok:
-        with np.errstate(invalid="ignore", divide="ignore"):
-            Sn = np.where(np.outer(d, d) > 0, S / np.outer(d, d), 0.0)
-        lam, V = np.linalg.eigh(Sn)
-        return 0.0, V[:, 0]
-    sd = np.sqrt(np.diag(cov))
-    lam, V = np.linalg.eigh(cov / np.outer(sd, sd))
-    return float(max(lam[0], 0.0)), V[:, 0]
 
 
 def peak_rate(lam: np.ndarray, background: np.ndarray, sig_omega: np.ndarray, exposure: float,

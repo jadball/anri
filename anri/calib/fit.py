@@ -36,11 +36,40 @@ from anri.fwd.peak import get_centroid
 from anri.geom.detector import det_to_lab, detector_basis_vectors_lab, detector_transforms
 from anri.geom.gonio import origin_lab, scan_rotation, scan_to_sample
 from anri.maths.rotation import rod_to_mat
-from anri.maths.utils import float64
+from anri.maths.utils import EIGEN_MIN, EIGEN_ZERO, float64, least_determined
 
 GEOMETRY = ("distance", "y_center", "z_center", "tilt_x", "tilt_y", "tilt_z", "wavelength", "lattice")
 TRANSLATION = ("t_x", "t_y")  # a shift of every origin, sample frame (cal-translation); off by default
 _K_IN = (1.0, 0.0, 0.0)  # ImageD11's beam, along lab x
+
+
+def determined(info: np.ndarray, names: tuple, log: Callable = print) -> dict:
+    """Report the combination of a fit's free parameters its data determine least, and log it.
+
+    ``info`` [n, n] the free parameters' information (or any positive multiple of it: an inverse covariance);
+    :func:`anri.maths.utils.least_determined`. Returns "eigen" (the correlation matrix's smallest eigenvalue),
+    "eigen_vector" (by name), "determined" (at least :data:`anri.maths.utils.EIGEN_ZERO`) and "weak" (below
+    :data:`anri.maths.utils.EIGEN_MIN`); the theory pages' rank proofs (calibration: :eq:`cal-rings-determine`,
+    :eq:`cal-rot-determines`) say what should be.
+    """
+    if len(names) == 0:
+        return {"eigen": 1.0, "eigen_vector": {}, "determined": True, "weak": False}
+    eig, vec = least_determined(info)
+    parts = ", ".join(f"{names[i]} {vec[i]:+.2f}" for i in np.argsort(-np.abs(vec))[:4])
+    log(f"the correlation matrix's smallest eigenvalue {eig:.2g}, along {parts}" + eigen_note(eig))
+    return {"eigen": float(eig), "eigen_vector": {n: float(v) for n, v in zip(names, vec)},
+            "determined": bool(eig >= EIGEN_ZERO), "weak": bool(eig < EIGEN_MIN)}  # fmt: skip
+
+
+def eigen_note(eig: float) -> str:
+    """Return what a fit's smallest correlation eigenvalue means, for its log (EIGEN_ZERO, EIGEN_MIN)."""
+    if eig < EIGEN_ZERO:
+        return (f": below {EIGEN_ZERO:g}, that combination is not determined; its parameters, their errors and the "
+                "convergence are not to be quoted (hold one, or change the model)")
+    if eig < EIGEN_MIN:
+        return (f": below {EIGEN_MIN:g}, that combination is determined weakly (correlated beyond 0.999); the "
+                "standard errors carry it, but a systematic error in one of its parameters moves the others")
+    return ""
 
 
 def _bucket(n: int) -> int:
@@ -415,8 +444,9 @@ def calibrate(peaks: dict, ubi: np.ndarray, grid_o: np.ndarray, grid_w: np.ndarr
     dict
         "pars" (fitted), "ubi" (each orientation, rotated), "cov" (of the free parameters), "free", "sig" [3] (the
         peaks' robust standard deviations in sc, fc, omega), "matched" (the matched peaks: "index" into peaks,
-        "orient", "hkl", "origin", "branch" and "residual" [P, 3]) and "moved" (how far the last round moved each
-        free parameter, in its standard deviations: large if the rounds had not converged)
+        "orient", "hkl", "origin", "branch" and "residual" [P, 3]), "moved" (how far the last round moved each
+        free parameter, in its standard deviations: large if the rounds had not converged), and "eigen",
+        "eigen_vector", "determined" (:func:`determined`, :eq:`cal-rot-determines`)
     """
     if "wavelength" in free and "lattice" in free:
         msg = "the wavelength and the lattice scale are degenerate: free one of them"
@@ -469,7 +499,8 @@ def calibrate(peaks: dict, ubi: np.ndarray, grid_o: np.ndarray, grid_w: np.ndarr
         raise ValueError(msg)
     matched = {"index": keep, "orient": sub["orient"], "hkl": sub["hkl"], "origin": sub["origin"],
                "branch": sub["branch"], "residual": d}  # fmt: skip
-    return {"pars": pars, "ubi": ubi, "cov": cov, "free": free, "sig": sig, "matched": matched, "moved": moved}
+    ev = determined(np.linalg.inv(np.asarray(cov, float)) if len(free) else np.zeros((0, 0)), tuple(free), log)
+    return {"pars": pars, "ubi": ubi, "cov": cov, "free": free, "sig": sig, "matched": matched, "moved": moved, **ev}
 
 
 @jax.jit
@@ -741,7 +772,9 @@ def calibrate_grains(peaks: dict, ubi: np.ndarray, t: np.ndarray, pars: dict, fr
         raise ValueError(msg)
     matched = {"index": keep, "orient": sub["orient"], "hkl": sub["hkl"], "origin": sub["origin"],
                "branch": sub["branch"], "residual": d}  # fmt: skip
-    return {"pars": pars, "ubi": ubi, "t": t, "cov": cov, "free": free, "sig": sig, "matched": matched, "moved": moved}
+    ev = determined(np.linalg.inv(np.asarray(cov, float)) if len(free) else np.zeros((0, 0)), tuple(free), log)
+    return {"pars": pars, "ubi": ubi, "t": t, "cov": cov, "free": free, "sig": sig, "matched": matched, "moved": moved,
+            **ev}  # fmt: skip
 
 
 def strain_left(peaks: dict, matched: dict, ubi: np.ndarray, B: np.ndarray, pars: dict, sig: np.ndarray,

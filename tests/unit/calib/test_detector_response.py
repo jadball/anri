@@ -76,23 +76,6 @@ class TestLength(unittest.TestCase):
             np.testing.assert_allclose((w[0] * (d @ u) ** 2).sum(), L**2 / 12, rtol=16 * eps)  # a weighted sum of squares
 
 
-class TestLeastDetermined(unittest.TestCase):
-    def test_eigen(self):
-        """least_determined: uncorrelated parameters give 1; two nearly equal columns of the information give a small
-        eigenvalue along their difference; a singular information gives 0 and its null vector."""
-        lam, _ = detector.least_determined(np.diag([4.0, 1e6, 9.0]))
-        self.assertAlmostEqual(lam, 1.0, places=12)
-        J = np.array([[1.0, 1.0 + 1e-3, 0.0], [1.0, 1.0, 0.0], [0.0, 0.0, 1.0], [0.5, 0.5 + 2e-3, 1.0]])
-        lam, v = detector.least_determined(J.T @ J)
-        self.assertLess(lam, 1e-3)
-        self.assertGreater(abs(v[0]), 0.6)
-        self.assertGreater(abs(v[1]), 0.6)
-        self.assertLess(abs(v[2]), 0.1)
-        lam, v = detector.least_determined(np.array([[1.0, 1.0], [1.0, 1.0]]))
-        self.assertEqual(lam, 0.0)
-        np.testing.assert_allclose(np.abs(v), [2**-0.5] * 2, rtol=1e-12)
-
-
 class TestRate(unittest.TestCase):
     def test_peak_rate(self):
         """det-rate: the brightest pixel's counts over the frames, over sqrt(2 pi) times the crossing's sd in time."""

@@ -117,6 +117,8 @@ class TestFrelon(unittest.TestCase):
                               threshold=20.0, max_shift=20.0, log=lambda _: None)  # fmt: skip
             with h5py.File(out, "r") as h:
                 got = dict(h["geometry"].attrs)
+                self.assertTrue(h["cov"].attrs["determined"])
+                self.assertEqual(set(h["cov"].attrs["eigen_names"]), set(h["free"][()].astype(str)))
         self.assertLess(abs(got["distance"] / TRUE["distance"] - 1), 1e-4)
         self.assertLess(abs(got["y_center"] - TRUE["y_center"]), 0.05)  # pixels
         self.assertLess(abs(got["z_center"] - TRUE["z_center"]), 0.05)
@@ -166,6 +168,8 @@ class TestFrelon(unittest.TestCase):
             with h5py.File(out, "r") as hf:
                 got, free = dict(hf["geometry"].attrs), [x.decode() for x in hf["free"][()]]
                 err = dict(zip(free, np.sqrt(np.diag(hf["cov"][()]))))
+
+                self.assertTrue(hf["cov"].attrs["determined"])
                 offset = float(hf["gonio/offsets"].attrs["diffty"])
             self._held_y0(d, out)
         self.assertIn(f"y0 {DTY:.6g} um", "\n".join(logged))

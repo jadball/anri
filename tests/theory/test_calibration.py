@@ -389,3 +389,122 @@ def test_rotation_gauge_code():
                              - origin_lab(v, k_in, om, frame, 0.0, column=False))  # fmt: skip
             # each origin rounds to a few ulps of its size (~40 um, three 3 x 3 products); their difference to twice that
             np.testing.assert_allclose(got, dl * lab_axis, rtol=0, atol=2 * tol(40.0)["atol"])
+
+
+def test_rings_determine():
+    """cal-rings-determine: at an untilted detector, centred, a pixel of a ring at tan 2theta = T in the direction phi
+    from the centre (f along cos phi, s along sin phi) has the 2theta derivatives cos^2 2theta (-T / L, -p cos phi / L,
+    -p sin phi / L, 0, -T^2 sin phi, T^2 cos phi) in (L, y_c, z_c, tilt_x, tilt_y, tilt_z); the centre and the tilt
+    of each harmonic differ only through T^2, their 2 x 2 determinant over two rings cos^2 cos^2 (T_2^2 - T_1^2) p / L;
+    over sectors of two rings of different T the five free parameters have rank 5, of one ring rank 3."""
+    L, yc, zc, tx, ty, tz, p, s, f = sp.symbols("L y_c z_c t_x t_y t_z p s f", real=True)
+    T, Lp, pp = sp.symbols("T L_p p_p", positive=True)
+    c = sp.Symbol("c", real=True)
+    v = sp.Matrix([L, 0, 0]) + rx(tx) * ry(ty) * _rz(tz) * sp.Matrix([0, p * (f - yc), p * (s - zc)])  # frm-det
+    tth = sp.atan(sp.sqrt(v[1] ** 2 + v[2] ** 2) / v[0])  # from the lab origin
+    par = (L, yc, zc, tx, ty, tz)
+    sn = sp.sqrt(1 - c**2)  # sin phi >= 0; the other half by symmetry, checked in the rank below
+    cos2 = 1 / (1 + T**2)
+    want = [-T / Lp, -pp * c / Lp, -pp * sn / Lp, 0, -(T**2) * sn, T**2 * c]
+    at = {tx: 0, ty: 0, tz: 0, yc: 0, zc: 0}
+
+    def column(q: sp.Symbol) -> sp.Expr:
+        d = sp.diff(tth, q).subs(at).subs({f: L * T * c / p, s: L * T * sn / p})
+        return d.subs({L: Lp, p: pp})
+
+    for q, w in zip(par, want):
+        assert is_zero(sp.simplify(column(q) - cos2 * w))
+    T1, T2 = sp.symbols("T_1 T_2", positive=True)
+    D = sp.Matrix([[-pp / Lp / (1 + T1**2), T1**2 / (1 + T1**2)], [-pp / Lp / (1 + T2**2), T2**2 / (1 + T2**2)]])
+    assert is_zero(D.det() + pp / Lp * (T2**2 - T1**2) / ((1 + T1**2) * (1 + T2**2)))
+    # exact ranks over sectors (directions with rational cos and sin), rings at T = 3/4 and 5/12, L = 1000, p = 1
+    dirs = [(1, 0), (0, 1), (-1, 0), (0, -1), (sp.Rational(3, 5), sp.Rational(4, 5)), (sp.Rational(-4, 5),
+            sp.Rational(3, 5)), (sp.Rational(-3, 5), sp.Rational(-4, 5)), (sp.Rational(4, 5), sp.Rational(-3, 5))]  # fmt: skip
+    free = (L, yc, zc, ty, tz)
+    grads = [sp.diff(tth, q).subs(at) for q in free]
+
+    def rows(Ts: tuple) -> sp.Matrix:
+        out = []
+        for Tr in Ts:
+            for cc, ss in dirs:
+                pt = {L: 1000, p: 1, f: 1000 * Tr * cc, s: 1000 * Tr * ss}
+                out.append([sp.nsimplify(sp.simplify(g.subs(pt))) for g in grads])
+        return sp.Matrix(out)
+
+    from tests.theory.common import rank
+
+    assert rank(rows((sp.Rational(3, 4), sp.Rational(5, 12)))) == 5
+    assert rank(rows((sp.Rational(3, 4),))) == 3
+
+
+def test_rotation_determines():
+    """cal-rot-determines: a single rotation's residuals (cal-rot-model; tests/theory/peak_model.py) at 40 digits,
+    three Si grains of 8 peaks each, the geometry, the lattice scale and every grain's rotation and translation free:
+    rank n - 2, its null space the two gauges (wavelength with the lattice scale, dif-ewald; every grain's height with
+    the detector, cal-origin-gauge); in the fit's parametrisation (the scale held, the heights' mean held) full rank;
+    one crystal, its height held, full rank. The weakest direction is the distance against the wavelength."""
+    import mpmath as mp
+
+    from tests.theory import peak_model as pm
+
+    with mp.workdps(pm.DPS):
+        G = 3
+        names = [*pm.GEOMETRY, *[(f"a{g}", i) for g in range(G) for i in range(3)],
+                 *[(f"t{g}", i) for g in range(G) for i in range(3)]]  # fmt: skip
+        rows = []
+        for g in range(G):
+            r0 = pm.start(10 + g, [0, 0, 0])[2]
+            t = [r0.randint(-60, 60), r0.randint(-60, 60), r0.randint(-30, 30)]
+            ubi, q, r = pm.start(10 + g, t)
+            # this grain's own "a", "t" under its names; the others' columns are zero
+            own = {(f"a{g}", i): ("a", i) for i in range(3)} | {(f"t{g}", i): ("t", i) for i in range(3)}
+            for d in pm.peaks(q, ubi, r, 8):
+                Jp = pm.jacobian(q, d, ubi, [own.get(nm, nm) for nm in names if not isinstance(nm, tuple) or nm in own])
+                k = 0
+                full = mp.matrix(3, len(names))
+                for j, nm in enumerate(names):
+                    if not isinstance(nm, tuple) or nm in own:
+                        for i in range(3):
+                            full[i, j] = Jp[i, k]
+                        k += 1
+                rows.append(full)
+        J = mp.matrix([[R[i, j] for j in range(len(names))] for R in rows for i in range(3)])
+        sv = pm.singular(J)
+        assert sv[0] < mp.mpf(10) ** -35 and sv[1] < mp.mpf(10) ** -35 and sv[2] > mp.mpf("1e-3")
+        ix = {nm: j for j, nm in enumerate(names)}
+        q0 = pm.start(0, [0, 0, 0])[1]
+        lam_s = mp.matrix(len(names), 1)
+        lam_s[ix["lam"]], lam_s[ix["s"]] = q0["lam"], q0["s"]
+        # every grain up by 1 um along the axis, and pixel (0, 0) with it: frm-det's dv/dL = x, dv/dy_c = -p R y,
+        # dv/dz_c = -p R z solved for a lab shift z
+        R = pm._rot(0, q0["tx"]) * pm._rot(1, q0["ty"]) * pm._rot(2, q0["tz"])
+        M = mp.matrix([[1 if i == 0 else 0, -pm.P * R[i, 1], -pm.P * R[i, 2]] for i in range(3)])
+        dL, dyc, dzc = mp.lu_solve(M, mp.matrix([0, 0, 1]))
+        up = mp.matrix(len(names), 1)
+        up[ix["L"]], up[ix["yc"]], up[ix["zc"]] = dL, dyc, dzc
+        for g in range(G):
+            up[ix[(f"t{g}", 2)]] = 1
+        for v in (lam_s, up):
+            assert mp.norm(J * v) < mp.mpf(10) ** -35 * mp.norm(J) * mp.norm(v)
+        # the fit's parametrisation: the scale held, the heights h_g - h_last (their mean held)
+        keep = [j for j, nm in enumerate(names) if nm != "s" and not (isinstance(nm, tuple) and nm[0][0] == "t"
+                                                                      and nm[1] == 2)]  # fmt: skip
+        Jf = mp.matrix([[J[i, j] for j in keep] + [J[i, ix[(f"t{g}", 2)]] - J[i, ix[(f"t{G - 1}", 2)]]
+                        for g in range(G - 1)] for i in range(J.rows)])  # fmt: skip
+        assert pm.singular(Jf)[0] > mp.mpf("1e-3")
+        # the weakest direction of the free set: the distance with the wavelength
+        Js = J.copy()
+        for j in range(J.cols):
+            nrm = mp.sqrt(sum(J[i, j] ** 2 for i in range(J.rows)))
+            for i in range(J.rows):
+                Js[i, j] /= nrm
+        _, S, V = mp.svd_r(Js)
+        weak = min(range(len(S)), key=lambda k: S[k] if S[k] > mp.mpf("1e-20") else mp.inf)
+        big = {names[j] for j in range(len(names)) if abs(V[weak, j]) > 0.3}
+        assert big == {"L", "lam", "s"}
+        # one crystal, its height held (the Si cube): the geometry with the wavelength, its rotation and x, y
+        ubi, q, r = pm.start(3, [17, -23, 0])
+        one = [n for n in pm.GEOMETRY if n != "s"] + [("a", i) for i in range(3)] + [("t", 0), ("t", 1)]
+        J1 = mp.matrix([[Jp[i, j] for j in range(len(one))] for d in pm.peaks(q, ubi, r, 12)
+                        for Jp in [pm.jacobian(q, d, ubi, one)] for i in range(3)])  # fmt: skip
+        assert pm.singular(J1)[0] > mp.mpf("1e-3")

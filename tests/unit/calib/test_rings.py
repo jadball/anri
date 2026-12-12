@@ -71,9 +71,20 @@ class TestFitRings(unittest.TestCase):
         ds = rings.ring_ds(*SI, TRUE["wavelength"], 30.0)
         res = rings.fit_rings(px, ds, _start(), log=lambda _: None)
         _within_errors(self, res["pars"], res["cov"])
+        self.assertTrue(res["determined"])  # several rings at different 2theta (cal-rings-determine)
         o = rings.ring_offsets(px, ds, res["pars"], 0.05, sep=0.2)  # straight rings: sectors on their ring
         # the sectors' mean absolute offset is no larger than their rms (Jensen), the fit's sampling error
         self.assertLess(np.nansum(np.abs(o["offset"]) * o["intensity"]) / o["intensity"].sum(), res["rms"])
+
+    def test_one_ring_not_determined(self):
+        """cal-rings-determine: one ring leaves a centre and a tilt that move it alike, exactly on an untilted detector;
+        the detector's 2 mrad tilts break it at their order, so the fit says the pair is weak."""
+        px = rings.lit_pixels(_image())
+        ds = rings.ring_ds(*SI, TRUE["wavelength"], 30.0)
+        res = rings.fit_rings(px, ds[:1], _start(), n_iter=5, log=lambda _: None)
+        self.assertTrue(res["weak"])
+        big = {k for k, v in res["eigen_vector"].items() if abs(v) > 0.3}
+        self.assertTrue(big & {"y_center", "z_center"} and big & {"tilt_y", "tilt_z"}, res["eigen_vector"])
 
     def test_search_from_far(self):
         """From a centre 70 pixels and a distance 8% off, beyond any ring assignment, the search comes back."""

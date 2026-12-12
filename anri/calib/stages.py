@@ -39,6 +39,13 @@ COMPONENTS = ("xx", "yy", "zz", "yz", "xz", "xy")  # the strain's six components
 IJ = ((0, 0), (1, 1), (2, 2), (1, 2), (0, 2), (0, 1))
 
 
+
+def _write_eigen(ds: h5py.Dataset, res: dict) -> None:
+    """Attach a fit's least-determined combination (:func:`anri.calib.fit.determined`) to its covariance's dataset."""
+    ds.attrs["eigen"], ds.attrs["determined"], ds.attrs["weak"] = res["eigen"], res["determined"], res["weak"]
+    ds.attrs["eigen_names"] = list(res["eigen_vector"])
+    ds.attrs["eigen_vector"] = np.array(list(res["eigen_vector"].values()), float)
+
 def select_occupancy(f: np.ndarray, min_occ: float) -> np.ndarray:
     """Return which of a fit's occupancies [V, K] the calibration uses: those above ``min_occ`` x the largest."""
     return f > min_occ * f.max()
@@ -227,6 +234,7 @@ def stage_fit(
         write_gonio(h, d["gonio"])
         h["free"] = np.array(free, dtype="S")
         h["cov"], h["sig"], h["ubi"] = res["cov"], res["sig"], res["ubi"]
+        _write_eigen(h["cov"], res)
         h["strain"], h["n_peaks"] = E, st["n_peaks"]
         for k, v in m.items():
             h.create_dataset(
@@ -237,7 +245,8 @@ def stage_fit(
     results = {**{k: res["pars"][k] for k in free}, **{f"{k}_err": float(e) for k, e in zip(free, err)},
                "peaks_matched": len(m["index"]), "sigma_sc_px": float(res["sig"][0]),
                "sigma_fc_px": float(res["sig"][1]), "sigma_omega_deg": float(res["sig"][2]),
-               "last_round_moved_sigma": float(res["moved"].max())}  # fmt: skip
+               "last_round_moved_sigma": float(res["moved"].max()), "eigen": res["eigen"],
+               "determined": res["determined"]}  # fmt: skip
     if ok.any():
         results["strain_left_hydrostatic"] = parts["mean_hydrostatic"]
         results["strain_left_deviatoric_max"] = float(np.abs(parts["mean_deviatoric"]).max())
@@ -434,6 +443,7 @@ def stage_rotation(
         write_gonio(h, {**g["gonio"], "offsets": {**g["gonio"]["offsets"], dty: -y0}})  # the y0 used, as dty's offset
         h["free"] = np.array(free, dtype="S")
         h["cov"], h["sig"], h["ubi"], h["t"] = res["cov"], res["sig"], res["ubi"], res["t"]
+        _write_eigen(h["cov"], res)
         h["strain"], h["n_peaks"] = E, st["n_peaks"]
         for k, v in m.items():
             h.create_dataset(f"matched/{k}", data=np.asarray(v), compression="lzf" if np.asarray(v).size > 1000 else None)
@@ -442,7 +452,8 @@ def stage_rotation(
     results = {**{k: res["pars"][k] for k in free}, **{f"{k}_err": float(e) for k, e in zip(free, err)},
                "grains": len(ubi), "peaks_matched": len(m["index"]), "sigma_sc_px": float(res["sig"][0]),
                "sigma_fc_px": float(res["sig"][1]), "sigma_omega_deg": float(res["sig"][2]),
-               "last_round_moved_sigma": float(res["moved"].max())}  # fmt: skip
+               "last_round_moved_sigma": float(res["moved"].max()), "eigen": res["eigen"],
+               "determined": res["determined"]}  # fmt: skip
     if ok.any():
         results["strain_left_hydrostatic"] = parts["mean_hydrostatic"]
         results["strain_left_deviatoric_max"] = float(np.abs(parts["mean_deviatoric"]).max())
@@ -619,6 +630,7 @@ def stage_rings(
         g.attrs["lattice_scale"] = 1.0
         h["free"] = np.array(free, dtype="S")
         h["cov"] = res["cov"]
+        _write_eigen(h["cov"], res)
         h["tth"], h["used"] = end["tth"], end["used"]
         h["offset_start"], h["offset"], h["intensity"] = start, end["offset"], end["intensity"]
         h["offset"].attrs["eta_edges_deg"] = np.linspace(-180.0, 180.0, n_eta + 1)
@@ -632,7 +644,8 @@ def stage_rings(
                 c["centres"], c["sharpness"] = lv["centres"], lv["sharpness"]
             g["distance"], g["score"] = dist["distance"], dist["score"]
     write_results(out, {**{k: res["pars"][k] for k in free}, **{f"{k}_err": float(e) for k, e in zip(free, err)},
-                        "rms_deg": res["rms"], "n_sectors": res["n_sectors"]})  # fmt: skip
+                        "rms_deg": res["rms"], "n_sectors": res["n_sectors"], "eigen": res["eigen"],
+                        "determined": res["determined"]})  # fmt: skip
     log(f"-> {out}")
     write_log(out, lines)
     return out
@@ -664,8 +677,8 @@ def stage_detector(
     range (``max_rate``), or, for an integrating detector, whose predicted brightest cell is below ``max_value``; the
     second is the result. :func:`write_params` writes it into the parameter file. Both covariances are reported: the
     model-based one and the sandwich over spots (:func:`anri.calib.detector.sandwich`), robust to correlated pixels;
-    and the correlation matrix's smallest eigenvalue, below :data:`anri.calib.detector.EIGEN_MIN` a combination the
-    data do not determine (:func:`anri.calib.detector.least_determined`).
+    and the correlation matrix's smallest eigenvalue, below :data:`anri.maths.utils.EIGEN_ZERO` a combination the
+    data do not determine, below :data:`anri.maths.utils.EIGEN_MIN` one they determine weakly (:func:`anri.maths.utils.least_determined`).
 
     Parameters
     ----------
@@ -726,7 +739,7 @@ def stage_detector(
     str
         The file written: the fits ("fit" the result, "fit_all" every spot: attributes of :data:`anri.calib.detector.SHARED`,
         their standard errors, model-based and robust, the likelihood, the correlation matrix's smallest eigenvalue
-        ("eigen", "eigen_vector", "eigen_names", "determined") and, with "quasi", the variance given; "correlation" and "correlation_robust" datasets), each spot ("spots": hkl, branch, omega, group,
+        ("eigen", "eigen_vector", "eigen_names", "determined", "weak") and, with "quasi", the variance given; "correlation" and "correlation_robust" datasets), each spot ("spots": hkl, branch, omega, group,
         "rate" (counts / s) or "peak" (ADU), the prediction against the linear range, use, the fit's parameters, in
         the frames' units) and the windows ("windows/<group>": counts, good, lam, in the frames' units)
     """
@@ -1019,7 +1032,7 @@ def stage_detector(
             gg.attrs["stop"], gg.attrs["decrement"], gg.attrs["rounding"] = r["stop"], r["decrement"], r["rounding"]
             gg.attrs["decrement_all"] = r["decrement_all"]
             gg.attrs["step_left"] = np.array(list(r["step_left"].values()))  # standard errors, in the order of names
-            gg.attrs["eigen"], gg.attrs["determined"] = r["eigen"], r["determined"]
+            gg.attrs["eigen"], gg.attrs["determined"], gg.attrs["weak"] = r["eigen"], r["determined"], r["weak"]
             gg.attrs["eigen_names"] = list(r["eigen_vector"])  # the fitted parameters
             gg.attrs["eigen_vector"] = np.array(list(r["eigen_vector"].values()))
             gg["correlation"], gg["correlation_robust"] = r["correlation"], r["correlation_robust"]

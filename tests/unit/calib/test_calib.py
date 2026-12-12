@@ -84,6 +84,7 @@ class TestCalibrateGrains(unittest.TestCase):
         # the convention: the last height is minus the others' sum, so the mean is zero to the sum's rounding
         self.assertLessEqual(abs(float(res["t"][:, 2].mean())), len(t_true) * EPS * np.abs(res["t"][:, 2]).max())
         self.assertGreater(len(res["matched"]["index"]), 0.9 * len(peaks["sc"]))
+        self.assertTrue(res["determined"])  # cal-rot-determines
 
     def test_one_crystal_held_height(self):
         """One crystal in a narrow beam (the silicon cube): its height held at 0, its place across the axis fitted."""
@@ -96,6 +97,7 @@ class TestCalibrateGrains(unittest.TestCase):
             self.assertLess(abs(res["pars"][k] - true[k]), 5 * e, k)
         np.testing.assert_allclose(res["t"][0, :2], t_true[0, :2], atol=_centre_tol(res["matched"]["orient"], 1))
         self.assertEqual(float(res["t"][0, 2]), 0.0)
+        self.assertTrue(res["determined"])  # cal-rot-determines: one crystal, its height held
 
 
 class TestCalibrate(unittest.TestCase):
@@ -116,6 +118,7 @@ class TestCalibrate(unittest.TestCase):
         err = np.sqrt(np.diag(res["cov"]))
         for k, e in zip(FREE, err):  # the wavelength among them
             self.assertLess(abs(res["pars"][k] - true[k]), 5 * e, k)
+        self.assertTrue(res["determined"])
 
         st = fit.strain_left(peaks, res["matched"], res["ubi"], B, res["pars"], res["sig"], log=lambda _: None)
         # a peak measures strain along its g to d(2theta) / (2 tan theta), with d(2theta) = NOISE x pixel / distance;
