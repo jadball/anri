@@ -4,7 +4,7 @@ The kinds are pyFAI's NexusDetector corners, EDF maps (ImageD11's ``e2dx``, ``e2
 and Fit2D's splines.
 
 A detector table points to its file (``[detector.<name>.spatial]``: ``kind``, ``file``, and ``centre_offset`` for a
-corner file); :func:`read` reads it. The maps are (dx, dy) [n_slow, n_fast] in pixels: raw pixel (s, f) is at
+corner file, with pyFAI's ``orientation`` for one in a flipped frame); :func:`read` reads it. The maps are (dx, dy) [n_slow, n_fast] in pixels: raw pixel (s, f) is at
 (s + dy, f + dx) on the ideal detector, zero where undistorted.
 """
 
@@ -16,6 +16,8 @@ import h5py
 import numpy as np
 
 KINDS = ("nexus", "edf", "spline")
+# pyFAI's orientations: whether each flips (slow, fast) (par-pyfai)
+FLIPS = {1: (True, True), 2: (True, False), 3: (False, False), 4: (False, True)}
 _CHECK = 0.25  # pixels: the largest distance of a corner file's mean offset from its stated centre_offset
 
 
@@ -27,7 +29,9 @@ def read(table: dict, folder: str = "", shape: tuple | None = None, check: bool 
     table
         ``kind`` ("nexus", "edf" or "spline"), ``file`` (a path, or for "edf" the paths of dx then dy) and, for
         "nexus", ``centre_offset`` (pixels: 0.5 in pyFAI's convention, 0 in ID11's files) and optionally ``group``
-        (the detector's group in the file; default the only one with pixel corners)
+        (the detector's group in the file; default the only one with pixel corners) and ``orientation`` (pyFAI's, 1
+        to 4: the file is in that orientation's frame, :eq:`par-pyfai-oriented`; without it a file of a flipped
+        orientation is refused)
     folder
         The folder relative paths are taken from (the TOML file's)
     shape
@@ -66,7 +70,7 @@ def read(table: dict, folder: str = "", shape: tuple | None = None, check: bool 
         if "centre_offset" not in table:
             msg = "a nexus distortion file needs its centre_offset (0.5 in pyFAI's convention, 0 in ID11's): never guessed"
             raise KeyError(msg)
-        dx, dy = _corners(paths[0], float(table["centre_offset"]), table.get("group"), check)
+        dx, dy = _corners(paths[0], float(table["centre_offset"]), table.get("group"), check, table.get("orientation"))
     else:
         dx, dy = _spline(paths[0], shape)
     if shape is not None and dx.shape != tuple(shape):
@@ -80,8 +84,9 @@ def _corner_mean(c: np.ndarray) -> np.ndarray:
     return (c[:-1, :-1] + c[1:, :-1] + c[:-1, 1:] + c[1:, 1:]) / 4
 
 
-def _corners(path: str, offset: float, group: str | None, check: bool) -> tuple[np.ndarray, np.ndarray]:
-    """Return the maps of a NexusDetector file's pixel corners (:eq:`par-spatial`, nexus)."""
+def _corners(path: str, offset: float, group: str | None, check: bool,
+             orientation: int | None = None) -> tuple[np.ndarray, np.ndarray]:  # fmt: skip
+    """Return the maps of a NexusDetector file's pixel corners (:eq:`par-spatial`, nexus; :eq:`par-pyfai-oriented`)."""
     with h5py.File(path, "r") as h:
         if group is None:
             found: list = []
@@ -91,15 +96,16 @@ def _corners(path: str, offset: float, group: str | None, check: bool) -> tuple[
                 raise ValueError(msg)
             group = found[0]
         g = h[group]
-        orientation = int(g["orientation"][()]) if "orientation" in g else 3
-        if orientation not in (0, 3):
-            msg = (f"{path}: corners for orientation {orientation}, which pyFAI flips twice (the theory page, "
-                   "'Distortion, then the flip'): only orientation 3 is read")  # fmt: skip
+        own = int(g["orientation"][()]) if "orientation" in g else 3
+        if orientation is None and own not in (0, 3):
+            msg = (f"{path}: corners for orientation {own}, in pyFAI's flipped frame (the theory page, 'Distortion, "
+                   "then the flip'): give the pointer's orientation (a PONI file's), or ImageD11's reading is wrong")  # fmt: skip
             raise ValueError(msg)
+        flip = FLIPS[int(orientation) if orientation is not None else (own or 3)]
         p1, p2 = (float(x) for x in g["pixel_size"][()])
         corners = g["pixel_corners"][()]  # [n_slow, n_fast, 4 corners, (z, t1, t2)], metres
     s, f = np.mgrid[0 : corners.shape[0], 0 : corners.shape[1]]
-    cy = corners[:, :, :, 1].astype(np.float64).mean(2) / p1 - s
+    cy = corners[:, :, :, 1].astype(np.float64).mean(2) / p1 - s  # indexed by pyFAI's d', along d'
     cx = corners[:, :, :, 2].astype(np.float64).mean(2) / p2 - f
     if check:  # refuse a file of the other convention: its mean near the other offset, not the stated one
         other = 0.5 - offset if offset in (0.0, 0.5) else None
@@ -109,7 +115,12 @@ def _corners(path: str, offset: float, group: str | None, check: bool) -> tuple[
                 why = f", near the other convention's {other}" if other is not None else ""
                 msg = f"{path}: the corners' mean offset along {name} is {mean:.3f} pixels{why}, not near the stated {offset}"
                 raise ValueError(msg)
-    return (cx - offset).astype(np.float32), (cy - offset).astype(np.float32)
+    dy, dx = cy - offset, cx - offset
+    if flip[0]:  # raw pixel d holds d' = N - 1 - d's map, its sign reversed along the flipped axis
+        dy, dx = -dy[::-1], dx[::-1]
+    if flip[1]:
+        dy, dx = dy[:, ::-1], -dx[:, ::-1]
+    return dx.astype(np.float32), dy.astype(np.float32)
 
 
 def _floats(lines: list, start: int, n: int) -> tuple[list, int]:

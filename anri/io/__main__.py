@@ -2,13 +2,15 @@
 
 ``import`` writes an anri parameter file (TOML) from ImageD11's ``pars.json`` or ``.par`` (and its DataSet's
 distortion files, mask and y0); ``export`` writes ImageD11's ``pars.json`` and ``.par`` files from an anri parameter
-file (``docs/source/theory/parameters.rst``, "ImageD11's parameters").
+file (``docs/source/theory/parameters.rst``, "ImageD11's parameters"); ``poni`` writes pyFAI's PONI file, and its
+distortion as a corner file beside it ("Writing a PONI file").
 
 Examples
 --------
     python -m anri.io import pars.json --length-unit um --detector eiger --instrument ESRF_ID11_TDXRD
         --omega diffrz --dty diffty --dataset S1_slice0_dataset.h5 --out block3.toml
     python -m anri.io export block3.toml --length-unit um --out pars/
+    python -m anri.io poni block3.toml --out eiger.poni
 """
 
 from __future__ import annotations
@@ -40,6 +42,10 @@ def parser() -> argparse.ArgumentParser:
     e.add_argument("--detector", help="the detector to write (default: the only one)")
     e.add_argument("--wavelength-unit", default="angstrom", help="the unit to write the wavelength in")
     e.add_argument("--out", required=True, help="the folder to write pars.json and the .par files in")
+    w = sub.add_parser("poni", help="an anri parameter file to pyFAI's PONI file (and its corner file)")
+    w.add_argument("params", help="the anri parameter file")
+    w.add_argument("--detector", help="the detector to write (default: the only one)")
+    w.add_argument("--out", required=True, help="the PONI file to write; a distortion map goes to <stem>_corners.h5")
     return p
 
 
@@ -71,6 +77,15 @@ def main(argv: list[str] | None = None) -> None:
         with open(args.out, "w", encoding="utf-8") as f:
             f.write(params.dumps_tables(params.relative(tables, folder), head))
         print(args.out)
+    elif args.command == "poni":
+        from anri.io import pyfai
+
+        tables = params.load(args.params)["tables"]
+        name, _ = params.detector(tables, args.detector)
+        try:
+            print(pyfai.write_poni(tables, name, args.out))
+        except FileExistsError as e:
+            raise SystemExit(f"{e}") from None
     else:
         print(imaged11.export_file(args.params, args.out, args.length_unit, args.detector, args.wavelength_unit))
 

@@ -16,6 +16,7 @@ the stage keeps the spots inside the counter's linear range.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
 
 import jax
@@ -340,18 +341,21 @@ def sandwich(g: np.ndarray, F: np.ndarray, n_shared: int) -> np.ndarray:
     return Sinv @ (u.T @ u) @ Sinv
 
 
-# the shared values a fit may hold, by name ("size": a box crystal's edges, det-box)
-HOLD = ("bandwidth", "convergence", "psf", "size")
+# the shared values a fit may hold, by name ("size": a box crystal's edges, det-box; "length": every knot's chord)
+HOLD = ("bandwidth", "convergence", "psf", "size", "length")
 
 
-def hold_rows(name: str, halo: bool = False, box: bool = False, blur: bool = False) -> tuple:
+def hold_rows(name: str, halo: bool = False, box: bool = False, blur: bool = False, knots: int = 0) -> tuple:
     """Return the rows of theta (:func:`shared_names`' order) of a held value of :data:`HOLD`."""
     o = 3 + len(psf_names(halo, blur))
     rows = {"bandwidth": (0,), "convergence": (1, 2), "psf": tuple(range(3, o))}
     if box:
         rows["size"] = (o + 3, o + 4, o + 5)
+    else:
+        rows["length"] = tuple(range(o, o + knots))
     if name not in rows:
-        msg = f"hold {name!r}: of {sorted(rows)}" + ("" if box else " (size: a box crystal's edges only)")
+        msg = f"hold {name!r}: of {sorted(rows)}" + (" (length: a chord's knots only)" if box else
+                                                     " (size: a box crystal's edges only)")
         raise ValueError(msg)
     return rows[name]
 
@@ -367,7 +371,8 @@ def parametrisation(n_shared: int, one_convergence: bool = False, hold: tuple = 
     if one_convergence:
         P[2, 1] = 1.0
         P = np.delete(P, 2, axis=1)
-    rows = [i for h in hold for i in hold_rows(h, halo, box, blur)]
+    knots = 0 if box else n_shared - 3 - len(psf_names(halo, blur))
+    rows = [i for h in hold for i in hold_rows(h, halo, box, blur, knots)]
     return P[:, ~np.any(P[rows] != 0, axis=0)] if rows else P
 
 
@@ -422,8 +427,10 @@ def fit_spots(groups: list, crystal: dict, geom: dict, row: dict, det_shape: tup
         whole-beam spread when a round lens is filled alike in both (theory page, detector: "What the fit
         determines, and what it must be given")
     hold
-        Shared values held at their starts, of :data:`HOLD` ("bandwidth", "convergence", "psf", and with ``box``
-        "size", the crystal's edges at their start): fitted on another rotation, or known (theory page, parameters: "Partners and held values"); their standard errors are 0
+        Shared values held at their starts, of :data:`HOLD`: "bandwidth", "convergence", "psf" (fitted on another
+        rotation: theory page, parameters, "Partners and held values"), with ``box`` "size" (the crystal's edges at
+        their start), without it "length" (the chord at every knot, at ``start["length"]``: theory page, detector,
+        "The detector stage"); their standard errors are 0
     max_iter, log
         Fisher-scoring iterations of the joint fit (each one forward Jacobian of every window), after a warm start of
         each spot's own parameters (at most :data:`WARM_ITER`); progress messages
@@ -488,8 +495,7 @@ def fit_spots(groups: list, crystal: dict, geom: dict, row: dict, det_shape: tup
                        *([0.0, 0.0, 0.0, *np.log(np.broadcast_to(start["length"], (3,)))] if box
                          else np.log(np.broadcast_to(start["length"], (knots,))))])  # fmt: skip
     n_shared = len(theta0)
-    unknown = set(hold) - set(HOLD) - (set() if box else {"size"})
-    unknown |= set() if box else set(hold) & {"size"}
+    unknown = (set(hold) - set(HOLD)) | (set(hold) & ({"length"} if box else {"size"}))
     if unknown or (one_convergence and "convergence" in hold):
         msg = f"hold: {sorted(unknown)} not of {sorted(HOLD)}" if unknown else "one_convergence with the convergence held"
         raise ValueError(msg)
@@ -695,6 +701,33 @@ def peak_rate(lam: np.ndarray, background: np.ndarray, sig_omega: np.ndarray, ex
     C = np.nanmax(np.nansum(lam - background[:, None, None, None], 1), (1, 2))
     sig_t = np.asarray(sig_omega) * exposure / step
     return C / (np.sqrt(2 * np.pi) * sig_t)
+
+
+def quasi_continuous(mode: str | None) -> bool | None:
+    """Whether a filling mode is quasi-continuous for a photon counter (theory page, detector: "The detector stage").
+
+    Uniform, 7/8+1 and the 28 x 12 + 1 hybrid (bunches 2.84 ns apart in their trains): True. The 16- and 4-bunch
+    modes, where a pixel counts at most once per bunch: False. Anything else, or None (not recorded): None, unknown.
+    """
+    if mode is None:
+        return None
+    m = re.sub(r"\s+", " ", mode.lower().replace("\u00d7", "x"))
+    if re.search(r"\b(4|16)[ -]?bunch", m):
+        return False
+    if "uniform" in m or "7/8" in m or "hybrid" in m or re.search(r"\b28 ?x ?12\b", m):
+        return True
+    return None
+
+
+def below_rate(rate: np.ndarray, max_rate: float) -> tuple:
+    """Choose the spots the detector stage fits again: those with a prediction (:eq:`det-rate`) below max_rate.
+
+    Returns ``(use, none)``: ``use`` the spots whose predicted rate is positive, finite and below ``max_rate``,
+    ``none`` those with no prediction (the model leaves the window dark: a rate at or below zero, or not finite).
+    """
+    rate = np.asarray(rate, float)
+    none = ~(np.isfinite(rate) & (rate > 0))
+    return ~none & (rate < max_rate), none
 
 
 def omega_spread(ubi: np.ndarray, centre: np.ndarray, hkl: np.ndarray, branch: np.ndarray, geom: dict, dty: float,

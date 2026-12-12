@@ -19,8 +19,10 @@ from functools import partial
 import jax
 import jax.numpy as jnp
 import numpy as np
+from jax.sharding import Mesh, NamedSharding, PartitionSpec
 from jax.typing import ArrayLike
 
+import anri.utils
 from anri.geom.scan import dty_to_row
 from anri.maths.utils import float64
 
@@ -185,10 +187,35 @@ def spline_basis(t0: float, n_t: int, h: float, knot: float) -> np.ndarray:
 
 
 def _running_median(r: jax.Array, half: int) -> jax.Array:
-    """[n, T] each bin's median of r (NaN: no value) over +-half bins; NaN where the window holds no value."""
-    T = r.shape[1]
-    rp = jnp.pad(r, ((0, 0), (half, half)), constant_values=jnp.nan)
-    return jnp.nanmedian(jnp.stack([rp[:, i : i + T] for i in range(2 * half + 1)], 2), 2)
+    """[n, T] each bin's median of r (NaN: no value) over +-half bins; NaN where the window holds no value.
+
+    The same values as ``nanmedian`` over the stacked windows, bit for bit, without sorting each window: each row's
+    window is kept sorted (NaN as +inf, at the end) along a scan over the bins, the value leaving removed and the one
+    entering inserted, so a step is a few passes over 2 half + 1 values rather than a sort of them.
+    """
+    n, T = r.shape
+    W = 2 * half + 1
+    x = jnp.pad(jnp.where(jnp.isnan(r), jnp.inf, r), ((0, 0), (half, half + 1)), constant_values=jnp.inf)
+    j = jnp.arange(W)
+    end = jnp.full((n, 1), jnp.inf, r.dtype)
+
+    def median(s: jax.Array) -> jax.Array:
+        c = jnp.sum(jnp.isfinite(s), -1)
+        lo = jnp.take_along_axis(s, jnp.maximum((c - 1) // 2, 0)[:, None], -1)[:, 0]
+        hi = jnp.take_along_axis(s, (c // 2)[:, None], -1)[:, 0]
+        return jnp.where(c > 0, lo + (hi - lo) * 0.5, jnp.nan)  # nanmedian's own arithmetic
+
+    def step(s: jax.Array, i: jax.Array) -> tuple:
+        leave, enter = x[:, i], x[:, i + W]
+        pos = jnp.argmax(s == leave[:, None], -1)[:, None]
+        s = jnp.where(j < pos, s, jnp.concatenate([s[:, 1:], end], 1))
+        k = jnp.sum(s < enter[:, None], -1)[:, None]
+        s = jnp.where(j < k, s, jnp.where(j == k, enter[:, None], jnp.concatenate([s[:, :1], s[:, :-1]], 1)))
+        return s, median(s)
+
+    s0 = jnp.sort(x[:, :W], -1)
+    _, m = jax.lax.scan(step, s0, jnp.arange(T - 1))
+    return jnp.concatenate([median(s0)[:, None], m.T], 1)
 
 
 @partial(jax.jit, static_argnames=("grow", "half"))
@@ -217,7 +244,8 @@ def _fit_chunk(P: jax.Array, N: jax.Array, Bm: jax.Array, w: jax.Array, base: ja
 
 
 def fit_profiles(P: ArrayLike, N: ArrayLike, Bm: np.ndarray, w: ArrayLike, base: np.ndarray, grow: int, half: int,
-                 rel: float, z: float = BG_Z, chunk: int = FIT_CHUNK) -> dict:  # fmt: skip
+                 rel: float, z: float = BG_Z, chunk: int = FIT_CHUNK, mesh: Mesh | None = None,
+                 log: Callable | None = None) -> dict:  # fmt: skip
     """Fit each 2theta profile's background, lines excluded by width (:eq:`raw-profile-fit`).
 
     A bin is a line when it stands above the running median of the rate (over +-``half`` bins, off ``base``) by
@@ -244,6 +272,14 @@ def fit_profiles(P: ArrayLike, N: ArrayLike, Bm: np.ndarray, w: ArrayLike, base:
         The background's relative scatter from bin to bin beyond Poisson (:func:`profile_scatter`)
     z
         The threshold, in standard deviations
+    chunk
+        Profiles per call (one compile), rounded up to a multiple of the devices
+    mesh
+        The devices a chunk's profiles are split over (default :func:`anri.utils.mesh`: every device). The profiles
+        are independent: another mesh or chunk finds the same lines and keeps the same bins, and its coefficients
+        agree to float32 rounding (each program's shape can sum in another order).
+    log
+        Progress, about every 10% of the chunks
 
     Returns
     -------
@@ -254,23 +290,33 @@ def fit_profiles(P: ArrayLike, N: ArrayLike, Bm: np.ndarray, w: ArrayLike, base:
     P = np.asarray(P, np.float32)
     n, T = P.shape
     Nf, wf = np.asarray(N, np.float32), np.asarray(w, np.float32)
-    per = Nf.ndim == 2
-    Bj, base_j = jnp.asarray(Bm, jnp.float32), jnp.asarray(base)
-    chunk = min(chunk, n)
+    mesh = anri.utils.mesh() if mesh is None else mesh
+    nd = mesh.size
+    rows, rep = NamedSharding(mesh, PartitionSpec("d")), NamedSharding(mesh, PartitionSpec())
+    Bj, base_j = jax.device_put(jnp.asarray(Bm, jnp.float32), rep), jax.device_put(jnp.asarray(base), rep)
+    chunk = -(-min(chunk, n) // nd) * nd  # each device the same share of every chunk
+    n_chunks = -(-n // chunk)
+    every = max(1, n_chunks // 10)
+    t0 = time.perf_counter()
     outs = []
-    for s in range(0, n, chunk):
+    for i, s in enumerate(range(0, n, chunk)):
         m = min(chunk, n - s)
 
         def pad(a: np.ndarray, m: int = m, s: int = s) -> jax.Array:
             b = np.zeros((chunk, T), np.float32)
             b[:m] = a[s : s + m]
-            return jnp.asarray(b)
+            return jax.device_put(b, rows)
 
-        Nc = pad(Nf) if per else jnp.asarray(Nf)
-        wc = pad(wf) if wf.ndim == 2 else jnp.asarray(wf)
-        r = _fit_chunk(pad(P), Nc, Bj, wc, base_j, float(z), float(rel), int(grow), int(half))
-        outs.append([np.asarray(x)[:m] for x in r])
-    coef, empty, kept, lines = (np.concatenate([o[i] for o in outs]) for i in range(4))
+        Nc = pad(Nf) if Nf.ndim == 2 else jax.device_put(Nf, rep)
+        wc = pad(wf) if wf.ndim == 2 else jax.device_put(wf, rep)
+        outs.append((m, _fit_chunk(pad(P), Nc, Bj, wc, base_j, float(z), float(rel), int(grow), int(half))))
+        if i >= 2:  # at most three chunks in flight: the next is copied while one runs, and the inputs stay small
+            jax.block_until_ready(outs[i - 2][1])
+        if log is not None and n_chunks > 1 and ((i + 1) % every == 0 or i + 1 == n_chunks):
+            jax.block_until_ready(outs[-1][1])
+            log(f"background fit: {i + 1} of {n_chunks} chunks of {chunk} profiles on {nd} devices, "
+                f"{time.perf_counter() - t0:.0f} s")  # fmt: skip
+    coef, empty, kept, lines = (np.concatenate([np.asarray(r[k])[:m] for m, r in outs]) for k in range(4))
     return {"coef": coef, "empty": empty, "kept": kept, "lines": lines}
 
 
@@ -524,7 +570,7 @@ def raw_histograms(
                 detector=detector, saturation=saturation)  # fmt: skip
 
     t1 = time.perf_counter()
-    fit = fit_profiles(P, N_t, Bm, w_t, base, grow, half, rel)
+    fit = fit_profiles(P, N_t, Bm, w_t, base, grow, half, rel, log=log)
     bad = np.flatnonzero(fit["empty"])
     if len(bad):  # a spline without data in a frame: the mean profile, scaled by one amplitude, instead
         amp = fit_profiles(P[bad], N_t, lbar[:, None], w_t, base, grow, half, rel)

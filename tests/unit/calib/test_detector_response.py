@@ -5,6 +5,7 @@ outside the unit tests (its compile alone takes minutes).
 """
 
 import unittest
+from unittest import mock
 
 import jax
 import numpy as np
@@ -101,6 +102,24 @@ class TestRate(unittest.TestCase):
         rate = detector.peak_rate(lam, np.array([1.0]), np.array([0.01]), 0.002, 0.05)
         np.testing.assert_allclose(float(rate[0]), 40.0 / (np.sqrt(2 * np.pi) * 0.01 * 0.002 / 0.05), rtol=4 * np.finfo(float).eps)
 
+    def test_dark_model_has_no_rate(self):
+        """det-rate: a spot whose model is at its background (rate 0), below it or not finite is left out, not used."""
+        rate = np.array([1e6, 2e7, 0.0, -3.0, np.nan, np.inf])
+        use, none = detector.below_rate(rate, 1e7)
+        np.testing.assert_array_equal(use, [True, False, False, False, False, False])
+        np.testing.assert_array_equal(none, [False, False, True, True, True, True])
+
+
+class TestFillingMode(unittest.TestCase):
+    def test_quasi_continuous(self):
+        """Uniform, 7/8+1 and hybrid modes are quasi-continuous; 16- and 4-bunch are not; anything else is unknown."""
+        for mode in ("Uniform", "7/8+1", "7/8 multibunch", "28\u00d712+1", "28 x 12 + 1 hybrid", "Hybrid"):
+            self.assertIs(detector.quasi_continuous(mode), True, mode)
+        for mode in ("16 bunch", "16-bunch", "4 bunch", "4bunch", "4 Bunch"):
+            self.assertIs(detector.quasi_continuous(mode), False, mode)
+        for mode in (None, "", "single bunch", "Delivery"):
+            self.assertIsNone(detector.quasi_continuous(mode), mode)
+
 
 class TestOmegaSpread(unittest.TestCase):
     def test_spread_grows_with_the_bandwidth(self):
@@ -122,7 +141,8 @@ class TestHold(unittest.TestCase):
         n = len(detector.SHARED) - 1 + 3  # the six spreads and three knots
         P = detector.parametrisation(n)
         np.testing.assert_array_equal(P, np.eye(n))
-        for hold, rows in (({"psf", "bandwidth"}, [0, 3, 4, 5]), ({"convergence"}, [1, 2])):
+        for hold, rows in (({"psf", "bandwidth"}, [0, 3, 4, 5]), ({"convergence"}, [1, 2]), ({"length"}, [6, 7, 8]),
+                           ({"psf", "bandwidth", "length"}, [0, 3, 4, 5, 6, 7, 8])):
             P = detector.parametrisation(n, hold=tuple(sorted(hold)))
             self.assertEqual(P.shape, (n, n - len(rows)))
             np.testing.assert_array_equal(P[rows], 0.0)
@@ -248,3 +268,57 @@ class TestTaper(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def _program_case() -> tuple:
+    """A detector fit shaped like the stage's (two groups of windows, a distortion map, one knot), random counts."""
+    from anri.fwd.render import make_row
+
+    ubi, _, _ = simulate()
+    pars, gonio = nscope_pars(PARS)
+    geom = geom_from_pars(pars, gonio, 0.0, 0.0, 0.0, 0.0, 1e4, 1.0, sensor=SENSOR)
+    det = (256, 256)
+    geom["spatial"] = (np.zeros(det, np.float32), np.zeros(det, np.float32))
+    om = np.arange(-180.0, 180.0, 0.25) + 0.125
+    row = make_row(om, np.zeros_like(om))
+    rng = np.random.default_rng(0)
+    groups = []
+    for n, (F, S) in ((10, (5, 7)), (3, (9, 9))):
+        first, r0, c0 = rng.integers(10, 1400, n), rng.integers(20, 200, n), rng.integers(20, 200, n)
+        groups.append({"counts": rng.poisson(3.0, (n, F, S, S)).astype(float), "good": np.ones((n, F, S, S), bool),
+                       "hkl": rng.integers(-4, 5, (n, 3)), "branch": rng.integers(0, 2, n), "omega": om[first + F // 2],
+                       "origin": (first, np.repeat(r0[:, None], F, 1), np.repeat(c0[:, None], F, 1))})  # fmt: skip
+    start = {"bandwidth": 5e-4, "ky": 6e-5, "kz": 6e-5, "core": 0.2, "wing": 1.3, "fraction": 0.1, "length": 100.0}
+    return groups, {"ubi": ubi, "centre": np.zeros(3), "dty": 0.0}, geom, row, det, start
+
+
+class TestProgram(unittest.TestCase):
+    def test_one_compile_and_its_size(self):
+        """The fit's scoring program compiles once for the fit and the refit of fewer spots (those left out are
+        masked), its optimised HLO stays near its recorded size (a program that grows fails here, not on a GPU), and
+        it keeps its fusion barriers (anri.maths.utils.fusion_barrier: without them XLA:GPU's compile took 20 min)."""
+        groups, crystal, geom, row, det, start = _program_case()
+        real_jit, seen = jax.jit, {}
+
+        def spy(f, *a, **k):
+            j = real_jit(f, *a, **k)
+            if getattr(f, "__name__", "") != "_scores":
+                return j
+
+            def call(*args):
+                seen["jit"], seen["args"] = j, args
+                return j(*args)
+
+            return call
+
+        with mock.patch.object(jax, "jit", spy):
+            detector.fit_spots(groups, crystal, geom, row, det, start, knots=1, max_iter=0)
+            fewer = [{**g, "use": np.arange(len(g["hkl"])) % 2 == 0} for g in groups]
+            detector.fit_spots(fewer, crystal, geom, row, det, start, knots=1, max_iter=0)
+        self.assertEqual(seen["jit"]._cache_size(), 1)  # the refit of fewer spots from the same program
+        lowered = seen["jit"].lower(*seen["args"])
+        if getattr(jax.lax, "optimization_barrier", None) is not None:
+            self.assertIn("optimization_barrier", lowered.as_text())
+        size = len(lowered.compile().as_text().splitlines())
+        # recorded on JAX 0.12.1 (CPU): 105,642 lines; another JAX differs, but not by half
+        self.assertLess(size, 160_000, f"the scoring program has grown to {size} lines of optimised HLO")

@@ -1,8 +1,10 @@
-"""Read pyFAI's geometry (PONI files) and detector files as anri's tables (:eq:`par-pyfai`).
+"""Read pyFAI's geometry (PONI files) and detector files as anri's tables, and write them back.
+
+Reading is :eq:`par-pyfai`, writing :eq:`par-pyfai-write`.
 
 pyFAI itself is needed only for a PONI file naming one of pyFAI's own detector classes without its pixel sizes and
-shape; a generic ``Detector``, a ``NexusDetector`` file and a spline are read here. A distortion file is not read: the
-detector's table points to it (:func:`anri.io.spatial.read`).
+shape; a generic ``Detector``, a ``NexusDetector`` file and a spline are read here, and written without pyFAI. A
+distortion file is not read on import: the detector's table points to it (:func:`anri.io.spatial.read`).
 """
 
 from __future__ import annotations
@@ -17,9 +19,12 @@ import numpy as np
 
 from anri.geom import detector as _detector
 from anri.io import params as _params
+from anri.io.spatial import FLIPS as _FLIPS  # the orientations' flips of (slow, fast): par-pyfai
+from anri.maths.utils import float64
 
-# the orientations' flips of (slow, fast): par-pyfai
-_FLIPS = {1: (True, True), 2: (True, False), 3: (False, False), 4: (False, True)}
+# pyFAI's (t_1, t_2, t_3) to anri's lab (t_3, -t_2, t_1): par-pyfai's M, its own inverse
+_TO_LAB = np.array([[0.0, 0.0, 1.0], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]])
+_KEYS = ("y_center", "y_size", "tilt_y", "z_center", "z_size", "tilt_z", "tilt_x", "distance", "o11", "o12", "o21", "o22")
 
 
 def read_text(path: str) -> dict:
@@ -113,8 +118,7 @@ def _matrix(r1: float, r2: float, r3: float) -> np.ndarray:
     R1 = np.array([[1.0, 0.0, 0.0], [0.0, c1, s1], [0.0, -s1, c1]])
     R2 = np.array([[c2, 0.0, -s2], [0.0, 1.0, 0.0], [s2, 0.0, c2]])
     R3 = np.array([[c3, -s3, 0.0], [s3, c3, 0.0], [0.0, 0.0, 1.0]])
-    to_lab = np.array([[0.0, 0.0, 1.0], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]])
-    return to_lab @ R3 @ R2 @ R1
+    return _TO_LAB @ R3 @ R2 @ R1
 
 
 def read_poni(path: str, detector: str, centre_offset: float | None = None) -> dict:
@@ -143,9 +147,9 @@ def read_poni(path: str, detector: str, centre_offset: float | None = None) -> d
         msg = f"{path}: unknown orientation {info['orientation']}"
         raise ValueError(msg)
     spatial = info["spatial"]
-    if spatial is not None and info["orientation"] != 3:
-        msg = (f"{path}: a distortion file with orientation {info['orientation']}: pyFAI flips it twice (the "
-               "theory page, 'Distortion, then the flip'); only orientation 3 is read")  # fmt: skip
+    if spatial is not None and spatial["kind"] == "spline" and info["orientation"] != 3:
+        msg = (f"{path}: a spline with orientation {info['orientation']}: only orientation 3 is read (a corner file "
+               "is read in any, in pyFAI's frame: the theory page, 'Distortion, then the flip')")  # fmt: skip
         raise ValueError(msg)
     offset = 0.5  # where pyFAI's pixel d is, less d, in pixels: an undistorted pixel's or a spline's centre
     if spatial is not None and spatial["kind"] == "nexus":
@@ -154,6 +158,7 @@ def read_poni(path: str, detector: str, centre_offset: float | None = None) -> d
                    "pyFAI's convention, 0 in ID11's newSpatial.h5)")  # fmt: skip
             raise ValueError(msg)
         offset = spatial["centre_offset"] = float(centre_offset)
+        spatial["orientation"] = info["orientation"]  # the file is in this orientation's frame (par-pyfai-oriented)
     flip = _FLIPS[info["orientation"]]
     (p1, p2), (n1, n2) = info["pixel"], info["shape"]
     dist = float(poni.get("distance", poni.get("dist")))
@@ -174,3 +179,111 @@ def read_poni(path: str, detector: str, centre_offset: float | None = None) -> d
     if poni.get("wavelength") not in (None, "", "None"):
         tables["beam"] = {"wavelength": _params.quantity(float(poni["wavelength"]) * 1e10, "angstrom", "imported")}
     return tables
+
+
+def write_poni(tables: dict, detector: str, path: str) -> str:
+    """Write one detector of anri's tables as a PONI file (version 2.1), its distortion as pyFAI's corners.
+
+    The inverse of :func:`read_poni` (:eq:`par-pyfai-write`): of the orientations that put the detector in front of
+    the sample, the one that turns least. A detector with a distortion map (``spatial``) becomes a ``NexusDetector``
+    file beside the PONI file, ``<stem>_corners.h5``, in that orientation's frame (:eq:`par-pyfai-oriented`), with
+    pixel centres at d + 1/2 (read it back with ``centre_offset=0.5``), named by its absolute path (pyFAI opens it
+    from the working directory); without one, a generic ``Detector``. Neither file is overwritten.
+
+    Parameters
+    ----------
+    tables
+        ``detector`` (and ``beam.wavelength``, if the file is to give one), its paths absolute, as
+        :func:`anri.io.params.load` or :func:`read_poni` gives them
+    detector
+        The detector table to write
+    path
+        The PONI file to write
+
+    Returns
+    -------
+    str
+        ``path``
+    """
+    from anri.io import spatial
+
+    table = tables["detector"][detector]
+    corner_path = os.path.splitext(os.path.abspath(path))[0] + "_corners.h5"
+    for p in (path, *([corner_path] if table.get("spatial") else [])):
+        if os.path.exists(p):
+            msg = f"{p} exists: not overwritten"
+            raise FileExistsError(msg)
+    pars = _params.detector_pars(table)
+    n1, n2 = (int(x) for x in table["shape"])
+    with float64():
+        tr = _detector.detector_transforms(*[float(pars[k]) for k in _KEYS])
+        s_step, f_step, origin = (np.asarray(v, np.float64) for v in _detector.detector_basis_vectors_lab(*tr))
+    p1, p2 = float(pars["z_size"]) * 1e-6, float(pars["y_size"]) * 1e-6
+    best = None
+    for orientation, flip in _FLIPS.items():
+        sgn = [-1.0 if x else 1.0 for x in flip]
+        e1 = sgn[0] * (_TO_LAB.T @ s_step) / (1e6 * p1)
+        e2 = sgn[1] * (_TO_LAB.T @ f_step) / (1e6 * p2)
+        R = np.stack([e1, e2, np.cross(e1, e2)], 1)
+        u = R.T @ (_TO_LAB.T @ origin) / 1e6
+        if u[2] > 0 and (best is None or np.trace(R) > np.trace(best[1])):
+            best = (orientation, R, u, flip)
+    orientation, R, u, flip = best  # ty: ignore[not-iterable]
+    k = [n - 1.0 if x else 0.0 for n, x in zip((n1, n2), flip)]
+    poni1, poni2, dist = float((k[0] + 0.5) * p1 - u[0]), float((k[1] + 0.5) * p2 - u[1]), float(u[2])
+    r2 = math.asin(max(-1.0, min(1.0, float(R[2, 0]))))
+    r1 = math.atan2(-float(R[2, 1]), float(R[2, 2]))
+    r3 = math.atan2(float(R[1, 0]), float(R[0, 0]))
+    if table.get("spatial"):
+        dx, dy = spatial.read(table["spatial"], shape=(n1, n2))
+        _write_corners(corner_path, detector, dx, dy, (p1, p2), flip, orientation)
+        name, config = "NexusDetector", {"filename": corner_path, "orientation": orientation}
+    else:
+        name, config = "Detector", {"pixel1": p1, "pixel2": p2, "max_shape": [n1, n2], "orientation": orientation}
+    lines = [f"# written by anri from the detector table {detector!r} (par-pyfai-write)",
+             "# Nota: C-Order, 1 refers to the Y axis, 2 to the X axis", "poni_version: 2.1", f"Detector: {name}",
+             f"Detector_config: {json.dumps(config)}", f"Distance: {dist!r}", f"Poni1: {poni1!r}",
+             f"Poni2: {poni2!r}", f"Rot1: {r1!r}", f"Rot2: {r2!r}", f"Rot3: {r3!r}"]  # fmt: skip
+    if "wavelength" in tables.get("beam", {}):
+        lines.append(f"Wavelength: {float(_params.wavelength(tables['beam']['wavelength'], 'angstrom')) * 1e-10!r}")
+    with open(path, "w", encoding="utf-8") as f:
+        f.write("\n".join(lines) + "\n")
+    return path
+
+
+def _write_corners(path: str, name: str, dx: np.ndarray, dy: np.ndarray, pixel: tuple, flip: tuple,
+                   orientation: int) -> None:  # fmt: skip
+    """Write raw maps as a NexusDetector file in an orientation's frame (:eq:`par-pyfai-oriented`), as pyFAI reads it."""
+    import datetime
+
+    n1, n2 = dx.shape
+    s, f = np.mgrid[0:n1, 0:n2].astype(np.float64)
+    u1, u2 = s + dy.astype(np.float64), f + dx.astype(np.float64)  # raw pixels, displaced
+    if flip[0]:  # pyFAI's coordinate along d', stored at d' = N - 1 - d
+        u1, u2 = (n1 - 1.0 - u1)[::-1], u2[::-1]
+    if flip[1]:
+        u1, u2 = u1[:, ::-1], (n2 - 1.0 - u2)[:, ::-1]
+    corners = np.zeros((n1, n2, 4, 3))
+    for c, (a, b) in enumerate(((0, 0), (1, 0), (1, 1), (0, 1))):  # pixel d' spans [u, u + 1]: centre d' + 1/2
+        corners[:, :, c, 1], corners[:, :, c, 2] = (u1 + a) * pixel[0], (u2 + b) * pixel[1]
+    with h5py.File(path, "w") as h:
+        h.attrs["NX_class"], h.attrs["default"] = "NXroot", "entry_0000"
+        e = h.create_group("entry_0000")
+        e.attrs["NX_class"] = "NXentry"
+        e["start_time"] = datetime.datetime.now(datetime.timezone.utc).isoformat()  # pyFAI looks for entries by it
+        e["program_name"] = "anri"
+        sub = e.create_group("pyFAI")
+        sub.attrs["NX_class"] = "NXsubentry"
+        g = sub.create_group(name)
+        g.attrs["NX_class"] = "NXdetector"
+        g["API_VERSION"], g["CORNERS"], g["IS_FLAT"], g["IS_CONTIGUOUS"] = np.bytes_("1.2"), 4, True, False
+        g["binning"], g["force_pixel"] = np.array([1, 1], np.int32), False
+        g["max_shape"] = g["shape"] = np.array([n1, n2], np.int32)
+        g["orientation"] = np.int32(orientation)
+        g["pixel_size"] = np.array(pixel, np.float64)
+        g["pixel_size"].attrs["unit"] = "m"
+        # float32, the only type pyFAI takes; compressed as pyFAI writes it (gzip 9, shuffle, chunks of 1/16 of each
+        # axis per corner and coordinate): ~30 times smaller than raw for a smooth distortion
+        d = g.create_dataset("pixel_corners", data=corners.astype(np.float32), compression="gzip", compression_opts=9,
+                             shuffle=True, chunks=(-(-n1 // 16), -(-n2 // 16), 1, 1))  # fmt: skip
+        d.attrs["interpretation"] = "vertex"

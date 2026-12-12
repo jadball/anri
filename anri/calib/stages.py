@@ -684,7 +684,8 @@ def stage_detector(
         detector")
     max_rate
         A photon counter's linear range, counts / s per pixel (default: the detector's ``max_rate``; one is needed
-        with "poisson")
+        with "poisson"). The detector's is a continuous beam's: where the ring's filling mode is not quasi-continuous,
+        or not recorded (:func:`anri.calib.detector.quasi_continuous`), the stage refuses unless this is given
     max_value
         An integrating detector's linear range, ADU per pixel and frame (default: the detector's ``max_value``; one
         is needed with "quasi"): cells at or above it are censored, and the result fits the spots predicted below it
@@ -706,9 +707,11 @@ def stage_detector(
         Fit one convergence for both directions (ky = kz): where the core and the convergences cannot be told apart
         (few slow spots below ``max_rate``) and the lens is filled alike in both directions
     hold
-        Shared values held at the parameter file's, comma-separated, of "bandwidth", "convergence" and "psf" (e.g.
-        "psf,bandwidth"): fitted on another rotation and shared, such as a second lens's at the same energy (theory
-        page, parameters: the worked example). :func:`write_params` records them as held, with the fits they came from
+        Shared values held, comma-separated, of "bandwidth", "convergence" and "psf" (e.g. "psf,bandwidth"), at the
+        parameter file's: fitted on another rotation and shared, such as a second lens's at the same energy (theory
+        page, parameters: the worked example), which :func:`write_params` records as held, with the fits they came
+        from; and "length", the crystal's path length at every knot held at ``size`` (theory page, detector: "The
+        detector stage"), where the free length stops in a worse optimum
     command, log
         The command line, if run from one (recorded), and progress messages
 
@@ -724,6 +727,7 @@ def stage_detector(
     import anri.io.imaged11 as io
     import anri.io.params as io_params
     from anri.fwd.render import _undistort, make_row
+    from anri.io import bliss
 
     from . import detector
 
@@ -749,6 +753,7 @@ def stage_detector(
     if resp.get("sensor") is None:
         msg = "the detector's sensor (absorption length, thickness) is needed: the fit cannot tell it from the crystal's length"
         raise ValueError(msg)
+    rate_given = max_rate is not None
     quasi = likelihood == "quasi"
     if likelihood not in ("poisson", "quasi"):
         msg = f"likelihood {likelihood!r}: 'poisson' (a photon counter) or 'quasi' (an integrating detector's ADU)"
@@ -814,6 +819,17 @@ def stage_detector(
         exposure = None if quasi else float(  # the rate's time: a photon counter's only
             h[f"{scan.partition('::[')[0]}/instrument/{det_name}/acq_parameters/acq_expo_time"][()])
         det_shape = tuple(h[f"{scan.partition('::[')[0]}/measurement/{det_name}"].shape[1:])
+    # the detector's max_rate is a continuous beam's: a pixel counts at most once per bunch in a pulsed fill mode (a
+    # photon counter's; an integrating detector's max_value is per frame, whatever the fill)
+    fill = bliss.filling_mode(ds["masterfile"], scan)
+    if not quasi and detector.quasi_continuous(fill) is not True:
+        what = (f"the ring's filling mode {fill!r} is not quasi-continuous" if detector.quasi_continuous(fill) is False
+                else f"the ring's filling mode ({fill!r}) is not known to be quasi-continuous")  # fmt: skip
+        if not rate_given:
+            msg = (f"{what}: the detector's max_rate ({max_rate:.3g} counts/s, a continuous beam's) does not apply; give "
+                   "the counter's linear range in this fill mode (--max-rate)")  # fmt: skip
+            raise ValueError(msg)
+        log(f"{what}: max_rate {max_rate:.3g} counts/s as given")
     good_px = io.read_mask(files["mask"]) if files["mask"] else np.ones(det_shape, bool)
     # starts: the parameter file's values where it has them, else a photon counter's (the Eiger's); an integrating
     # detector's light spreads over ~1 pixel or more (its phosphor), from which a start of 0.15 pixel stalls
@@ -938,9 +954,22 @@ def stage_detector(
         s_om = detector.omega_spread(ubi, centre, gr["hkl"], gr["branch"], geom, dty, all_fit["bandwidth"],
                                      all_fit["ky"], all_fit["kz"])  # fmt: skip
         rates.append(detector.peak_rate(res["lam"], res["spots"][:, 1], s_om, float(exposure or 0.0), swept))
-    use = [r < limit for r in rates]
+    cut = [detector.below_rate(r, limit) for r in rates]
+    use = [u for u, _ in cut]
+    no_rate = sum(int(n.sum()) for _, n in cut)
+    # each spot the model leaves dark, on its own: its intensity is free to run away (the rendered shape misses its
+    # window: the start's path length, or an omega offset), and its data may be among the brightest
+    for name, gr, res_g, (_, none) in zip(names, groups, all_fit["groups"], cut):
+        for k in np.flatnonzero(none):
+            data_px = np.max(np.where(gr["good"][k], gr["counts"][k], 0.0))
+            model_px = np.nanmax(res_g["lam"][k] - res_g["spots"][k, 1])
+            log(f"{name} spot {int(gr['index'][k])} hkl {tuple(int(x) for x in gr['hkl'][k])} at omega "
+                f"{float(gr['omega'][k]):.2f}: no {'brightest-cell' if quasi else 'rate'} prediction, the model's "
+                f"brightest cell {model_px:.3g} above its background, intensity {res_g['spots'][k, 0]:.3g}; brightest "
+                f"data pixel {data_px:.0f} {'ADU' if quasi else 'counts'} in a frame")  # fmt: skip
     log(f"predicted {'brightest cells' if quasi else 'peak rates'}: {sum(int(u.sum()) for u in use)} of "
-        f"{sum(len(u) for u in use)} spots below {limit:.3g} {'ADU' if quasi else 'counts/s'}")  # fmt: skip
+        f"{sum(len(u) for u in use)} spots below {limit:.3g} {'ADU' if quasi else 'counts/s'}; {no_rate} left out "
+        "with no prediction (their model leaves the window dark)")  # fmt: skip
     ab2 = all_fit["variance"]
     if quasi and not (ab2[0] > 0 and ab2[0] * float(np.nanmin([np.nanmin(x["lam"]) for x in all_fit["groups"]])) + ab2[1] > 0):
         # V must be positive where the fit runs (det-quasi); a working variance, so the estimates stand without it
@@ -961,7 +990,7 @@ def stage_detector(
                 "spatial_correction": files["spatial_source"], "sensor": list(resp["sensor"]),
                 ("max_value" if quasi else "max_rate"): limit,
                 "exposure": exposure, "step": step, "swept": swept, "frame_ranges": ranges is not None, "dty": dty,
-                "start": start, "hold": list(held), "optics": resp.get("optics"), "box": box,
+                "start": start, "hold": list(held), "filling_mode": fill, "optics": resp.get("optics"), "box": box,
                 **({"box_reach": [float(x) for x in reach], "beam_size": list(resp["size"])} if box else {}),
                 **halo_resolved, **{f"taper_{k}": v for k, v in (taper or {}).items()}}  # fmt: skip
     shared = ("bandwidth", "ky", "kz", *detector.psf_names(halo, blur), *(("rod", "size") if box else ("length",)))
@@ -999,7 +1028,7 @@ def stage_detector(
     write_results(out, {**{k: res[k] for k in shared}, **{f"{k}_se": res[f"{k}_se"] for k in shared},
                         **{f"{k}_se_robust": res[f"{k}_se_robust"] for k in shared},
                         "bandwidth_fwhm": 2.3548 * res["bandwidth"], "n_spots": res["n_spots"],
-                        "n_spots_all": all_fit["n_spots"],
+                        "n_spots_all": all_fit["n_spots"], "n_no_rate": no_rate,
                         **({"variance": list(res["variance"]), "variance_se": list(res["variance_se"])} if quasi else {})})  # fmt: skip
     log(f"bandwidth {2.3548 * res['bandwidth']:.3g} FWHM; convergence ({res['ky']:.3g}, {res['kz']:.3g}) rad; point "
         f"spread core {res['core']:.3f} px, " + (f"blur {res['blur']:.3f} px, " if blur else "") + (f"halo holding {res['fraction']:.3f}" if halo else
@@ -1287,7 +1316,7 @@ def _response_groups(detector_file: str, prov: dict, start: dict, detector: str 
     r = prov["resolved"]
     detector = detector or r.get("detector")
     optics = optics or r.get("optics")
-    hold = list(r.get("hold") or [])
+    hold = [h for h in r.get("hold") or [] if h != "length"]  # the crystal's path length: not a parameter file's
     if detector is None:
         msg = f"the fit started from {r['parfile']}, which names no detector: give the detector's name"
         raise ValueError(msg)
