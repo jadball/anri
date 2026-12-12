@@ -553,8 +553,8 @@ def stage_histogram(
     monitor: str | None = None, monitor_average: str = "frame", dty_source: str = "dataset", frame_dty: bool = True,
     gridstep: int = 1, grid_pad: float = 0.0, saturation: float | None = None, detector_mask: str | None = None, pol_factor: float | None = None,
     intensity: str = INTENSITY[0], bins: tuple = (B_E, B_O), fit_factor: tuple = (R_E, R_O), data: str = "sparse",
-    bg_knot: float = 2.0, workers: int = 8, check: bool = False, command: str | None = None,
-    origin: dict | None = None, log: Callable = print,
+    bg_knot: float = 2.0, workers: int = 8, skip_frames: str | None = None, check: bool = False,
+    command: str | None = None, origin: dict | None = None, log: Callable = print,
 ) -> str:  # fmt: skip
     """Bin an ImageD11 dataset's sparse pixels, or its raw frames, into the indexer's histograms (see :func:`open_dataset`).
 
@@ -635,6 +635,10 @@ def stage_histogram(
         Raw: the background profile's spline knots, this far apart in 2theta (deg)
     workers
         Raw: processes reading (decompressing) the frames
+    skip_frames
+        Raw: a text file of frames not to read (corrupt compressed chunks, which crash the decompressor), one per
+        line, the master file's scan group and the frame's index in it (``56.1 1803``; ``#`` starts a comment).
+        They are left out of both passes and of the exposure, like frames without flux
     check
         Only resolve and log the setup, write nothing, return ""
     command
@@ -669,6 +673,12 @@ def stage_histogram(
     if data not in ("sparse", "raw"):
         msg = f"data {data!r}: 'sparse' or 'raw'"
         raise ValueError(msg)
+    if skip_frames and data != "raw":
+        msg = "skip_frames: only for raw frames (data='raw')"
+        raise ValueError(msg)
+    if skip_frames and not os.path.exists(skip_frames):
+        msg = f"skip_frames: {skip_frames} not found"
+        raise FileNotFoundError(msg)
     if monitor_average not in ("frame", "scan") or (monitor_average == "scan" and not monitor):
         msg = f"monitor_average {monitor_average!r}: 'frame', or 'scan' with a monitor"
         raise ValueError(msg)
@@ -717,7 +727,8 @@ def stage_histogram(
             raise ValueError(msg)
 
         raw = raw_histograms(d, ring_t, good, tth_tol, saturation, monitor, bg_knot, workers, o_s, log,
-                             detector=ds["detector"] or "eiger", monitor_average=monitor_average)  # fmt: skip
+                             detector=ds["detector"] or "eiger", monitor_average=monitor_average,
+                             skip_frames=skip_frames)  # fmt: skip
         ring_off, ring_hw, tol, good = raw["offset"], raw["half_width"], raw["tol"], raw["good"]
     else:
         groups, chunk = d["groups"], d["chunk"]

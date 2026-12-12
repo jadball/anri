@@ -123,6 +123,25 @@ def dataset_frames(ds: dict, bin_dty: np.ndarray, ybinedges: ArrayLike, gridstep
             "omega": om[scan_, index_], "row": row.astype(np.int32)}  # fmt: skip
 
 
+def skipped_frames(fr: dict, path: str, log: Callable) -> np.ndarray:
+    """[frames] True for the frames of ``fr`` listed in the file ``path`` (lines "<scan group> <frame>", # comments)."""
+    listed: dict = {}
+    with open(path) as f:
+        for line in f:
+            w = line.split("#")[0].split()
+            if w:
+                listed.setdefault(w[0], set()).add(int(w[1]))
+    skip = np.zeros(len(fr["frame"]), bool)
+    for g, frames in listed.items():
+        in_g = np.flatnonzero(fr["group"] == g)
+        skip[in_g[np.isin(fr["frame"][in_g], list(frames))]] = True
+    n_listed = sum(len(v) for v in listed.values())
+    names = ", ".join(f"{g} {f}" for g, f in zip(fr["group"][skip], fr["frame"][skip]))
+    log(f"skipped frames: {int(skip.sum())} of the {n_listed} listed in {path} are in the dataset, not read and left "
+        f"out of the exposure: {names}")  # fmt: skip
+    return skip
+
+
 def _tasks(fr: dict, select: np.ndarray, size: int = FRAMES_PER_TASK) -> list:
     """Split the selected frames (indices into ``fr``) into runs of consecutive frames of one group."""
     out, i = [], 0
@@ -396,7 +415,7 @@ def merge_eta(X: np.ndarray, n_r: int, n_e: int, r_e: int) -> np.ndarray:
 def raw_histograms(
     d: dict, ring_t: dict, good: np.ndarray, tth_tol: float | None, saturation: float | None, monitor: str | None,
     bg_knot: float, workers: int, sino_step: float, log: Callable, detector: str = "eiger",
-    monitor_average: str = "frame",
+    monitor_average: str = "frame", skip_frames: str | None = None,
 ) -> dict:  # fmt: skip
     """Both passes over the raw frames of a dataset opened by :func:`anri.index.stages.open_dataset`.
 
@@ -415,6 +434,7 @@ def raw_histograms(
     fr = dataset_frames(ds, bin_dty, ds["ybinedges"], d["gridstep"])
     n_fr = len(fr["frame"])
     log(f"raw frames: {n_fr} in {len(ds['scans'])} DataSet scans, {master}; {workers} reading processes")
+    skip = skipped_frames(fr, skip_frames, log) if skip_frames else np.zeros(n_fr, bool)
 
     t1 = time.perf_counter()
     tth, eta = pixel_tth_eta(geom, shape, d["spatial"])
@@ -444,7 +464,7 @@ def raw_histograms(
     n_f = int(np.ceil((float(used.max()) + 0.5 - lo_f) / PROFILE_STEP))
     fb = np.floor((tth - lo_f) / PROFILE_STEP).astype(np.int64)
     sel_scans = sample_groups(list(range(len(ds["scans"]))))
-    sel = np.flatnonzero(np.isin(fr["scan"], sel_scans))
+    sel = np.flatnonzero(np.isin(fr["scan"], sel_scans) & ~skip)
     m_f = on & (fb >= 0) & (fb < n_f)
     m_q = on & (tb >= 0)
     tables = [_table(np.flatnonzero(m_f), fb[m_f], n_f, False, "counts_unsaturated"),
@@ -567,7 +587,7 @@ def raw_histograms(
             sat_cell.append(c_)
             sat_n.append(outs[3][f_, c_])
 
-    read_frames(master, _tasks(fr, np.arange(n_fr)), tables, workers, put2, log, "pass 2 (every frame)",
+    read_frames(master, _tasks(fr, np.flatnonzero(~skip)), tables, workers, put2, log, "pass 2 (every frame)",
                 detector=detector, saturation=saturation)  # fmt: skip
 
     t1 = time.perf_counter()
@@ -576,6 +596,7 @@ def raw_histograms(
     if len(bad):  # a spline without data in a frame: the mean profile, scaled by one amplitude, instead
         amp = fit_profiles(P[bad], N_t, lbar[:, None], w_t, base, grow, half, rel)
         fit["coef"][bad] = amp["coef"] * np.linalg.lstsq(Bm, lbar, rcond=None)[0][None, :]
+    fit["coef"][skip] = 0.0  # skipped frames: never read (their rows of P are zeros), and left out of the bins below
     log(f"background fits: {n_fr} frames, {time.perf_counter() - t1:.0f} s; a spline without data in "
         f"{fit['empty'].mean() * 100:.2f}% (those: the mean profile scaled); bins of lines per frame "
         f"{np.median(fit['lines']):.0f} (median), bins used {np.median(fit['kept']) * 100:.0f}%")  # fmt: skip
@@ -605,6 +626,10 @@ def raw_histograms(
                 s_[~good_f] = -1
             log(f"monitor {monitor}: flux per frame {mon[good_f].min():.3f} .. {mon[good_f].max():.3f} of the mean, in "
                 f"the model's exposure (data stay counts); {int((~good_f).sum())} frames without flux left out")  # fmt: skip
+    if skip.any():  # skipped frames: out of every bin and of the exposure, as frames without flux
+        for s_ in (seg_lit, seg_fit, seg_s):
+            s_[skip] = -1
+        mon = np.where(skip, 0.0, mon)
 
     t1 = time.perf_counter()
     H_lit = np.zeros((n_o, n_c), np.float32)
