@@ -139,11 +139,14 @@ def read_calib(calib_file: str) -> dict:
         out["err"] = dict(zip(free, np.sqrt(np.diag(h["cov"][()]))))
         out["matched"] = {k: h[f"matched/{k}"][()] for k in h["matched"]}
     scale = float(geometry["lattice_scale"])
+    gonio = read_gonio(calib_file)
+    offsets = {k: gonio["offsets"][k[len(fit.OFFSET) :]] for k in free if k.startswith(fit.OFFSET)}  # the fitted offsets
     out.update(free=free, geometry=geometry, results=p["results"], tols=list(p["options"]["tols"]),
                clip=float(p["options"]["clip"]),
-               start={k: float(p["resolved"][f"start_{k}"]) for k in free},
-               fitted={k: scale if k == "lattice" else float(geometry[k]) for k in free},
-               pars={**fit.base_pars(geometry, read_gonio(calib_file), float(p["resolved"]["y0"])),
+               start={k: float(p["resolved"].get(f"start_{k}", 0.0) if k in offsets else p["resolved"][f"start_{k}"])
+                      for k in free},  # an offset's start: 0 in a file written before the stage recorded it
+               fitted={k: scale if k == "lattice" else float(offsets[k] if k in offsets else geometry[k]) for k in free},
+               pars={**fit.base_pars(geometry, gonio, float(p["resolved"]["y0"])),
                      "lattice": scale})  # fmt: skip
     return out
 

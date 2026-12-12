@@ -145,7 +145,8 @@ class TestFrelon(unittest.TestCase):
     def test_rotation_wedge(self):
         """The axis tilted toward the beam (diffry 0.01 degrees), the start at 0 and every offset offered
         (cal-offsets-select): the wedge is fitted, the other offsets held; the goniometer written holds it, ImageD11's
-        wedge is its (axis_wedge), and params writes it as a block-tier group, the pose its partner."""
+        wedge is its (axis_wedge), and params writes it as a block-tier group, the pose its partner, which loads with the
+        instrument; read_calib reads the offset's start and fitted value."""
         from anri.calib.stages import write_params
 
         wedge = 0.01
@@ -167,6 +168,16 @@ class TestFrelon(unittest.TestCase):
             q = loaded["gonio"]["offsets"]["diffry"]
             self.assertEqual((q["value"], q["unit"], q["source"]), (fitted, "deg", "fitted"))
             self.assertIn("gonio.offsets.diffry", loaded["detector"]["frelon3"]["pose"]["group"]["partners"])
+            # as every indexer stage loads it, with the instrument: the group's record is not a stage
+            gonio = params.load_geometry(path, "ESRF_ID11_TDXRD", "diffrz", "diffty")["gonio"]
+            self.assertEqual(gonio["offsets"]["diffry"], fitted)
+            # the diagnostics read the offset's start (the start file's: none, so 0) and its fitted value
+            from anri.calib import diagnostics
+
+            c = diagnostics.read_calib(out)
+            k = "gonio.offsets.diffry"
+            self.assertEqual((c["start"][k], c["fitted"][k]), (0.0, fitted))
+            self.assertTrue(np.isfinite(diagnostics.residual_trends(c)["rms"]).all())
 
     def test_measured_y0(self):
         """params writes an index fit's measured y0 into the block as minus the dty stage's offset, its error the su;
