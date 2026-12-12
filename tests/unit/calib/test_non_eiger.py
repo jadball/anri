@@ -168,6 +168,30 @@ class TestFrelon(unittest.TestCase):
             self.assertEqual((q["value"], q["unit"], q["source"]), (fitted, "deg", "fitted"))
             self.assertIn("gonio.offsets.diffry", loaded["detector"]["frelon3"]["pose"]["group"]["partners"])
 
+    def test_measured_y0(self):
+        """params writes an index fit's measured y0 into the block as minus the dty stage's offset, its error the su;
+        a fit whose y0 was given is refused."""
+        from anri.calib.stages import write_params
+        from anri.io.provenance import write_gonio, write_provenance
+
+        with tempfile.TemporaryDirectory() as d:
+            start = _write_files(d, TRUE)
+            hist = os.path.join(d, "histogram.h5")
+            with h5py.File(hist, "w") as hf:
+                write_provenance(hf, "histogram", None, {}, {"parfile": start})
+                write_gonio(hf, params.load_geometry(start, "ESRF_ID11_TDXRD", "diffrz", "diffty")["gonio"])
+            fits = {}
+            for source in ("measured", "given"):
+                fits[source] = os.path.join(d, f"fit_{source}.h5")
+                with h5py.File(fits[source], "w") as hf:
+                    write_provenance(hf, "fit", hist, {}, {"y0": DTY + 2.5, "y0_source": source, "y0_measured_err": 0.04})
+            path = write_params(fits["measured"], os.path.join(d, "axis.toml"))
+            q = params.load(path)["tables"]["gonio"]["offsets"]["diffty"]
+            self.assertEqual((q["value"], q["unit"], q["source"], q["su"]), (-(DTY + 2.5), "um", "measured", 0.04))
+            self.assertEqual(params.load_geometry(path, "ESRF_ID11_TDXRD", "diffrz", "diffty")["y0"], DTY + 2.5)
+            with self.assertRaisesRegex(ValueError, "not measured"):
+                write_params(fits["given"], os.path.join(d, "axis2.toml"))
+
     def _rotation(self, d: str, wedge: float = 0.0, free: tuple | None = None) -> tuple:
         """Simulate the rotation (diffry at ``wedge``, degrees) in d and run the rotation stage from a start a little
         off, the wedge at 0: returns its file and log."""

@@ -75,7 +75,8 @@ gives the scan only (frames, motors, sparse files). The geometry comes from an a
 energy, polarisation, spreads), its detector's table (pose, pixel size, o-matrix, distortion `spatial`, `mask`, by
 path and sha256, thresholds) and the stages' offsets `[gonio.offsets]`, the `dty` stage's offset being -y0. Nothing
 of the geometry comes from the DataSet or from ImageD11's files: not its `pars.json`, distortion files, mask or y0 (a
-file with no offset on `dty` has no y0 yet: give the fit's `--y0`, a number or `pairs`). The stages refuse ImageD11's
+file with no offset on `dty` has no y0 yet: the fit measures it, and `python -m anri.calib params <fit.h5> <out.toml>`
+writes it into the block). The stages refuse ImageD11's
 files. Parameter files come in tiers (station, detector, detector at an energy, beam, optics per lens, setup,
 block; [calib](references/calib.md)): experiments with several optics (Si nanolenses and Al CRLs) keep an optics file
 per lens (`[optics.<name>]` convergence) and a setup per beam path, and a block's file names one of each as its bases. Convert ImageD11's files once, the only way in, with `python -m anri.io import pars.json --length-unit um --detector
@@ -146,7 +147,7 @@ index again with its parameter file (`python -m anri.calib params` again).
     [simulate](references/simulate.md) renders one with cells and twins, and `python -m anri.index` reads the
     dataset back; [phantom](references/phantom.md) says how to build one for the microstructure at hand.
     Orientation shifts shrunk towards each grain's mean are path averaging, the failure to look for.
-18. **An input is not a result.** A value a stage took as a default (y0 from the DataSet, the automatic grid step)
+18. **An input is not a result.** A value a stage took as a default (y0 from the parameter file, the automatic grid step)
     is an assumption you made. Say so.
 19. **Report** the files, the command that remakes them (`anri.index.stages.run_command(path)` gives a `run` command
     with every option), the options you chose and the numbers that chose them, and every log line from rule 10.
@@ -176,12 +177,13 @@ import matplotlib.pyplot as plt
 import anri.index as ix
 
 d = ix.stages.load_histogram("S1_slice0_histogram.h5")
-edges = ix.diagnostics.y0_from_edges(d["H"], d["n_rings"], d["scan"])  # rule 7: y0 for the fit
+axis = ix.axis.measure(d["H"], d["n_rings"], d["scan"], 0.1)  # rule 7: y0 (and a full turn's drift) for the fit
 rows = ix.diagnostics.row_profile(d["H"], d["n_rings"], d["scan"])  # rule 11: flux steps -> --monitor
-print("y0 from the sample's edges:", edges["y0"], "DataSet's:", d["prov"]["resolved"].get("y0_dataset"))
+print("y0 measured:", axis["y0"], "from the", axis["source"], axis["warnings"], "parameter file's:",
+      d["prov"]["resolved"].get("y0_dataset"))
 fig = plt.figure(figsize=(13, 4))
 ix.plots.plot_rows(fig, rows)
 fig.savefig("rows.png")  # look at it
 ```
 
-Then `search`, `filter`, `fit --y0 <value>` and onwards, each checked as in [index](references/index.md).
+Then `search`, `filter`, `fit` (`--y0 measure` if the parameter file's y0 is out of date) and onwards, each checked as in [index](references/index.md).

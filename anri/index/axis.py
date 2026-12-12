@@ -1,4 +1,8 @@
-"""The rotation axis and the sample's drift, from Friedel pairs in the histogram.
+"""The rotation axis (y0) and the sample's drift, from the histogram: Friedel pairs over a full turn, else the edges.
+
+:func:`measure` is the one way anri measures y0 (:ref:`theory_indexing`, "The rotation axis and the sample's drift"):
+the pairs' mismatch on a grid (:func:`mismatch`), then the row-by-row fit below from its minimum, and the sample's edges
+(:func:`from_edges`) as a check, or alone over half a turn.
 
 Over a full turn every ray is measured twice: at dty and omega, and at 2 y0 - dty and omega + 180, where each
 reflection's Friedel mate lights (ring, 180 - eta). Row k's twin is the mirrored row k'. Row k really sat at its
@@ -15,6 +19,8 @@ not seen by the pairs; a fit of the map sees it.
 """
 
 from __future__ import annotations
+
+from collections.abc import Callable
 
 import jax
 import jax.numpy as jnp
@@ -247,27 +253,181 @@ def smooth(v: np.ndarray, err: np.ndarray, measured: np.ndarray, window: int) ->
     return out[idx[np.clip(np.searchsorted(idx, np.arange(len(v))), 0, len(idx) - 1)]] if len(idx) else out
 
 
-def measure(H: ArrayLike, n_rings: int, scan: dict, y0: float, etacut: float, window: int = 31,
-            n_sigma: float = 5.0) -> dict:  # fmt: skip
-    """Measure y0 and the drift from the Friedel pairs, check the drift, and smooth it for the fit.
+def mismatch(H: ArrayLike, n_rings: int, scan: dict, etacut: float, min_rows: int | None = None) -> dict:
+    """Return the Friedel pairs' mismatch D at every y0 of the half-step grid (:eq:`idx-y0-mismatch`).
 
-    What the fit's ``y0="pairs"`` and ``drift="pairs"`` use. The check (:func:`roughness`) is on each row's own
-    value; the fit gets the drift smoothed over ``window`` rows (:func:`smooth`): the per-row values are too noisy
-    to apply as they are (on Renk_a of ihma936, 0.05 um per row at 0.2 um steps).
+    At y0 = dty0 + j ystep / 2 row k's mirror is row j - k exactly: no interpolation, and no start. One jitted kernel,
+    mapped over j (:func:`jax.lax.map`). Offsets already known (``scan["ddty"]``) are not taken into account: they
+    move a pair by less than the minimum's width, which the fine fit (:func:`friedel_shifts`) then follows.
+
+    Parameters
+    ----------
+    H, n_rings, scan, etacut
+        As :func:`friedel_shifts`
+    min_rows
+        y0s whose rows with a mirror are fewer than this are left out (NaN); default a quarter of the rows
 
     Returns
     -------
     dict
-        :func:`from_pairs`'s, with "s" and "c" smoothed ("s_row", "c_row": each row's own), "window",
-        "y0_guess" (the trial y0), "shifts" (:func:`friedel_shifts`'s), "roughness" (:func:`roughness`'s, on the
-        rows' own values) and "dty" [n_rows] the rows' nominal dty
+        "y0" [2 n_rows - 1] the grid, "D" (NaN where left out), "rows" (the rows with a mirror at each)
     """
-    shifts = friedel_shifts(H, n_rings, scan, y0, etacut)
-    p = from_pairs(shifts, y0)
+    from .data import scan_bins
+
+    b_e, b_o, n_e, n_o = scan_bins(scan)
+    n_k = scan["n_rows"]
+    half = round(180.0 / b_o)
+    if n_o <= half:
+        msg = f"the scan covers {n_o * b_o:.1f} deg: Friedel pairs need more than half a turn"
+        raise ValueError(msg)
+    if n_e % 2:
+        msg = f"{n_e} eta bins: Friedel pairs need an even number"
+        raise ValueError(msg)
+    eta = -180.0 + (np.arange(n_e) + 0.5) * b_e
+    use = np.flatnonzero(np.abs(np.sin(np.radians(eta))) > etacut)
+    mate = (n_e // 2 - 1 - use) % n_e  # 180 - eta
+    o1 = np.arange(n_o - half)
+    H4 = jnp.asarray(H).reshape(n_rings, n_e, n_o, n_k)
+    A = H4[:, use][:, :, o1]  # [ring, eta, omega, row]
+    P = H4[:, mate][:, :, o1 + half]  # their Friedel mates, the row not yet mirrored
+    js = np.arange(2 * n_k - 1)
+    rows = np.minimum(js, 2 * (n_k - 1) - js) + 1
+
+    @jax.jit
+    def run(A: jax.Array, P: jax.Array, js: jax.Array) -> tuple:
+        k = jnp.arange(n_k)
+
+        def one(j: jax.Array) -> tuple:
+            km = j - k
+            ok = (km >= 0) & (km < n_k)
+            Pm = P[..., jnp.clip(km, 0, n_k - 1)]
+            num = jnp.sum(jnp.where(ok, (A - Pm) ** 2, 0.0))
+            den = jnp.sum(jnp.where(ok, A**2 + Pm**2, 0.0))
+            return num, den
+
+        return jax.lax.map(one, js)
+
+    num, den = (np.asarray(v, np.float64) for v in jax.device_get(run(A, P, jnp.asarray(js, jnp.int32))))
+    keep = (rows >= (max(n_k // 4, 2) if min_rows is None else min_rows)) & (den > 0)
+    D = np.where(keep, num / np.where(den > 0, den, 1.0), np.nan)
+    return {"y0": scan["dty0"] + js * scan["ystep"] / 2, "D": D, "rows": rows}
+
+
+def from_edges(H: ArrayLike, n_rings: int, scan: dict, frac: float = 0.05) -> dict:
+    """Fit y0 to the middle of the sample's projection, between its edges, at every omega.
+
+    A point fixed in the sample traces y0 + b sin(omega) + c cos(omega) in the sinogram, and so does the middle between
+    the first and last rows above frac x the projection's maximum (interpolated between rows). It needs the whole
+    sample within the scan, not a full turn (:ref:`theory_indexing`, "The rotation axis and the sample's drift").
+
+    Returns
+    -------
+    dict
+        "sinogram" [n_o, n_rows] (all rings and eta), "omega", "dty", "middle" [n_o] (NaN where the projection is
+        below 5% of the brightest), "y0", "fit" [n_o] (the fitted curve) and "edge" (the brighter end row's intensity /
+        the brightest row's; above ~0.1 the sample may reach past the scan)
+    """
+    from .data import scan_bins
+
+    _, b_o, n_e, n_o = scan_bins(scan)
+    nk, step = scan["n_rows"], scan["ystep"]
+    sino = np.asarray(H).reshape(n_rings, n_e, n_o, nk).sum((0, 1))  # [omega, row]
+    dty_c = scan["dty0"] + np.arange(nk) * step
+    om_c = scan["om0"] + (np.arange(n_o) + 0.5) * b_o
+    w = sino.sum(1)
+    good = w > 0.05 * w.max()
+
+    def middle(p: np.ndarray) -> float:
+        thr = frac * p.max()
+        k = np.flatnonzero(p > thr)
+        i0, i1 = k[0], k[-1]
+        lo = dty_c[i0] - step * (p[i0] - thr) / max(p[i0] - (p[i0 - 1] if i0 > 0 else 0.0), 1e-30)
+        hi = dty_c[i1] + step * (p[i1] - thr) / max(p[i1] - (p[i1 + 1] if i1 < nk - 1 else 0.0), 1e-30)
+        return 0.5 * (lo + hi)
+
+    mids = np.array([middle(p) if g else np.nan for p, g in zip(sino, good)])
+    B = np.stack([np.ones(len(om_c)), np.sin(np.radians(om_c)), np.cos(np.radians(om_c))], 1)
+    coef = np.linalg.lstsq(B[good], mids[good], rcond=None)[0]
+    row = sino.sum(0)
+    return {"sinogram": sino, "omega": om_c, "dty": dty_c, "middle": mids, "y0": float(coef[0]), "fit": B @ coef,
+            "edge": float(max(row[0], row[-1]) / row.max())}  # fmt: skip
+
+
+def measure(H: ArrayLike, n_rings: int, scan: dict, etacut: float, window: int = 31, n_sigma: float = 5.0) -> dict:
+    """Measure y0 and, over a full turn, the drift: the one way anri measures the rotation axis.
+
+    (:ref:`theory_indexing`, "The rotation axis and the sample's drift".) Over a full turn: the pairs' mismatch on the
+    half-step grid (:func:`mismatch`), then the row-by-row fit from its minimum (:func:`friedel_shifts`,
+    :func:`from_pairs`), its drift checked (:func:`roughness`) and smoothed over ``window`` rows for the fit
+    (:func:`smooth`: per-row values are too noisy to apply as they are). Over less: the sample's edges
+    (:func:`from_edges`), which are always given as a check.
+
+    Returns
+    -------
+    dict
+        "y0", "y0_err" (None from the edges), "source" ("pairs" or "edges"), "edges" (:func:`from_edges`'s),
+        "warnings" (list of str), "dty" [n_rows] the rows' nominal dty; over a full turn also "mismatch"
+        (:func:`mismatch`'s), "y0_start" (its minimum), "shifts" (:func:`friedel_shifts`'s), :func:`from_pairs`'s keys
+        with "s" and "c" smoothed ("s_row", "c_row": each row's own), "window" and "roughness"
+    """
+    from .data import scan_bins
+
+    _, b_o, _, n_o = scan_bins(scan)
+    edges = from_edges(H, n_rings, scan)
+    dty = scan["dty0"] + np.arange(scan["n_rows"]) * scan["ystep"]
+    warn = []
+    if edges["edge"] > 0.1:
+        warn.append(f"the end rows hold {edges['edge'] * 100:.0f}% of the brightest: the sample may reach past the "
+                    "scan, and its edges' y0 is not to be trusted")  # fmt: skip
+    if n_o * b_o < 360.0 - 1e-6:
+        return {"y0": edges["y0"], "y0_err": None, "source": "edges", "edges": edges, "warnings": warn, "dty": dty}
+    mis = mismatch(H, n_rings, scan, etacut)
+    D = mis["D"]
+    ok = np.flatnonzero(np.isfinite(D))
+    best = int(ok[np.argmin(D[ok])])
+    start = float(mis["y0"][best])
+    if best in (ok[0], ok[-1]):
+        warn.append(f"the pairs' mismatch is least at the end of its range (y0 {start:.5g}): y0 may be beyond it")
+    if D[best] > 0.5 * float(np.median(D[ok])):
+        warn.append(f"the pairs' mismatch has a shallow minimum ({D[best]:.3g} against a median of "
+                    f"{np.median(D[ok]):.3g}): the pairs barely agree anywhere")  # fmt: skip
+    shifts = friedel_shifts(H, n_rings, scan, start, etacut)
+    p = from_pairs(shifts, start)
+    if edges["edge"] <= 0.1 and abs(p["y0"] - edges["y0"]) > scan["ystep"]:
+        warn.append(f"the pairs' y0 {p['y0']:.5g} and the edges' {edges['y0']:.5g} differ by more than a row step")
     rough = roughness(p["s"], p["c"], p["err"], p["measured"], n_sigma=n_sigma)
     s_sm, c_sm = (smooth(p[k], p["err"], p["measured"], window) for k in ("s", "c"))
-    return {**p, "s": s_sm, "c": c_sm, "s_row": p["s"], "c_row": p["c"], "window": int(window), "y0_guess": float(y0),
-            "shifts": shifts, "dty": shifts["dty"], "roughness": rough}  # fmt: skip
+    return {**p, "s": s_sm, "c": c_sm, "s_row": p["s"], "c_row": p["c"], "window": int(window), "source": "pairs",
+            "edges": edges, "warnings": warn, "mismatch": mis, "y0_start": start, "shifts": shifts, "dty": dty,
+            "roughness": rough}  # fmt: skip
+
+
+def resolve(y0: float | str | None, given: float | None, measure: Callable[[], dict] | None) -> tuple:
+    """Return a stage's y0 by anri's rule: the number given, else the parameter file's, else measured.
+
+    (:ref:`theory_indexing`, "The rotation axis and the sample's drift".) ``y0`` is a stage's option (a number,
+    "measure", or None), ``given`` minus the parameter file's offset on ``dty`` (None without one), and ``measure``
+    measures it (:func:`measure`; None where the stage has no histogram to measure from). The DataSet's is never read.
+
+    Returns
+    -------
+    tuple
+        (y0, source, measured): source "given", "parameter file" or "measured"; measured :func:`measure`'s result
+        (None unless measured)
+    """
+    if isinstance(y0, str) and y0 != "measure":
+        msg = f'y0 is a number, "measure" or None, not {y0!r}'
+        raise ValueError(msg)
+    if y0 is not None and y0 != "measure":
+        return float(y0), "given", None
+    if y0 is None and given is not None:
+        return float(given), "parameter file", None
+    if measure is None:
+        msg = ("no y0: give it, or an offset on dty in the parameter file (python -m anri.calib params writes the index "
+               "fit's measured y0 into the block)")  # fmt: skip
+        raise ValueError(msg)
+    m = measure()
+    return float(m["y0"]), "measured", m
 
 
 def offsets(s: np.ndarray, c: np.ndarray, scan: dict) -> np.ndarray:

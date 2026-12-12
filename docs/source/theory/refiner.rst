@@ -1099,7 +1099,7 @@ is about :math:`10^{-3}` of the lattice. Where a region merges misoriented popul
 populations, or unrelated spots that overlap on the ring) it is their misorientation, up to degrees. So the
 protection holds region by region, and is weakest where regions are most merged. The misfit left for the deformation
 is the row-to-row part :math:`\nu` of the geometry's relative error, times that spread. A runout that is common to
-every voxel and periodic in omega is also of the drift's form (:mod:`anri.index.drift`, measured from Friedel pairs),
+every voxel and periodic in omega is also of the drift's form (:mod:`anri.index.axis`, measured from Friedel pairs),
 and can be fitted as one function of omega for the whole map.
 
 **Proof:** ``tests/theory/test_refiner.py::test_centred_features`` (the recombination identity; the common scale
@@ -1936,7 +1936,7 @@ The TDXRD stage moves the sample across the beam by up to about 1 µm, periodica
     \text{dty}(\omega + \pi) - \big(2y_0 - \text{dty}(\omega)\big) = r(\omega) + r(\omega + \pi).
 
 The runout's first harmonic is exactly a translation of the whole sample, so it moves the map's origin and is not
-a measurement: nothing needs it. Friedel pairs (:mod:`anri.index.drift`) see :math:`r(\omega) + r(\omega + \pi)`,
+a measurement: nothing needs it. Friedel pairs (:mod:`anri.index.axis`) see :math:`r(\omega) + r(\omega + \pi)`,
 which holds its mean (:math:`y_0`) and its even harmonics, and none of its odd ones. So the second harmonic, a
 stage's ellipticity, is measured by the pairs the indexer already fits. The odd harmonics from the third up are not
 seen by the pairs. They enter :math:`\matr{G}` as a function of omega common to every voxel, a few global unknowns,

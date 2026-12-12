@@ -394,8 +394,8 @@ A stage's geometry file (its ``parfile``) is an anri parameter file (``.toml``) 
 
 **The parameter file is the record.** Nothing of a scan's geometry comes from a DataSet then: not its distortion
 files, its mask, nor its y0. A DataSet is rewritten as an analysis goes on, and a result should not change with it.
-A file that gives no offset on ``dty`` has no y0 yet: the stage that needs one takes it as an option (the fit's
-``y0``, a number or ``"pairs"``). ImageD11's files are converted as below (:eq:`par-imaged11`), their wedge and chi
+A file that gives no offset on ``dty`` has no y0 yet: the index fit measures it from the scan, or takes it as an
+option (``y0``, a number or ``"measure"``; :doc:`indexing`, "The rotation axis and the sample's drift"). ImageD11's files are converted as below (:eq:`par-imaged11`), their wedge and chi
 into the instrument's offsets, with the DataSet's distortion files, mask and y0: there the DataSet is the record.
 
 A parameter file that has a ``[beam]`` or ``[detector]`` table is the ``parfile`` of every stage that takes one

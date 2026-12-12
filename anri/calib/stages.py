@@ -1165,6 +1165,8 @@ def write_params(calib_file: str, path: str, detector: str | None = None, optics
 
     - A ring, scan or rotation fit (:func:`stage_rings`, :func:`stage_fit`, :func:`stage_rotation`): the detector's
       pose (whole, if any of it was free) to the setup, the wavelength (if free) to the beam.
+    - An index fit (:func:`anri.index.stages.stage_fit`) whose y0 was measured: minus it, as the ``dty`` stage's offset,
+      to the block (:ref:`theory_indexing`, "The rotation axis and the sample's drift"); a y0 given or read is refused.
     - A detector fit (:func:`stage_detector`): the bandwidth to the beam, the convergence to the optics, the ``psf`` to
       the detector at the energy, each unless held. Its geometry is its rotation's, which must be in its parameter file
       (written from that rotation by this function): refused otherwise.
@@ -1189,11 +1191,14 @@ def write_params(calib_file: str, path: str, detector: str | None = None, optics
 
     prov = read_provenance(calib_file)
     r = prov["resolved"]
-    start = str(r["parfile"])
+    hist = upstream(calib_file, "histogram") if prov["stage"] == "fit" else None  # an index fit: its histogram's file
+    start = str(read_provenance(hist)["resolved"]["parfile"] if hist else r["parfile"])
     anri_start = start.endswith(".toml")
     loaded = params.load(start) if anri_start else {"tables": {}, "origins": {}, "files": []}
     if prov["stage"] == "detector":
         groups, held, own_tables = _response_groups(calib_file, prov, loaded["tables"], detector, optics)
+    elif hist is not None:
+        groups, held, own_tables = _axis_groups(calib_file, prov, hist)
     else:
         groups, held, own_tables = _geometry_groups(calib_file, prov, loaded["tables"], detector,
                                                      os.path.dirname(os.path.abspath(path)))  # fmt: skip
@@ -1367,6 +1372,23 @@ def _geometry_groups(calib_file: str, prov: dict, start: dict, detector: str | N
         if cif is not None:
             own["phases"] = {r["phase"]: cif}
     return groups, held, own
+
+
+def _axis_groups(fit_file: str, prov: dict, hist: str) -> tuple:
+    """Return an index fit's measured y0 as the group ``gonio.offsets`` (the dty stage's offset), nothing held, no tables.
+
+    (:func:`write_params`.) Refused unless the fit measured it (:func:`anri.index.axis.resolve`).
+    """
+    from anri.io import params
+
+    r = prov["resolved"]
+    if r.get("y0_source") != "measured":
+        msg = f"{fit_file}'s y0 was {r.get('y0_source', 'given')}, not measured: nothing to write"
+        raise ValueError(msg)
+    dty = read_gonio(hist)["dty"]
+    su = r.get("y0_measured_err")
+    q = params.quantity(-float(r["y0"]), "um", "measured", None if su is None else float(su))
+    return [{"name": "gonio.offsets", "quantities": {dty: q}}], [], {}
 
 
 def _response_groups(detector_file: str, prov: dict, start: dict, detector: str | None, optics: str | None) -> tuple:

@@ -155,54 +155,59 @@ def plot_coverage(fig: Figure, coverage: np.ndarray, index: np.ndarray) -> None:
     ax.legend(fontsize=8, ncols=min(len(index), 8))
 
 
-def plot_y0(fig: Figure, edges: dict, recon: Callable, y0: float, scan: dict) -> Callable:
-    """Draw the sinogram with the y0 fits, and back-projections at the DataSet's y0 and at ``update(y0)``.
+def plot_axis(fig: Figure, axis: dict, rec: np.ndarray, scan: dict) -> Callable:
+    """Draw how y0 was measured: the pairs' mismatch D(y0), the sinogram with the sample's edges, and a back-projection.
 
     Parameters
     ----------
     fig
         A matplotlib figure
-    edges
-        From :func:`anri.index.diagnostics.y0_from_edges`
-    recon
-        ``recon(y0)``: the back-projection for that y0, e.g. :func:`anri.index.diagnostics.back_projection` on one grid
-    y0
-        The starting value (the DataSet's, or the Friedel pairs')
+    axis
+        From :func:`anri.index.axis.measure`
+    rec
+        The back-projection at its y0, e.g. :func:`anri.index.diagnostics.back_projection`: a wrong y0 blurs the
+        sample's edge and doubles its grain boundaries
     scan
         The histogram's scan
+
+    Returns
+    -------
+    Callable
+        ``update()``: the measurement's summary and warnings (nothing to choose: y0 is measured)
     """
     ax = fig.subplots(1, 3)
-    ax[2].sharex(ax[1])
-    ax[2].sharey(ax[1])
+    edges, y0 = axis["edges"], axis["y0"]
+    if "mismatch" in axis:
+        m = axis["mismatch"]
+        ax[0].plot(m["y0"], m["D"], ".-", ms=2, color="0.3")
+        ax[0].axvline(axis["y0_start"], color="tab:orange", lw=1, ls=":", label=f"least D: {axis['y0_start']:.4g}")
+        ax[0].set(xlabel="y0", ylabel="Friedel mismatch D", title="the pairs' mismatch (idx-y0-mismatch)")
+    else:
+        ax[0].text(0.5, 0.5, "less than a full turn: no Friedel pairs", ha="center", va="center",
+                   transform=ax[0].transAxes)  # fmt: skip
+    ax[0].axvline(y0, color="tab:green", lw=1, label=f"y0 ({axis['source']}): {y0:.5g}")
+    ax[0].axvline(edges["y0"], color="c", lw=1, ls="--", label=f"the edges: {edges['y0']:.5g}")
+    ax[0].legend(fontsize=8)
     om, good = edges["omega"], np.isfinite(edges["middle"])
     b_o = scan_bins(scan)[1]
     ext_sino = (om[0] - b_o / 2, om[-1] + b_o / 2, edges["dty"][0] - scan["ystep"] / 2,
                 edges["dty"][-1] + scan["ystep"] / 2)  # fmt: skip
-    ax[0].imshow(np.log1p(edges["sinogram"]).T, aspect="auto", origin="lower", cmap="magma", extent=ext_sino,
+    ax[1].imshow(np.log1p(edges["sinogram"]).T, aspect="auto", origin="lower", cmap="magma", extent=ext_sino,
                  interpolation="nearest")  # fmt: skip
-    ax[0].plot(om[good], edges["mean"][good], ".", color="0.6", ms=2, label="mean dty")
-    ax[0].plot(om[good], edges["middle"][good], ".", color="c", ms=2, label="middle of the edges")
-    ax[0].plot(om, edges["fit"], color="w", lw=1, label=f"fit: y0 = {edges['y0']:.3f}")
-    line = ax[0].axhline(y0, color="tab:green", lw=1, ls="--", label="y0 (slider)")
-    ax[0].legend(fontsize=8, loc="upper right")
-    ax[0].set(xlabel="ω (°)", ylabel="dty", title="sinogram, all rings")
-    rec0 = recon(y0)
-    vmax = np.percentile(rec0, 99.5)
-    n = rec0.shape[0]
+    ax[1].plot(om[good], edges["middle"][good], ".", color="c", ms=2, label="middle of the edges")
+    ax[1].plot(om, edges["fit"], color="w", lw=1, label=f"fit: {edges['y0']:.4g}")
+    ax[1].axhline(y0, color="tab:green", lw=1, ls="--", label="y0")
+    ax[1].legend(fontsize=8, loc="upper right")
+    ax[1].set(xlabel="ω (°)", ylabel="dty", title="sinogram, all rings")
+    n = rec.shape[0]
     ext = (-n / 2 * scan["ystep"], n / 2 * scan["ystep"]) * 2
-    ax[1].imshow(rec0, origin="lower", cmap="gray", vmin=0, vmax=vmax, extent=ext)
-    ax[1].set(title=f"back-projection, y0 = {y0:.6g} (start)", xlabel="voxels (dty units)")
-    im = ax[2].imshow(rec0, origin="lower", cmap="gray", vmin=0, vmax=vmax, extent=ext)
-    ax[2].set(xlabel="voxels (dty units)")
+    ax[2].imshow(rec, origin="lower", cmap="gray", vmin=0, vmax=np.percentile(rec, 99.5), extent=ext)
+    ax[2].set(title=f"back-projection at y0 {y0:.5g}", xlabel="voxels (dty units)")
 
-    def update(y0: float) -> str:
-        im.set_data(recon(y0))
-        line.set_ydata([y0, y0])
-        ax[2].set_title(f"back-projection, y0 = {y0:.6g} (slider)")
-        fig.canvas.draw_idle()
-        return f"y0 {y0:.6g}: from the sample's edges {edges['y0']:.4f}, from the mean dty {edges['y0_mean']:.4f}" + (
-            f"; the end rows hold {edges['edge'] * 100:.0f}% of the brightest: the sample may extend past the scan"
-            if edges["edge"] > 0.1 else "")  # fmt: skip
+    def update() -> str:
+        err = "" if axis.get("y0_err") is None else f" +- {axis['y0_err']:.2g}"
+        return f"y0 {y0:.6g}{err} ({axis['source']}); the edges {edges['y0']:.5g}" + "".join(
+            "\nwarning: " + w for w in axis["warnings"])
 
     return update
 
@@ -219,9 +224,9 @@ def plot_drift(fig: Figure, pairs: dict) -> Callable:
     fig
         A matplotlib figure
     pairs
-        From :func:`anri.index.drift.measure`
+        From :func:`anri.index.axis.measure` (a full turn)
     """
-    from .drift import roughness
+    from .axis import roughness
 
     dty, m = pairs["dty"], pairs["measured"]
     ax = fig.subplots(1, 2, sharex=True)
@@ -239,8 +244,8 @@ def plot_drift(fig: Figure, pairs: dict) -> Callable:
     ax[0].set(xlabel="row dty (rows are measured in turn: time)", ylabel="drift (units of dty)")
     a, e = pairs["shifts"]["coef"][:, 0], pairs["shifts"]["err"][:, 0]
     ax[1].errorbar(dty, a, e, fmt=".", ms=2, lw=0.5, color="0.3")
-    a0 = 2 * (pairs["y0_guess"] - pairs["y0"])
-    ax[1].axhline(a0, color="tab:green", lw=1, label=f"y0 = {pairs['y0']:.4f} (trial {pairs['y0_guess']:.4f})")
+    a0 = 2 * (pairs["y0_start"] - pairs["y0"])
+    ax[1].axhline(a0, color="tab:green", lw=1, label=f"y0 = {pairs['y0']:.4f} (from the least mismatch, {pairs['y0_start']:.4f})")
     lim = np.nanpercentile(np.abs(a - a0), 98) if np.isfinite(a).any() else 1.0
     ax[1].set(ylim=(a0 - 2 * lim, a0 + 2 * lim), xlabel="row dty", ylabel="constant a (units of dty)",
               title="each row's constant: 2 (trial y0 - y0)")  # fmt: skip

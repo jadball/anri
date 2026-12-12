@@ -90,7 +90,10 @@ a fit it no longer has, is refused, naming both. Accept a mismatch only after as
 ["<quantity>"]` in the block (logged and recorded). `python -m anri.calib show <file.toml>` prints the fits behind a
 chain and what each held. A rotation's or scan fit's pose holds the `dty` offset (-y0) it was fitted at, and
 `<out.toml>` gets that offset when the calibration's parameter file had none: a block with another y0 is refused,
-since the beam centre moves with y0. Files from before the tiers are refused with a message: a `convergence` in `[beam]` (it is
+since the beam centre moves with y0. An index fit whose y0 was measured (`--y0 measure`, or no offset on `dty` in its
+parameter file) is written the same way (`python -m anri.calib params <..._fit.h5> <out.toml>`): minus that y0 as
+the block's `dty` offset, `source = "measured"`, its error as `su`; on a block whose pose held another y0 that
+chain is refused as above until accepted. Files from before the tiers are refused with a message: a `convergence` in `[beam]` (it is
 the optics'), a `sensor` as one quantity (write `[detector.<name>.sensor]` with `thickness` and `absorption`), and
 groups whose `held` is a list (run `params` again).
 

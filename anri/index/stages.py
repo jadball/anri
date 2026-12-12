@@ -1187,7 +1187,8 @@ def stage_phases(
     omega_bin
         Omega bin width (deg; default: the frames' step)
     y0
-        dty where the rotation axis is in the beam (default: the DataSet's)
+        dty where the rotation axis is in the beam (default: minus the parameter file's offset on dty, as the fit's
+        rule, :func:`anri.index.axis.resolve`; not measured here: give the fit's)
     grid_pad
         Widen the voxel grid by this on every side (sample units, :func:`anri.index.mask.voxel_grid`): the histogram
         stage's grid for the same value, so that the indexer's maps compare voxel by voxel (rows are not summed: a
@@ -1216,6 +1217,7 @@ def stage_phases(
     from anri.maths.utils import float64
 
     from . import phases as ph
+    from .axis import resolve
     from .data import detector_coverage, dty_offsets, ring_profile
     from .mask import load_mask
     from .occupancy import convergence_message
@@ -1295,10 +1297,8 @@ def stage_phases(
     if fdty is not None:  # fly and helical scans: where the beam really was, per row and omega bin
         ddty, expo = dty_offsets(fdty, ds["omega"], ds["ybinedges"], 1, sc["om0"], b_o, n_o, sc["dty0"], sc["ystep"],
                                  fdty if dty_source == "frames" else ds["dty"], return_exposure=True)  # fmt: skip
-    Y0 = y0 if y0 is not None else ds["y0"]
-    if Y0 is None:
-        msg = f"{d['dsfile']} has no y0: give y0"
-        raise ValueError(msg)
+    # the rule of the fit (anri.index.axis.resolve), without a measurement: the 2theta windows have no Friedel pairs
+    Y0, y0_source, _ = resolve(y0, ds["y0"], None)
     # the histogram stage's grid (y0 only sizes it), so the indexer's maps compare voxel by voxel
     y0_grid = ds["y0"] if ds["y0"] is not None else sc["dty0"] + 0.5 * (sc["n_rows"] - 1) * sc["ystep"]
     NR = voxel_grid(sc, y0_grid, grid_pad)
@@ -1325,7 +1325,7 @@ def stage_phases(
     os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
     resolved = {"dataset_file": d["dsfile"], "sparsefile": d["sparsefile"], "parfile": d["parfile"],
                 "phases": names, "wavelength": wl, "tth_max": tth_top, "omega_bin": b_o, "n_omega": n_o,
-                "y0": Y0, "voxels": NR, "voxel_size": sc["ystep"], "iterations": info["iterations"],
+                "y0": Y0, "y0_source": y0_source, "voxels": NR, "voxel_size": sc["ystep"], "iterations": info["iterations"],
                 "converged": bool(info["converged"]), "detector_mask": mask_file}  # fmt: skip
     check_out(out, [d["dsfile"], d["sparsefile"], d["parfile"], mask_file, mask, *(t["file"] for t in table)])
     with h5py.File(out, "w") as h:
@@ -1547,13 +1547,16 @@ def stage_fit(
     out
         Output file (default: the input's name with ``_fit``)
     y0
-        dty where the rotation axis is in the beam (default: the DataSet's); "pairs": measured from the Friedel
-        pairs of a full turn (:func:`anri.index.drift.from_pairs`)
+        dty where the rotation axis is in the beam: this number; None: minus the parameter file's offset on dty, else
+        measured; "measure": measured whatever the parameter file says (:func:`anri.index.axis.resolve`; measured by
+        :func:`anri.index.axis.measure`: the Friedel pairs of a full turn, else the sample's edges). The file records
+        which (``y0_source``) and the measured value (``y0_measured``, ``python -m anri.calib params`` writes it into
+        the block)
     drift
         "pairs": follow the sample's drift against the rotation axis, measured per dty row from the Friedel pairs
-        (:mod:`anri.index.drift`: the part odd about the time row y0 was measured) and smoothed over 31 rows
-        (:func:`anri.index.drift.measure`); None: no drift. The log reports how smooth the rows' own values are and
-        where they jump (:func:`anri.index.drift.roughness`)
+        (:mod:`anri.index.axis`: the part odd about the time row y0 was measured) and smoothed over 31 rows
+        (:func:`anri.index.axis.measure`); None: no drift. The log reports how smooth the rows' own values are and
+        where they jump (:func:`anri.index.axis.roughness`)
     cand
         Candidate orientations per voxel
     max_iter
@@ -1714,8 +1717,8 @@ def _fit_setup(filter_file: str, y0: float | str | None, beam: float, mask: str 
     import anri.geom
     from anri.maths.utils import fwhm_to_sigma
 
+    from .axis import offsets, resolve
     from .data import scan_beam
-    from .drift import offsets
     from .mask import disc_mask, load_mask, support_mask
     from .mask import seen as seen_fraction
     from .occupancy import beam_rows, beam_table
@@ -1727,24 +1730,22 @@ def _fit_setup(filter_file: str, y0: float | str | None, beam: float, mask: str 
     with h5py.File(filter_file, "r") as h:
         U_kept, comp_kept = h["U"][()], h["completeness"][()]
     r = d["prov"]["resolved"]
-    if isinstance(y0, str) and y0 != "pairs":
-        msg = f'y0 is a number, "pairs" or None, not {y0!r}'
-        raise ValueError(msg)
     if drift not in (None, "pairs"):
         msg = f'drift is "pairs" or None, not {drift!r}'
         raise ValueError(msg)
-    Y0 = r.get("y0_dataset") if y0 is None or y0 == "pairs" else float(y0)
-    if Y0 is None and y0 != "pairs":
-        msg = f'{r["dataset_file"]} has no y0: give it with y0 (or y0="pairs" to measure it)'
-        raise ValueError(msg)
     sc, rings = d["scan"], d["rings"]
-    pairs = None
-    if y0 == "pairs" or drift == "pairs":
-        if Y0 is None:  # no guess: the middle of the scan
-            Y0 = sc["dty0"] + 0.5 * (sc["n_rows"] - 1) * sc["ystep"]
-        pairs = _pairs(d, Y0, so["etacut"], log)
-        if y0 == "pairs":
-            Y0 = pairs["y0"]
+
+    def measure() -> dict:
+        return _measure_axis(d, so["etacut"], log)
+
+    # "y0_dataset": the histogram's y0, minus its parameter file's offset on dty (the DataSet's is never read)
+    Y0, y0_source, pairs = resolve(y0, r.get("y0_dataset"), measure)
+    log(f"y0 {Y0:.6g} ({y0_source})")
+    if drift == "pairs" and pairs is None:
+        pairs = measure()
+    if drift == "pairs" and pairs["source"] != "pairs":
+        msg = "drift='pairs' needs the Friedel pairs of a full turn"
+        raise ValueError(msg)
     YSTEP = sc["ystep"]
     NR = d["grid"]["n"]  # the histogram stage's grid
     NV = NR * NR
@@ -1811,7 +1812,7 @@ def _fit_setup(filter_file: str, y0: float | str | None, beam: float, mask: str 
     return {"d": d, "H": d["H"], "saturated": d["saturated"], "U": U_kept, "comp": comp_kept, "Y0": Y0, "NR": NR,
             "NV": NV, "YSTEP": YSTEP, "pos": pos, "sel": sel, "seen": seen, "rec": rec, "scan": scan, "dims": dims, "MU": MU,
             "absorb": absorb, "rings": rings, "geom": d["geom"], "B": d["B"], "etacut": so["etacut"],
-            "pairs": pairs}  # fmt: skip
+            "pairs": pairs, "y0_source": y0_source}  # fmt: skip
 
 
 def _censor(d: dict, censor: float | None, log: Callable) -> float:
@@ -1837,24 +1838,33 @@ def _censor(d: dict, censor: float | None, log: Callable) -> float:
     return censor
 
 
-def _pairs(d: dict, y0: float, etacut: float, log: Callable) -> dict:
-    """y0 and the drift from the histogram's Friedel pairs (:mod:`anri.index.drift`), logged with their check."""
-    from .drift import measure
+def _measure_axis(d: dict, etacut: float, log: Callable) -> dict:
+    """y0 and, over a full turn, the drift from the histogram (:func:`anri.index.axis.measure`), logged with checks."""
+    from .axis import measure
 
     t0 = time.perf_counter()
-    p = measure(d["H"], d["n_rings"], d["scan"], y0, etacut)
+    p = measure(d["H"], d["n_rings"], d["scan"], etacut)
+    took = f"{time.perf_counter() - t0:.0f} s"
+    if p["source"] == "edges":
+        log(f"y0 from the sample's edges ({took}; less than a full turn, no Friedel pairs): {p['y0']:.5g}")
+    for w in p["warnings"]:
+        log("warning: " + w)
+    if p["source"] == "edges":
+        return p
+    mis = p["mismatch"]
     rough, dty = p["roughness"], p["dty"]
-    log(f"Friedel pairs ({time.perf_counter() - t0:.0f} s): y0 {p['y0']:.5g} +- {p['y0_err']:.2g} (from {y0:.5g}); "
-        f"drift in {p['measured'].sum()} rows (median error {np.nanmedian(p['err']):.2g}): range {rough['total']:.3g}, "
-        f"row-to-row change {rough['ratio']:.2f} x its noise, {len(rough['jumps'])} rows jump; smoothed over "
-        f"{p['window']} rows for the fit")  # fmt: skip
+    log(f"Friedel pairs ({took}): mismatch least, {np.nanmin(mis['D']):.3g} (median {np.nanmedian(mis['D']):.3g}), at "
+        f"y0 {p['y0_start']:.5g}; from there y0 {p['y0']:.5g} +- {p['y0_err']:.2g} (the sample's edges: "
+        f"{p['edges']['y0']:.5g}); drift in {p['measured'].sum()} rows (median error {np.nanmedian(p['err']):.2g}): "
+        f"range {rough['total']:.3g}, row-to-row change {rough['ratio']:.2f} x its noise, {len(rough['jumps'])} rows "
+        f"jump; smoothed over {p['window']} rows for the fit")  # fmt: skip
     if rough["ratio"] > 2:
         log(f"warning: the drift changes from row to row {rough['ratio']:.2f} x more than its noise: check it "
-            "(anri.index.drift.from_pairs) before trusting the fit")  # fmt: skip
+            "(anri.index.axis.from_pairs) before trusting the fit")  # fmt: skip
     if len(rough["jumps"]):
         log("warning: the drift jumps at dty " + ", ".join(f"{dty[j]:.4g}" for j in rough["jumps"][:20])
             + ("..." if len(rough["jumps"]) > 20 else "") + " (a slip shows at its time and at the mirrored row's): "
-            "check it (anri.index.drift.from_pairs)")  # fmt: skip
+            "check it (anri.index.axis.from_pairs)")  # fmt: skip
     return p
 
 
@@ -1879,13 +1889,17 @@ def _write_fit(out: str, stage: str, source: str, rec: tuple, resolved: dict, co
                "row_ratio": row_ratio, "row_data": d_row, "row_model": m_row}  # fmt: skip
     if s["rec"] is not None:
         results["support"] = s["rec"]  # the projections' support the automatic mask was thresholded from
-    extra = {}
-    if s.get("pairs") is not None:  # y0 and the drift from the Friedel pairs, whether or not the drift was used
-        p = s["pairs"]
+    extra = {"y0_source": s["y0_source"]}
+    p = s.get("pairs")
+    if p is not None:  # y0 as measured, whether or not used, and over a full turn the drift, whether or not used
+        extra.update({"y0_measured": p["y0"], "y0_measured_from": p["source"], "y0_edges": p["edges"]["y0"],
+                      "y0_warnings": len(p["warnings"])})  # fmt: skip
+    if p is not None and p["source"] == "pairs":
         results.update({"drift_s": p["s"], "drift_c": p["c"], "drift_s_row": p["s_row"], "drift_c_row": p["c_row"],
-                        "drift_err": p["err"], "drift_measured": p["measured"]})  # fmt: skip
-        extra = {"y0_pairs": p["y0"], "y0_pairs_err": p["y0_err"], "drift_range": p["roughness"]["total"],
-                 "drift_ratio": p["roughness"]["ratio"], "drift_jumps": len(p["roughness"]["jumps"])}  # fmt: skip
+                        "drift_err": p["err"], "drift_measured": p["measured"], "y0_grid": p["mismatch"]["y0"],
+                        "y0_mismatch": p["mismatch"]["D"]})  # fmt: skip
+        extra.update({"y0_measured_err": p["y0_err"], "drift_range": p["roughness"]["total"],
+                      "drift_ratio": p["roughness"]["ratio"], "drift_jumps": len(p["roughness"]["jumps"])})  # fmt: skip
     if save_model:
         results["model"] = np.asarray(model)
     with h5py.File(out, "w") as h:

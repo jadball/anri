@@ -319,24 +319,65 @@ groups of :math:`G` and the voxels are :math:`G` dty steps wide. With :math:`n` 
 
 **Code:** :func:`anri.geom.scan.recon_positions`, :func:`anri.index.mask.voxel_grid`.
 
-The sample's drift
-------------------
+The rotation axis and the sample's drift
+----------------------------------------
 
-With ``drift="pairs"`` (off by default) the fit places row :math:`k` at its nominal dty plus :math:`s_k\sin\omega +
-c_k\cos\omega`: the sample creeping against the rotation axis while the rows are measured in turn. Over a full turn
-every ray is measured twice, at (dty, :math:`\omega`) and at (:math:`2y_0 -` dty, :math:`\omega + 180°`) through the
-reflections' Friedel mates, and the mismatch between a row and its mirrored row gives :math:`y_0` and the part of the
-drift odd about the time row :math:`y_0` was measured (:mod:`anri.index.drift`). The even part, and a constant shift
-of the whole map, are not seen by the pairs.
+:math:`y_0` is the dty at which the rotation axis is in the beam: minus the ``dty`` stage's offset, a value of the
+block (:doc:`parameters`), which changes whenever the beam or the axis moves (lenses moved in and out between
+tomography and diffraction). Only a scan that steps dty measures it: in a single rotation it moves every origin by one
+lab shift, which the beam centre takes up (:eq:`cal-origin-gauge`, :eq:`cal-offsets-select`), and a calibration from
+an indexed map holds the map's. So it is measured here, from the scan's histogram, and nowhere else.
+
+**Anri's rule.** A stage's :math:`y_0` is the number it is given; else minus the parameter file's offset on ``dty``;
+else measured (:func:`anri.index.axis.measure`). ``y0="measure"`` measures it whatever the parameter file says. The
+DataSet's is never read. The stage logs which applied and records it (``y0_source``), and ``python -m anri.calib
+params`` writes a measured one into the block (``[gonio.offsets]``), so the datasets of one block share it.
+
+**The pairs' mismatch.** Over a full turn every ray is measured twice, at (dty, :math:`\omega`) and at
+(:math:`2y_0 -` dty, :math:`\omega + 180°`) through the reflections' Friedel mates (ring, :math:`180° - \eta`). On the
+half-step grid :math:`y_0^{(j)} = y_{\text{first}} + j\Delta/2`, row :math:`k`'s mirror :math:`2y_0^{(j)} - y_k` is
+row :math:`j - k` exactly, and the mismatch of the histogram's pairs, normalised by their own power, is
+
+.. math::
+    :label: idx-y0-mismatch
+
+    D_j = \frac{\sum (A - P)^2}{\sum (A^2 + P^2)} = 1 - \frac{2\sum A P}{\sum (A^2 + P^2)} \in [0, 1],
+    \qquad A = H_{r, e, o, k}, \quad P = H_{r, \bar{e}, o + h, j - k},
+
+summed over the rings, the :math:`\eta` bins with :math:`|\sin\eta|` above the cut, the :math:`\omega` bins
+:math:`o` with a mate :math:`h` bins (180°) later, and the rows :math:`k` whose mirror is a row; :math:`\bar{e}` is
+the bin of :math:`180° - \eta`. It is 0 only where every pair agrees, and 1 where no pair overlaps (the bounds hold
+because the histogram is not negative). **Proof:** ``tests/theory/test_indexing.py::test_y0_mismatch``,
+``tests/theory/test_indexing.py::test_y0_mismatch_code``. **Code:** :func:`anri.index.axis.mismatch`.
+
+**Coarse, then fine.** The pairs' row-by-row fit (:func:`anri.index.axis.friedel_shifts`) is a Gauss-Newton
+fit started at a trial :math:`y_0`: its step is a sum of the pair's slope along dty times the mismatch, which has no
+sign once the shift exceeds the profiles' correlation length along dty, where :math:`A` and the shifted :math:`P` no
+longer overlap. **Measured:** on R260 (ihma953, ID03, 0.9 µm rows), :math:`D` has one minimum 2.25 µm wide at half
+depth and is flat beyond about ±4 µm, and the fit started at the scan's middle returned 0.09 µm against 4.67 µm, with
+no warning. So the fine fit starts at :math:`D`'s minimum on the half-step grid, within :math:`\Delta/4` of it, and
+only from there gives :math:`y_0` between grid points and the drift.
+
+**The sample's edges.** A point fixed in the sample traces :math:`y_0 + b\sin\omega + c\cos\omega` in the sinogram, and
+so does the middle between the sample's edges (:func:`anri.index.axis.from_edges`). It needs the whole sample within
+the scan, not a full turn: over half a turn it is the only measurement, and over a full turn a check of the pairs.
+:func:`anri.index.axis.measure` gives both, takes the pairs' over a full turn, and logs a warning where the two disagree
+by more than a row step, where :math:`D`'s minimum is at the end of the grid or shallow (above half its median), or
+where the sample may reach past the scan.
+
+**The drift.** With ``drift="pairs"`` (off by default, a full turn) the fit places row :math:`k` at its nominal dty
+plus :math:`s_k\sin\omega + c_k\cos\omega`: the sample creeping against the rotation axis while the rows are measured
+in turn. The pairs' mismatch row by row gives it, the part odd about the time row :math:`y_0` was measured
+(:mod:`anri.index.axis`). The even part, and a constant shift of the whole map, are not seen by the pairs.
 
 **Filter: the drift is smoothed over rows.** Each row's :math:`(s_k, c_k)` from the pairs is noisy (0.05 µm per row
 at 0.2 µm steps on Renk_a of ihma936), and the fit reads each voxel's offset from its nearest row, which is exact only
 for offsets that change little from row to row. The fit therefore gets a running mean over ``window`` rows (31),
 each measured row weighted by the inverse of its variance, and rows without a measurement take the nearest smoothed
-value (:func:`anri.index.drift.smooth`). It couples the rows' drift, not any voxel's orientation or strain. It removes
+value (:func:`anri.index.axis.smooth`). It couples the rows' drift, not any voxel's orientation or strain. It removes
 drift varying faster than about ``window`` rows: a real slip is spread over ``window`` rows, and near the scan's ends
 the window holds fewer rows, so the mean leans towards the interior. The unfiltered per-row values are kept beside it
-(``drift_s_row``, ``drift_c_row`` in the fit file), and :func:`anri.index.drift.roughness` checks the per-row values,
+(``drift_s_row``, ``drift_c_row`` in the fit file), and :func:`anri.index.axis.roughness` checks the per-row values,
 not the smoothed ones, for jumps.
 
 What is left out
