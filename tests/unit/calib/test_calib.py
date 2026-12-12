@@ -560,3 +560,18 @@ class TestWriteCif(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestDetectorEtacut(unittest.TestCase):
+    def test_axial(self):
+        """The detector stage's etacut leaves out the peaks near the rotation axis: straight above the beam centre
+        (|sin eta| 0), and 40 px aside 500 px up (~0.08), not one level with it (1), nor any without a cut above 0."""
+        from anri.calib.stages import _axial
+
+        pars = {"y_size": 50.0, "z_size": 50.0, "o11": 1.0, "o12": 0.0, "o21": 0.0, "o22": -1.0,
+                "distance": 2.0e5, "y_center": 1024.0, "z_center": 1024.0, "tilt_x": 0.0, "tilt_y": 0.0,
+                "tilt_z": 0.0, "wavelength": 0.23}  # fmt: skip
+        sc = np.array([1524.0, 1024.0, 1524.0])
+        fc = np.array([1024.0, 1524.0, 1064.0])
+        np.testing.assert_array_equal(_axial(sc, fc, pars, 0.1), [True, False, True])
+        np.testing.assert_array_equal(_axial(sc, fc, pars, 0.05), [True, False, False])

@@ -651,12 +651,23 @@ def stage_rings(
     return out
 
 
+def _axial(sc: np.ndarray, fc: np.ndarray, pars: dict, etacut: float) -> np.ndarray:
+    """Which peaks (corrected pixels sc, fc; ImageD11's geometry ``pars``) have ``|sin eta|`` at or below ``etacut``."""
+    import jax.numpy as jnp
+
+    from . import fit, rings
+
+    _, eta = rings.pixel_tth_eta(jnp.asarray(sc, float), jnp.asarray(fc, float), fit.base_pars(pars))
+    return np.abs(np.sin(np.radians(np.asarray(eta)))) <= etacut
+
+
 def stage_detector(
     source: str, out: str | None = None, *, parfile: str | None = None, size: float | None = None,
     knots: int = 25, likelihood: str = "poisson", max_rate: float | None = None, max_value: float | None = None,
     variance: tuple | None = None, frames: int = 9, slow_frames: int = 25, pixels: int = 15,
     slow_pixels: int = 21, max_spots: int = 600, max_iter: int = 100, one_convergence: bool = False,
-    hold: str | None = None, seed: int = 0, command: str | None = None, log: Callable = print,
+    hold: str | None = None, etacut: float | None = None, seed: int = 0, command: str | None = None,
+    log: Callable = print,
 ) -> str:  # fmt: skip
     """Fit the beam's spreads and the detector's point spread to a calibrated crystal's spots in raw frames.
 
@@ -731,6 +742,11 @@ def stage_detector(
         from; "length", the crystal's path length at every knot held at ``size`` (theory page, detector: "The
         detector stage"), where the free length stops in a worse optimum; and in a box beam "shape", the crystal's
         covariance held at a cube's
+    etacut
+        Spots with ``|sin eta|`` at or below it are not fitted, as the indexer's ``etacut``: near the rotation axis a
+        spot's predicted omega errs by the geometry's error over ``|tan eta|`` (ten times at ``|sin eta|`` = 0.1), and
+        a spot predicted a frame from its light cannot be fitted (theory page, detector: "The detector stage"). None:
+        every spot
     command, log
         The command line, if run from one (recorded), and progress messages
 
@@ -755,7 +771,7 @@ def stage_detector(
                "max_rate": max_rate, "max_value": max_value, "variance": None if variance is None else list(variance),
                "frames": frames, "slow_frames": slow_frames, "pixels": pixels, "slow_pixels": slow_pixels,
                "max_spots": max_spots, "max_iter": max_iter, "one_convergence": one_convergence, "hold": hold,
-               "seed": seed}  # fmt: skip
+               "etacut": etacut, "seed": seed}  # fmt: skip
     prov = read_provenance(source)
     if prov["stage"] != "rotation":
         msg = f"{source} is a {prov['stage']} file: give a single rotation's calibration (python -m anri.calib rotation)"
@@ -920,9 +936,13 @@ def stage_detector(
         dfr = np.abs(fr - fr[k]) <= np.where(slow, slow_frames, frames) // 2 + np.where(slow[k], slow_frames, frames) // 2
         dpx = np.max(np.abs(raw - raw[k]), 1) <= half + half[k]
         near[k] = np.sum(dfr & dpx) > 1
+    axial = np.zeros(len(fr), bool)  # near the rotation axis: |sin eta| at or below etacut, not fitted
+    if etacut is not None:
+        axial = _axial(m["sc"], m["fc"], pars, etacut)
+        log(f"etacut {etacut:g}: {int(np.sum(axial))} matched peaks with |sin eta| at or below it not fitted")
     rng = np.random.default_rng(seed)
-    pick_slow = np.flatnonzero(slow & ~near)
-    fast = np.flatnonzero(~slow & ~near)
+    pick_slow = np.flatnonzero(slow & ~near & ~axial)
+    fast = np.flatnonzero(~slow & ~near & ~axial)
     pick_fast = np.sort(rng.permutation(fast)[: max(max_spots - len(pick_slow), 0)])
     log(f"{len(m['hkl'])} matched peaks: {np.sum(near)} not isolated; fitting {len(pick_slow)} slow and {len(pick_fast)} fast")
     taper = resp.get("taper")  # a fibre-optic taper's spread across the field (det-taper), held: each spot's shares
@@ -1012,6 +1032,7 @@ def stage_detector(
                 "spatial_correction": files["spatial_source"], "sensor": list(resp["sensor"]),
                 ("max_value" if quasi else "max_rate"): limit,
                 "exposure": exposure, "step": step, "swept": swept, "frame_ranges": ranges is not None, "dty": dty,
+                "shutter_delay": resp.get("shutter_delay"), "axial_left_out": int(np.sum(axial)),
                 "start": start, "hold": list(held), "filling_mode": fill, "optics": resp.get("optics"), "box": box,
                 **box_resolved,
                 **halo_resolved, **{f"taper_{k}": v for k, v in (taper or {}).items()}}  # fmt: skip

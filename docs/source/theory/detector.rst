@@ -1069,6 +1069,12 @@ centred on the axis, and for any other the mean chord, its variation with omega 
 cube's chord runs 100-173 µm). With one length, the length and the bandwidth separate by their dependence on θ and by
 the bandwidth's omega width, which the length does not widen (:eq:`det-split`); with many, also by omega.
 
+Near the rotation axis a spot's predicted omega errs by the geometry's error over :math:`|\tan\eta|` (the
+reflection crosses the Ewald sphere slowly): ten times at :math:`|\sin\eta| = 0.1`. A spot whose light lies a frame
+from its prediction cannot be fitted, so the stage's ``etacut`` leaves out the spots with :math:`|\sin\eta|` at or
+below it, as the indexer's does (none by default). On the Frelon's silicon rotation (ma6512) four {115} spots at
+:math:`|\sin\eta|` 0.09-0.105 sit 0.06-0.12° from their predicted omega while every other spot fits.
+
 Why it can be fitted beside the beam's terms: a source at :math:`x` moves the spot along the radius by
 :math:`x\,|\hat{u} \cdot \vec{m}(\hat{x})|` (:eq:`det-spot-move`), a variance :math:`(L^2/12) (\tan 2\theta / p)^2` in
 pixels² on a detector normal to the beam with pixels of side :math:`p` (the parallax :math:`x \tan 2\theta`,
