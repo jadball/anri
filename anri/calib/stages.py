@@ -654,15 +654,18 @@ def stage_detector(
     wing and its fraction) and the crystal's path length along the beam at each omega (any shape: the sd of the
     sources along the beam, at ``knots`` omegas). In a box beam (the parameter file's ``[beam] profile = "box"``, with
     its ``size``) the whole crystal is lit: it is one source with a covariance instead (theory page, detector:
-    :eq:`det-box-cov`), of which the spots determine the shape (fitted) and not the size, which trades exactly with the
-    point spread's core (:eq:`det-box-degenerate`): the size is held at ``size``, and the core fitted is conditional on
-    it. The convergence is held (the source's angular size, which moves no spot measurably), and the stage checks that
+    :eq:`det-box-cov`), of which the spots determine the four numbers that turn with omega (fitted) and not its
+    vertical variance or horizontal mean, which trade exactly with the point spread's slow and fast cores
+    (:eq:`det-box-determines`): those are held at a cube's of edge ``size``, and the cores fitted are conditional on
+    them. The convergence is held (the source's angular size, which moves no spot measurably), and the stage checks that
     the box of the fitted covariance stays inside the beam's flat top. The sensor's kernel is given (the detector's
     ``sensor``), the crystal's orientation spread taken as zero. The spots are fitted twice: all of them, then those
     whose predicted instantaneous peak rate (:func:`anri.calib.detector.peak_rate`) is inside the counter's linear
     range (``max_rate``), or, for an integrating detector, whose predicted brightest cell is below ``max_value``; the
     second is the result. :func:`write_params` writes it into the parameter file. Both covariances are reported: the
-    model-based one and the sandwich over spots (:func:`anri.calib.detector.sandwich`), robust to correlated pixels.
+    model-based one and the sandwich over spots (:func:`anri.calib.detector.sandwich`), robust to correlated pixels;
+    and the correlation matrix's smallest eigenvalue, below :data:`anri.calib.detector.EIGEN_MIN` a combination the
+    data do not determine (:func:`anri.calib.detector.least_determined`).
 
     Parameters
     ----------
@@ -676,7 +679,7 @@ def stage_detector(
         of the beam's spreads and point spread. Required
     size
         The crystal's rough size along the beam, um: the start of its path length (fitted), or in a box beam its
-        size, the edge of the cube of its volume, held (the core fitted is conditional on it). Required
+        size, the edge of the cube of its volume, held (the cores fitted are conditional on it). Required
     knots
         Omegas, evenly over the scan, at which the path length is fitted (linear in its log between them); not in a
         box beam
@@ -692,9 +695,9 @@ def stage_detector(
         An integrating detector's linear range, ADU per pixel and frame (default: the detector's ``max_value``; one
         is needed with "quasi"): cells at or above it are censored, and the result fits the spots predicted below it
     variance
-        With "quasi": the start of the variance's slope (ADU) and intercept (ADU^2), V = a mu + b, refitted from the
-        residuals after each fit (the photon transfer: the intercept is the read noise's variance less a times any
-        dark level left in the frames). Required with "quasi"
+        With "quasi": the detector's variance, slope (ADU) and intercept (ADU^2), V = a mu + b, measured from data
+        (flat fields and darks, or the background between spots) and held (theory page, detector: "An integrating
+        detector"): a variance refitted to a model's residuals takes up the model's misfit. Required with "quasi"
     frames, pixels
         The window of a spot crossing in a frame or so: frames, and pixels a side (odd)
     slow_frames, slow_pixels
@@ -722,8 +725,8 @@ def stage_detector(
     -------
     str
         The file written: the fits ("fit" the result, "fit_all" every spot: attributes of :data:`anri.calib.detector.SHARED`,
-        their standard errors, model-based and robust, the likelihood and, with "quasi", the variance's slope and
-        intercept; "correlation" and "correlation_robust" datasets), each spot ("spots": hkl, branch, omega, group,
+        their standard errors, model-based and robust, the likelihood, the correlation matrix's smallest eigenvalue
+        ("eigen", "eigen_vector", "eigen_names", "determined") and, with "quasi", the variance given; "correlation" and "correlation_robust" datasets), each spot ("spots": hkl, branch, omega, group,
         "rate" (counts / s) or "peak" (ADU), the prediction against the linear range, use, the fit's parameters, in
         the frames' units) and the windows ("windows/<group>": counts, good, lam, in the frames' units)
     """
@@ -762,7 +765,7 @@ def stage_detector(
         msg = f"likelihood {likelihood!r}: 'poisson' (a photon counter) or 'quasi' (an integrating detector's ADU)"
         raise ValueError(msg)
     if quasi and (variance is None or len(variance) != 2 or variance[0] <= 0):
-        msg = "give variance: the start of the ADU variance's slope (> 0, ADU) and intercept (ADU^2), V = a mu + b"
+        msg = "give variance: the detector's ADU variance, slope (> 0, ADU) and intercept (ADU^2), V = a mu + b, measured"
         raise ValueError(msg)
     limit = io_params.given("max_value" if quasi else "max_rate", max_value if quasi else max_rate, resp, log)
     ab = (float(variance[0]), float(variance[1])) if quasi and variance is not None else (1.0, 0.0)  # "poisson": as they are
@@ -876,8 +879,10 @@ def stage_detector(
             f"(encircled energy within {err_h:.2g}), each convolved with the core")  # fmt: skip
     if box:
         log(f"the crystal's size held at {float(size):g} um (the edge of the cube of its volume), its covariance's "
-            "shape " + ("held: a cube's" if "shape" in held else "fitted") + "; the core fitted is conditional on the "
-            f"size: another size a' moves its variance by ({float(size):g}^2 - a'^2) / 12 p^2 (det-box-degenerate)")
+            "shape " + ("held: a cube's" if "shape" in held else "fitted where it turns with omega") + "; its vertical "
+            "variance and horizontal mean are held at a cube's (det-box-determines), so the cores fitted are conditional"
+            f": a crystal of horizontal size a_h moves the core's variance by ({float(size):g}^2 - a_h^2) / 12 p^2, one "
+            "of vertical size a_v the slow core's by as much in a_v (det-box-cov)")
     # the spots: raw pixel and frame of each matched peak, slow or fast by its predicted omega spread
     import jax
     import jax.numpy as jnp
@@ -936,26 +941,19 @@ def stage_detector(
     crystal = {"ubi": ubi, "centre": centre, "dty": dty}
 
     def fit(use: list | None, label: str, ab: tuple) -> dict:
-        """Fit (in photon-equivalent counts with "quasi": det-quasi), then refit the variance to its residuals."""
+        """Fit (in photon-equivalent counts with "quasi", the variance held: det-quasi)."""
         gr = [{**x, "use": None if use is None else u, "counts": detector.quasi_counts(x["counts"], *ab)}
               for x, u in zip(groups, use or [None] * len(groups))]  # fmt: skip
         log(label + (f" (variance {ab[0]:.4g} mu + {ab[1]:.4g} ADU^2)" if quasi else ""))
         r = detector.fit_spots(gr, crystal, geom, row, det_shape, start, knots, max_iter, one_convergence, held, log,
                                box=box, halo=halo_mix, blur=blur, slow=aniso,
                                taper=None if not taper else np.asarray(taper["widths"]))  # fmt: skip
-        r["variance"], r["variance_se"] = ab, (0.0, 0.0)
+        r["variance"] = ab
         if quasi:  # back to ADU: the model, each spot's intensity (per unit of the rendered shape) and background
             for x in r["groups"]:
                 x["lam"] = detector.adu(x["lam"], *ab)
                 x["spots"][:, 0] *= ab[0]
                 x["spots"][:, 1] = detector.adu(x["spots"][:, 1], *ab)
-            y = np.concatenate([x["counts"][np.asarray(x["good"], bool) & np.isfinite(m["lam"])]
-                                for x, m in zip(groups, r["groups"])])  # fmt: skip
-            mu = np.concatenate([m["lam"][np.asarray(x["good"], bool) & np.isfinite(m["lam"])]
-                                 for x, m in zip(groups, r["groups"])])  # fmt: skip
-            r["variance"], r["variance_se"] = detector.photon_transfer(y, mu, ab)
-            log(f"photon transfer: variance {r['variance'][0]:.4g} ({r['variance_se'][0]:.2g}) mu + "
-                f"{r['variance'][1]:.4g} ({r['variance_se'][1]:.2g}) ADU^2, from {len(y)} cells")  # fmt: skip
         return r
 
     all_fit = fit(None, "every spot", ab)
@@ -971,7 +969,7 @@ def stage_detector(
     use = [u for u, _ in cut]
     no_rate = sum(int(n.sum()) for _, n in cut)
     # each spot the model leaves dark, on its own: its intensity is free to run away (the rendered shape misses its
-    # window: the start's path length, or an omega offset), and its data may be among the brightest
+    # window: a matched peak far from its prediction, or a start's path length), and its data may be among the brightest
     for name, gr, res_g, (_, none) in zip(names, groups, all_fit["groups"], cut):
         for k in np.flatnonzero(none):
             data_px = np.max(np.where(gr["good"][k], gr["counts"][k], 0.0))
@@ -983,13 +981,7 @@ def stage_detector(
     log(f"predicted {'brightest cells' if quasi else 'peak rates'}: {sum(int(u.sum()) for u in use)} of "
         f"{sum(len(u) for u in use)} spots below {limit:.3g} {'ADU' if quasi else 'counts/s'}; {no_rate} left out "
         "with no prediction (their model leaves the window dark)")  # fmt: skip
-    ab2 = all_fit["variance"]
-    if quasi and not (ab2[0] > 0 and ab2[0] * float(np.nanmin([np.nanmin(x["lam"]) for x in all_fit["groups"]])) + ab2[1] > 0):
-        # V must be positive where the fit runs (det-quasi); a working variance, so the estimates stand without it
-        log(f"photon transfer {ab2[0]:.4g} mu + {ab2[1]:.4g} ADU^2 is not positive over the fitted cells (the model "
-            f"misfits them): the second fit keeps {ab[0]:.4g} mu + {ab[1]:.4g}")  # fmt: skip
-        ab2 = ab
-    res = fit(use, "below max_value" if quasi else "below max_rate", ab2)
+    res = fit(use, "below max_value" if quasi else "below max_rate", ab)
     box_resolved = {}
     if box:  # the model holds while the beam's flat top holds the whole crystal at every spot's omega (det-box)
         om_all = np.concatenate([np.asarray(x["omega"]) for x in groups])
@@ -1022,11 +1014,14 @@ def stage_detector(
             if halo:
                 gg.attrs["halo_share"], gg.attrs["halo_sd"] = r["halo"]
             if quasi:
-                gg.attrs["variance"], gg.attrs["variance_se"] = r["variance"], r["variance_se"]
+                gg.attrs["variance"] = r["variance"]  # given, held
             gg.attrs["nll"], gg.attrs["n_spots"], gg.attrs["converged"] = r["nll"], r["n_spots"], r["converged"]
             gg.attrs["stop"], gg.attrs["decrement"], gg.attrs["rounding"] = r["stop"], r["decrement"], r["rounding"]
             gg.attrs["decrement_all"] = r["decrement_all"]
             gg.attrs["step_left"] = np.array(list(r["step_left"].values()))  # standard errors, in the order of names
+            gg.attrs["eigen"], gg.attrs["determined"] = r["eigen"], r["determined"]
+            gg.attrs["eigen_names"] = list(r["eigen_vector"])  # the fitted parameters
+            gg.attrs["eigen_vector"] = np.array(list(r["eigen_vector"].values()))
             gg["correlation"], gg["correlation_robust"] = r["correlation"], r["correlation_robust"]
         for name, gr, a, b, rate, u in zip(names, groups, all_fit["groups"], res["groups"], rates, use):
             sg = hf.create_group(f"spots/{name}")
@@ -1043,7 +1038,8 @@ def stage_detector(
                         **{f"{k}_se_robust": res[f"{k}_se_robust"] for k in shared},
                         "bandwidth_fwhm": 2.3548 * res["bandwidth"], "n_spots": res["n_spots"],
                         "n_spots_all": all_fit["n_spots"], "n_no_rate": no_rate,
-                        **({"variance": list(res["variance"]), "variance_se": list(res["variance_se"])} if quasi else {})})  # fmt: skip
+                        "eigen": res["eigen"], "determined": res["determined"],
+                        **({"variance": list(res["variance"])} if quasi else {})})  # fmt: skip
     log(f"bandwidth {2.3548 * res['bandwidth']:.3g} FWHM; convergence ({res['ky']:.3g}, {res['kz']:.3g}) rad; point "
         f"spread core {res['core']:.3f} px, " + (f"slow {res['core_slow']:.3f} px, " if aniso else "")
         + (f"blur {res['blur']:.3f} px, " if blur else "") + (f"halo holding {res['fraction']:.3f}" if halo else

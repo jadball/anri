@@ -76,22 +76,21 @@ class TestLength(unittest.TestCase):
             np.testing.assert_allclose((w[0] * (d @ u) ** 2).sum(), L**2 / 12, rtol=16 * eps)  # a weighted sum of squares
 
 
-class TestPhotonTransfer(unittest.TestCase):
-    def test_recovers_slope_and_intercept(self):
-        """photon_transfer: residuals of variance a mu + b over a range of means give (a, b) back within their stated
-        errors, from a start off by a factor of 3; a dark level D moves the intercept to b - a D (det-adu-flat)."""
-        rng = np.random.default_rng(1)
-        mu = rng.uniform(0.0, 5e4, 200_000)
-        a, b = 40.0, 900.0
-        y = mu + rng.normal(size=mu.size) * np.sqrt(a * mu + b)
-        (ga, gb), (sa, sb) = detector.photon_transfer(y, mu, (3 * a, b / 3))
-        self.assertLess(abs(ga - a), 4 * sa)
-        self.assertLess(abs(gb - b), 4 * sb)
-        self.assertLess(sa, 0.01 * a)  # 2e5 cells measure the slope to well under a percent
-        D = 1000.0  # the same frames with a dark level left in: the mean moves, the variance does not
-        (da, db), (_, sdb) = detector.photon_transfer(y + D, mu + D, (a, b))
-        self.assertAlmostEqual(da, ga, delta=4 * sa)
-        self.assertLess(abs(db - (b - a * D)), 4 * sdb)
+class TestLeastDetermined(unittest.TestCase):
+    def test_eigen(self):
+        """least_determined: uncorrelated parameters give 1; two nearly equal columns of the information give a small
+        eigenvalue along their difference; a singular information gives 0 and its null vector."""
+        lam, _ = detector.least_determined(np.diag([4.0, 1e6, 9.0]))
+        self.assertAlmostEqual(lam, 1.0, places=12)
+        J = np.array([[1.0, 1.0 + 1e-3, 0.0], [1.0, 1.0, 0.0], [0.0, 0.0, 1.0], [0.5, 0.5 + 2e-3, 1.0]])
+        lam, v = detector.least_determined(J.T @ J)
+        self.assertLess(lam, 1e-3)
+        self.assertGreater(abs(v[0]), 0.6)
+        self.assertGreater(abs(v[1]), 0.6)
+        self.assertLess(abs(v[2]), 0.1)
+        lam, v = detector.least_determined(np.array([[1.0, 1.0], [1.0, 1.0]]))
+        self.assertEqual(lam, 0.0)
+        np.testing.assert_allclose(np.abs(v), [2**-0.5] * 2, rtol=1e-12)
 
 
 class TestRate(unittest.TestCase):
@@ -159,8 +158,8 @@ class TestHold(unittest.TestCase):
         names = detector.shared_names(True, True, 1, slow=True)
         self.assertEqual(names[3:6], ["core", "core_slow", "fraction"])
         self.assertEqual(detector.hold_rows("psf", halo=True, box=True, slow=True), (3, 4, 5))
-        self.assertEqual(detector.hold_rows("shape", halo=True, box=True, slow=True), (6, 7, 8, 9, 10))
-        self.assertEqual(len(names), 11)  # the crystal: its covariance's shape, five numbers
+        self.assertEqual(detector.hold_rows("shape", halo=True, box=True, slow=True), (6, 7, 8, 9))
+        self.assertEqual(len(names), 10)  # the crystal: the four numbers of its covariance that turn with omega
         with self.assertRaises(ValueError):  # a box crystal's size is always held, a chord's length not here
             detector.hold_rows("length", halo=True, box=True, slow=True)
         P = detector.parametrisation(len(names), hold=("psf",), halo=True, box=True, slow=True)
@@ -171,27 +170,27 @@ class TestHold(unittest.TestCase):
 class TestSolve(unittest.TestCase):
     def test_schur_complement(self):
         """_solve undamped is the Newton step of the whole system, and its Schur complement's inverse the whole
-        inverse's shared block, a spot's dead parameter (zero row: an omega offset inside one frame) left out."""
+        inverse's shared block, a spot's dead parameter (zero row: one that changes no cell) left out."""
         rng = np.random.default_rng(0)
-        ns, n_spots = 3, 4
-        F = np.zeros((n_spots, ns + 5, ns + 5))
+        ns, n_spots, kk = 3, 4, len(detector.PER_SPOT)
+        F = np.zeros((n_spots, ns + kk, ns + kk))
         for j in range(n_spots):
-            m = rng.normal(size=(ns + 5, ns + 5))
-            F[j] = m @ m.T + np.eye(ns + 5)
-        F[2, ns + 4, :], F[2, :, ns + 4] = 0.0, 0.0  # spot 2's omega offset changes no cell
-        g = rng.normal(size=(n_spots, ns + 5))
-        g[2, ns + 4] = 0.0
-        # the whole system: shared first, then each spot's 5
-        n = ns + 5 * n_spots
+            m = rng.normal(size=(ns + kk, ns + kk))
+            F[j] = m @ m.T + np.eye(ns + kk)
+        F[2, ns + kk - 1, :], F[2, :, ns + kk - 1] = 0.0, 0.0  # spot 2's last parameter changes no cell
+        g = rng.normal(size=(n_spots, ns + kk))
+        g[2, ns + kk - 1] = 0.0
+        # the whole system: shared first, then each spot's kk
+        n = ns + kk * n_spots
         H, gg = np.zeros((n, n)), np.zeros(n)
         for j in range(n_spots):
-            k = ns + 5 * j
+            o = ns + kk * j
             H[:ns, :ns] += F[j, :ns, :ns]
-            H[k : k + 5, :ns], H[:ns, k : k + 5] = F[j, ns:, :ns], F[j, :ns, ns:]
-            H[k : k + 5, k : k + 5] = F[j, ns:, ns:]
+            H[o : o + kk, :ns], H[:ns, o : o + kk] = F[j, ns:, :ns], F[j, :ns, ns:]
+            H[o : o + kk, o : o + kk] = F[j, ns:, ns:]
             gg[:ns] += g[j, :ns]
-            gg[k : k + 5] = g[j, ns:]
-        keep = np.arange(n) != ns + 5 * 2 + 4
+            gg[o : o + kk] = g[j, ns:]
+        keep = np.arange(n) != ns + kk * 2 + kk - 1
         step = np.zeros(n)
         step[keep] = -np.linalg.solve(H[np.ix_(keep, keep)], gg[keep])
         dt, ds, S = detector._solve(g, F, ns, 0.0)
@@ -215,20 +214,21 @@ class TestSolve(unittest.TestCase):
         self.assertLess(g[:, :3].sum(0) @ dt + np.sum(g[:, 3:] * ds), 0.0)
 
     def test_floor_bounds_a_weak_parameter(self):
-        """det-damping: a spot parameter whose cells change by eps (score ~ eps, information ~ eps^2) steps by ~1 / eps
-        damped by its diagonal alone, by at most |g| s^2 / mu with the floor, whatever eps; undamped, the floor changes
-        nothing."""
+        """det-damping: a spot parameter whose cells change by eps (score ~ eps, information ~ eps^2: a faint spot's log
+        intensity) steps by ~1 / eps damped by its diagonal alone, by at most |g| s^2 / mu with the floor, whatever eps;
+        undamped, the floor changes nothing."""
         rng = np.random.default_rng(2)
         ns, n_spots, n_cells = 2, 3, 40
-        floor = np.r_[np.ones(ns + 4), 1.0 / 0.2**2]  # the omega offset's scale: a frame of 0.2 deg
+        kk = len(detector.PER_SPOT)
+        floor = np.r_[np.ones(ns + kk - 1), 1.0 / 0.2**2]  # the weak parameter's scale s = 0.2
         steps = []
         for eps in (1e-2, 1e-4, 1e-6):
-            J = rng.normal(size=(n_spots, n_cells, ns + 5))
-            J[:, :, -1] *= eps  # the omega offset: its cells barely change
+            J = rng.normal(size=(n_spots, n_cells, ns + kk))
+            J[:, :, -1] *= eps  # the weak parameter: its cells barely change
             r = rng.normal(size=(n_spots, n_cells))
             g, F = np.einsum("jc,jck->jk", r, J), np.einsum("jck,jcl->jkl", J, J)
             mu = 1.0
-            _, plain, _ = detector._solve(g, F, ns, mu, np.zeros(ns + 5))  # the diagonal alone: the old damping
+            _, plain, _ = detector._solve(g, F, ns, mu, np.zeros(ns + kk))  # the diagonal alone: the old damping
             _, ds, _ = detector._solve(g, F, ns, mu, floor)
             steps.append((np.abs(plain[:, -1]).max(), np.abs(ds[:, -1]).max()))
             # the weak parameter alone: |g| s^2 / mu bounds it (its coupling, of order eps, only lowers it further)
@@ -340,7 +340,7 @@ class TestProgram(unittest.TestCase):
 
     def test_box_program(self):
         """A crystal in a box beam (det-box-cov) runs through the same program: one source with its covariance per
-        spot, its size held (det C = (a^2/12)^3), its shape fitted, and its optimised HLO under the chord's bound (the
+        spot, its vertical variance and horizontal mean held at the cube's a^2/12, its four other numbers fitted, and its optimised HLO under the chord's bound (the
         program's size does not grow with the sources per spot, a batch axis: the box's cost was its 64 renders)."""
         groups, crystal, geom, row, det, start = _program_case()
         real_jit, seen = jax.jit, {}
@@ -358,9 +358,12 @@ class TestProgram(unittest.TestCase):
 
         with mock.patch.object(jax, "jit", spy):
             out = detector.fit_spots(groups, crystal, geom, row, det, start, knots=1, max_iter=1, box=True)
-        self.assertEqual(out["shape"].shape, (5,))
+        self.assertEqual(out["shape"].shape, (4,))
         self.assertTrue(np.all(np.isfinite(out["shape"])))
-        np.testing.assert_allclose(np.linalg.det(out["cov"]), (100.0**2 / 12) ** 3, rtol=1e-12)
+        a2 = 100.0**2 / 12
+        np.testing.assert_allclose([out["cov"][2, 2], (out["cov"][0, 0] + out["cov"][1, 1]) / 2], a2, rtol=4 * 2.2e-16)
+        self.assertTrue(np.isfinite(out["eigen"]) and set(out["eigen_vector"]) <= set(detector.shared_names(
+            True, False, 1)) | {"ky=kz"})
         self.assertEqual(out["size"], 100.0)
         j, args = seen["calls"][0]
         size = len(j.lower(*args).compile().as_text().splitlines())

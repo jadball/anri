@@ -1157,40 +1157,99 @@ def test_box_degenerate():
     assert is_zero(sp.expand(series - (1 - 6 * th**2 + 15 * th**4)))
 
 
+def test_omega_zero():
+    """det-omega-zero: rotations about one axis compose by adding their angles, so R_z(w + d) U = R_z(w) (R_z(d) U)
+    for every orientation U, and a fixed tilt G outside R_z leaves it so."""
+    w, d = sp.symbols("omega delta", real=True)
+
+    def Rz(x):
+        return sp.Matrix([[sp.cos(x), -sp.sin(x), 0], [sp.sin(x), sp.cos(x), 0], [0, 0, 1]])
+
+    assert is_zero(sp.simplify(Rz(w + d) - Rz(w) * Rz(d)))
+    U = sp.Matrix(3, 3, sp.symbols("u0:9", real=True))
+    G = sp.Matrix(3, 3, sp.symbols("g0:9", real=True))
+    assert is_zero(sp.simplify(G * Rz(w + d) * U - G * Rz(w) * (Rz(d) * U)))
+
+
+def _box_sigma(t: sp.Matrix, w: sp.Expr, par: tuple) -> sp.Matrix:
+    """det-box-determines' spot covariance, rows (z, y), p = 1, with the point spread's variances (ss, sf) added."""
+    ss, sf, czz, h, u1, u2, u3, u4 = par
+    C = sp.Matrix([[h + u1, u2, u3], [u2, h - u1, u4], [u3, u4, czz]])
+    R = sp.Matrix([[sp.cos(w), -sp.sin(w), 0], [sp.sin(w), sp.cos(w), 0], [0, 0, 1]])
+    M0 = sp.Matrix([[-t[0], 0, 1], [-t[1], 1, 0]])
+    return sp.diag(ss, sf) + M0 * R * C * R.T * M0.T
+
+
+def test_box_determines():
+    """det-box-determines: M_0 is det-spot-move's M times p on a detector normal to the beam (rows z, y); the
+    derivatives of Sigma in C_zz and in h; over a rotation the Jacobian of (Sigma_zz, Sigma_yy, Sigma_zy) in
+    (ss, sf, C_zz, h, u1..u4) has rank 6 at t = 0, null along (ss, C_zz) and (sf, h); rank 7 when t varies, the
+    vertical null exact; and without C_zz and h the six numbers' Jacobian has rank 6."""
+    p, kx, ky, kz = sp.symbols("p k_x k_y k_z", positive=True)
+    A = p * sp.Matrix([[0, 0], [0, 1], [1, 0]])  # pixel axes along z (rows) and y
+    n, k = sp.Matrix([1, 0, 0]), sp.Matrix([kx, ky, kz])
+    Ap = (A.T * A).inv() * A.T
+    M = sp.Matrix.hstack(*[Ap * (d - k * (n.T * d)[0] / (n.T * k)[0]) for d in sp.eye(3).columnspace()])
+    t = sp.Matrix([kz / kx, ky / kx])
+    M0 = sp.Matrix([[-t[0], 0, 1], [-t[1], 1, 0]])
+    assert is_zero(M * p - M0)
+    # the derivatives, any omega
+    w = sp.Symbol("omega", real=True)
+    par = sp.symbols("ss sf czz h u1:5", real=True)
+    S = _box_sigma(t, w, par)
+    assert is_zero(sp.simplify(sp.diff(S, par[2]) - sp.Matrix([[1, 0], [0, 0]])))
+    assert is_zero(sp.simplify(sp.diff(S, par[3]) - (sp.Matrix([[0, 0], [0, 1]]) + t * t.T)))
+
+    def jac(ts: list, cols: list) -> sp.Matrix:
+        rows = []
+        for tt in ts:
+            for kk in range(6):
+                Sk = _box_sigma(sp.Matrix(tt), sp.pi * kk / 5, par)
+                for e in (Sk[0, 0], Sk[1, 1], Sk[0, 1]):
+                    rows.append([sp.diff(e, par[c]) for c in cols])
+        return sp.Matrix(rows).applyfunc(sp.nsimplify)
+
+    J0 = jac([(0, 0)], list(range(8)))
+    assert J0.rank() == 6
+    null = sp.Matrix.hstack(*J0.nullspace())
+    want = sp.Matrix([[-1, 0, 1, 0, 0, 0, 0, 0], [0, -1, 0, 1, 0, 0, 0, 0]]).T
+    assert sp.Matrix.hstack(null, want).rank() == 2
+    Jt = jac([(sp.Rational(1, 10), 0), (0, sp.Rational(1, 7)), (sp.Rational(1, 9), sp.Rational(1, 11))], list(range(8)))
+    assert Jt.rank() == 7
+    assert is_zero(Jt * want[:, 0])
+    assert jac([(0, 0)], [0, 1, 4, 5, 6, 7]).rank() == 6
+
+
 def test_box_cov():
     """det-box-cov: the covariance of an affine image J x + b of sources of covariance C is J C J^T (exact: the ray's
-    direction is fixed, so the spot moves linearly with its source, det-spot-move); and det(exp S) = 1 for a symmetric
-    traceless S, so det C = (a^2/12)^3 whatever the shape."""
+    direction is fixed, so the spot moves linearly with its source, det-spot-move); and the vertical variance and the
+    horizontal mean of C are the cube's a^2/12 for every u."""
     J = sp.Matrix(3, 3, sp.symbols("j0:9", real=True))
     x, m, b = vec("x"), vec("m"), vec("b")
     # y - E y = J (x - m) for y = J x + b, so (y - Ey)(y - Ey)^T = J (x - m)(x - m)^T J^T: its expectation J C J^T
     assert is_zero(((J * x + b) - (J * m + b)) - J * (x - m))
     assert is_zero((J * (x - m)) * (J * (x - m)).T - J * ((x - m) * (x - m).T) * J.T)
-    # exp of a symmetric S = Q diag(l) Q^T is Q diag(exp l) Q^T; traceless: l3 = -l1 - l2
-    l1, l2 = sp.symbols("l1 l2", real=True)
-    r = vec("r")
-    Q = sp.eye(3) + 2 / (1 + (r.T * r)[0]) * (skew(r) + r * r.T - (r.T * r)[0] * sp.eye(3))
-    E = Q * sp.diag(sp.exp(l1), sp.exp(l2), sp.exp(-l1 - l2)) * Q.T
-    assert is_zero(sp.simplify(E.det() - 1))
+    a = sp.Symbol("a", positive=True)
+    u1, u2, u3, u4 = sp.symbols("u1:5", real=True)
+    C = a**2 / 12 * sp.Matrix([[1 + u1, u2, u3], [u2, 1 - u1, u4], [u3, u4, 1]])
+    assert is_zero(C - C.T)
+    assert is_zero(C[2, 2] - a**2 / 12) and is_zero((C[0, 0] + C[1, 1]) / 2 - a**2 / 12)
 
 
 def test_box_cov_code():
-    """det-box-cov's code: box_cov is (a^2/12) exp(S) (S from its five numbers; exp through S's eigenvectors here), and
-    _peak_cov with pos_cov adds J C J^T, J = [M R; 0] from det-spot-move (M) and the sample-to-lab map at the spot's
-    omega (R), in float64."""
+    """det-box-cov's code: box_cov is (a^2/12) [[1 + u1, u2, u3], [u2, 1 - u1, u4], [u3, u4, 1]], and _peak_cov with
+    pos_cov adds J C J^T, J = [M R; 0] from det-spot-move (M) and the sample-to-lab map at the spot's omega (R), in
+    float64."""
     from anri.calib.detector import box_cov
     from anri.fwd.render import _peak_cov
     from anri.geom.gonio import scan_to_lab
 
-    shape, a = np.array([0.3, -0.2, 0.15, -0.1, 0.25]), 100.0
+    shape, a = np.array([0.3, -0.2, 0.15, -0.1]), 100.0
     with float64():
         C = np.asarray(box_cov(jnp.asarray(np.log(a)), jnp.asarray(shape)), np.float64)
-    S = np.array([[0.3, 0.15, -0.1], [0.15, -0.2, 0.25], [-0.1, 0.25, -0.1]])
-    lam, V = np.linalg.eigh(S)
-    C_ref = a**2 / 12 * (V * np.exp(lam)) @ V.T
-    # expm's Pade approximant and the reference's eigh: each a few tens of ulps of exp(S)'s largest value
-    np.testing.assert_allclose(C, C_ref, **tol(a**2 / 12 * np.exp(lam.max()), 64))
-    np.testing.assert_allclose(np.linalg.det(C), (a**2 / 12) ** 3, rtol=64 * EPS)
+    C_ref = a**2 / 12 * np.array([[1.3, -0.2, 0.15], [-0.2, 0.7, -0.1], [0.15, -0.1, 1.0]])
+    # exp(2 log a) / 12 times a sum of two numbers: a few ulps of the largest entry
+    np.testing.assert_allclose(C, C_ref, **tol(a**2 / 12 * 1.3, 8))
 
     ubi = np.linalg.qr(np.random.default_rng(4).normal(size=(3, 3)))[0] * 3.0
     pos, hkl = np.array([3.0, -7.0, 2.0]), np.array([1.0, 1.0, 0.0])

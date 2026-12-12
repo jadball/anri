@@ -222,10 +222,13 @@ bottom halves transfer towards opposite edges, charge left behind in the paralle
 and :math:`0.032 \pm 0.011` px²), and its skew has the same sign in both, near zero. So it is not a transfer trail,
 and not the residual charge in the serial register reported for the Frelon (Coan et al., 2006), which would act along
 the fast axis. Its cause is not known.
-The beam cannot make it (the same beam as the Eiger's, unfocused at this station) nor the crystal (a cube's second
-moments are the same in every direction). The 2024 grid image (no synchrotron beam), through holes that the spline
-makes a regular lattice to 0.3 px, is wider along the slow axis too: :math:`0.13 \pm 0.015` px² within 12 px of the
-central holes. ``frelon3/box_beam/detector_trial/field_check`` (``vert_*.py``, ``linenoise.py``, ``halves.py``,
+The beam cannot make it (the same beam as the Eiger's, unfocused at this station). The crystal can: its vertical
+variance adds to every spot's vertical variance exactly as this excess does (:eq:`det-box-determines`), and
+0.039 px² is a crystal 5 % taller than it is wide (105 µm high, 100 µm across), which nobody has measured. So the Si
+spots cannot tell the two apart, and the excess fitted to them is conditional on the crystal's shape. The 2024 grid
+image (no synchrotron beam, no crystal), through holes that the spline makes a regular lattice to 0.3 px, is wider
+along the slow axis too: :math:`0.13 \pm 0.015` px² within 12 px of the central holes, so the detector has a slow-axis
+excess of its own, not of the same size. ``frelon3/box_beam/detector_trial/field_check`` (``vert_*.py``, ``linenoise.py``, ``halves.py``,
 ``taper/grid_aniso.py``) in the calibration tree.
 
 **Code:** ``anri.fwd.render._peak_shape`` (geom "sig_psf_slow2", :math:`\sigma_s^2 - \sigma_f^2`),
@@ -891,19 +894,22 @@ So the Poisson fit of :eq:`det-fit` fits ADU unchanged, given :math:`\tilde{y}` 
 :math:`b_j > 0` is :math:`\tilde{\mu} > 0`, which is :math:`V > 0`. :math:`\tilde{y}` may be negative (read noise in a
 dark pixel); the likelihood is linear in it and stays defined.
 
-The fitted model gives the photon transfer back: the squared residuals :math:`r_c^2 = (y_c - \mu_c)^2` have expectation
-:math:`a\mu_c + b`, a linear model in :math:`(a, b)`, fitted by least squares weighted by :math:`1/V(\mu_c)^2` (the
-variance of :math:`r^2` for a Gaussian :math:`r` being :math:`2V^2`), iterated as :math:`V` changes. A fitted
-:math:`\mu` has its own parameters' share of each residual taken out: the expected sum of squares is short by the
-parameters' number, :math:`5` per spot of a window of :math:`n` cells, so :math:`a` and :math:`b` come out low by
-about :math:`5/n` of themselves (0.25 % for 2,000 cells). Where the light's spread is wider than the spots, :math:`\kappa` changes across a spot (above) and
-:math:`a` is a mean over the spots' cells, not the flat field's. A model that misfits the spots (a light spread it
-lacks, such as a box beam's shadow) can give :math:`a \le 0`, or a :math:`V` below zero at the faintest cells; the
-stage's second fit then keeps the variance it was started with, logged, since :math:`V` must be positive and is a
-working variance only.
+The working variance is the detector's photon transfer, measured from data without any model of the spots: the
+slope :math:`a` from flat-field pairs at the same exposure (the variance of the difference of two lights, less that of
+two darks, against the mean above dark, :eq:`det-adu-flat`; the fixed pattern cancels in each difference and the
+illumination's falloff gives the range of means), the intercept from the scan's own frames between its spots,
+:math:`b = V - a\mu` at the background (the read noise and the dark level at the scan's exposure). It is held, never
+fitted to a fit's residuals: their squares are the noise plus the model's misfit, which grows with the signal, so a
+misfitting model passes its misfit into :math:`V` and with it into the weights. **Measured:** on ID11's Frelon
+(serial 36), the flats give :math:`a` = 0.25-0.28 ADU over six conditions (2023-2024, a 40 kV lab source with and
+without 100 µm of Zr, 11,000-45,000 ADU above dark) and its Si rotation's frames (0.08 s) a background of 94 ADU with
+a variance of 40-47 ADU², so :math:`V = 0.27\mu + 18` ADU²; the same variance refitted to a fit's residuals came out
+:math:`58.5\mu + 6.2 \times 10^5` from every spot and :math:`0.21\mu + 36` from 40 of them
+(``frelon3/box_beam/detector_trial/photon_transfer`` in the calibration tree). Where the light's spread is wider
+than the spots, :math:`\kappa` changes across a spot (above) and the flat field's :math:`a` is not the spots' cells'
+variance: a working variance, which leaves the estimates consistent, and the sandwich below holds whatever it is.
 
-**Definition:** the photon transfer of the fit's residuals. **Code:** :func:`anri.calib.detector.photon_transfer`; no
-level-2 check (a fit: level 3).
+**Definition:** the working variance :math:`V = a\mu + b`, the detector's, given (``variance``).
 
 The model-based covariance, the inverse of the quasi-information, holds only if :math:`V` is the variance and the
 pixels are independent; :eq:`det-adu` says they are not. The spots are independent (distinct photons), so the
@@ -939,9 +945,9 @@ are 0.85 × 10⁻⁴, 1.6 × 10⁻³, 3.9 × 10⁻⁴ and 1.4 µm, the model-bas
 0.82 µm. The bandwidth (3 × 10⁻⁴ FWHM) scatters by 2.2 %, unbiased: on these pixels its radial variance is
 ~0.004 pixel² beside the core's 1, so only slow spots' omega widths (:eq:`det-split`, left out here) measure it well.
 Its robust standard error is erratic (a factor of 10 between draws): the sandwich estimates each direction from the
-spots that carry it, and few carry this one. The photon transfer fitted to these spots' cells has a slope of
+spots that carry it, and few carry this one. A photon transfer refitted to these spots' cells has a slope of
 0.09-0.19 ADU against the flat field's :math:`\kappa\operatorname{E}[G^2]/g = 1.3`: most cells are in spots' tails,
-where :math:`k_c(\vec{x}_0)` is small. A working variance, as above; the estimates do not depend on it.
+where :math:`k_c(\vec{x}_0)` is small; the stage holds the measured one.
 
 It holds for the photon counter too, where it tests :eq:`rec-poisson`: a robust standard error well above the
 model-based one is noise the model does not have (charge shared between pixels, a misfit of the mean).
@@ -1085,8 +1091,28 @@ two knot counts. No tie between omega and omega + 180° (Friedel pairs) is neede
 
 Its unknowns are shared, the beam's :math:`\sigma_\delta, \sigma_y, \sigma_z` (in :math:`R`, through
 :func:`anri.fwd.render._peak_cov`) and the detector's :math:`\sigma_1, \sigma_2, \phi`, and each spot's own: an
-intensity :math:`I_j`, a background :math:`b_j` and an offset of its centre in :math:`(s, f, \omega)` (the rotation's
-residuals are ~0.1 pixel, as large as the core). Nothing else of a spot's shape is free: its widths in every direction
+intensity :math:`I_j`, a background :math:`b_j` and an offset of its centre on the detector, :math:`(s, f)`: the
+pixels a spot lights fix its centre to ~0.003 pixel at :math:`10^5` photons, and the offsets fitted on ID11's Frelon
+(sd 0.15 pixel) are the rotation's residuals across the detector (sd 0.12 pixel), local errors of the distortion
+that no shared parameter describes. A spot has no omega of its own: its omega is the crystal's, the orientation and
+centre fitted to every spot of the rotation, through the goniometer. An omega zero :math:`\delta` is that
+orientation's turn about the axis,
+
+.. math::
+    :label: det-omega-zero
+
+    \matr{R}_z(\omega + \delta)\,\matr{U} = \matr{R}_z(\omega)\,\big(\matr{R}_z(\delta)\,\matr{U}\big),
+
+**Proof:** ``tests/theory/test_detector.py::test_omega_zero`` (rotations about one axis compose by adding their
+angles; the goniometer's fixed tilts stand outside :math:`\matr{R}_z(\omega)`),
+
+so it is in the rotation's UBI already. The rotation's omega residuals (0.045° rms on the Frelon's 0.2° frames) are
+the frames' rounding of the measured centroids, not the prediction's error: a spot within one frame is measured at
+its centre, :math:`0.2°/\sqrt{12} = 0.058°` rms. An omega offset per spot is not determined where a spot's light is
+in one frame (319 of 411 Si spots on the Frelon): moving it within the frame changes no cell, and a step that moves
+it into a dark frame leaves the spot's light nowhere, its intensity's maximum at zero.
+
+Nothing else of a spot's shape is free: its widths in every direction
 are the prediction's, as :eq:`det-split` requires. A box over the length along the beam is a radial box on the
 detector, of width :math:`t\,|\hat{u} \cdot \vec{m}(\hat{x})|`, ~0.1 pixel for 100 µm at 2θ = 6° and 180 mm, with
 :math:`\vec{m}` how far the spot moves per unit the source moves, its ray's direction fixed (:math:`\hat{k} =
@@ -1167,25 +1193,57 @@ along a pencil beam has no tangential term (:math:`(L^2/12)(\tan 2\theta/p)^2`, 
 widths measure the core alone, which is why a focused beam smaller than the crystal calibrates the point spread and a
 box beam does not.
 
-**Anri's rule:** a crystal in a box beam is fitted by what its spots' second moments determine: the shape of its
-covariance, its size held at the size given (the edge of the cube of the same volume), so the point spread's core is
-conditional on that size. The stage says so; another size :math:`a'` moves the core's variance by
-:math:`(a^2 - a'^2)/12p^2`. The crystal is one source at its centre :math:`\vec{c}` with the covariance
+What a box crystal's spots determine beside the point spread follows from the same projection, spot by spot. With the
+rotation axis along :math:`z`, the crystal's covariance in the lab at omega is
+:math:`\matr{C}' = \matr{R}_z(\omega)\matr{C}\matr{R}_z(\omega)^{\mathsf{T}}`, and on a detector normal to the beam
+with its pixel axes along :math:`z` (vertical) and :math:`y`, a spot's covariance from it, rows :math:`(z, y)`, is
+
+.. math::
+    :label: det-box-determines
+
+    \matr{\Sigma} = \frac{1}{p^2}\matr{M}_0\matr{C}'\matr{M}_0^{\mathsf{T}}, \quad
+    \matr{M}_0 = \begin{pmatrix} -t_z & 0 & 1 \\ -t_y & 1 & 0 \end{pmatrix}, \qquad
+    \frac{\partial\matr{\Sigma}}{\partial C_{zz}} = \frac{1}{p^2}\begin{pmatrix} 1 & 0 \\ 0 & 0 \end{pmatrix}, \quad
+    \frac{\partial\matr{\Sigma}}{\partial h} = \frac{1}{p^2}\left[\begin{pmatrix} 0 & 0 \\ 0 & 1 \end{pmatrix}
+    + \vec{t}\vec{t}^{\mathsf{T}}\right],
+
+**Definition:** :math:`\vec{t} = (t_z, t_y)` as in :eq:`det-box` (rows :math:`(z, y)`), :math:`h = (C_{xx} + C_{yy})/2`
+the horizontal block's mean variance (sample frame), :math:`\matr{M}_0` :eq:`det-spot-move` for this detector.
+
+The vertical variance :math:`C_{zz}` adds :math:`1/p^2` to every spot's vertical variance and nothing else, at every
+omega and every :math:`2\theta`: exactly what a point spread wider along the vertical pixel axis does
+(:eq:`det-psf-slow` on the Frelon, whose slow axis is vertical), so to the data the two are one number. The
+horizontal mean adds to the horizontal variance, the core's, and along the radius :math:`\vec{t}\vec{t}^{\mathsf{T}}`
+as the bandwidth does (:eq:`det-box-degenerate`). The rest of :math:`\matr{C}` turns with omega: its horizontal
+anisotropy :math:`(C_{xx} - C_{yy})/2` and :math:`C_{xy}` at :math:`2\omega`, its cross terms :math:`C_{xz}, C_{yz}` at
+:math:`\omega`; with the core's two variances these six have a Jacobian of full rank over a rotation, and they are
+determined.
+
+**Proof:** ``tests/theory/test_detector.py::test_box_determines`` (:math:`\matr{\Sigma}` from :math:`\matr{M}_0` and
+:math:`\matr{C}'`; its derivatives; the eight numbers' Jacobian over a rotation of rank 6 at :math:`\vec{t} = 0`,
+null along :math:`(\sigma_s^2, C_{zz}/p^2)` and :math:`(\sigma_f^2, h/p^2)`, and of rank 7 for
+:math:`\vec{t} \ne 0`, the vertical null exact; the six of rank 6). Tilts of the detector of a few mrad break the
+vertical null by as little.
+
+**Anri's rule:** a crystal in a box beam is held at the size given in its vertical variance and its horizontal mean
+(a cube's, :math:`a^2/12` each), and the four numbers that turn with omega are fitted:
 
 .. math::
     :label: det-box-cov
 
-    \matr{C} = \frac{a^2}{12}\exp(\matr{S}), \quad \operatorname{tr}\matr{S} = 0, \qquad
+    \matr{C} = \frac{a^2}{12}\begin{pmatrix} 1 + u_1 & u_2 & u_3 \\ u_2 & 1 - u_1 & u_4 \\ u_3 & u_4 & 1 \end{pmatrix},
+    \qquad
     \matr{\Sigma}_{(s, f, \omega)} \mathrel{+}= \matr{J}\matr{C}\matr{J}^{\mathsf{T}}, \quad
     \matr{J} = \frac{\partial(s, f, \omega)}{\partial\vec{x}}\Big|_{\vec{c}}.
 
-**Definition:** :math:`\matr{S}` is symmetric and traceless, five fitted numbers :math:`(S_{11}, S_{22}, S_{12},
-S_{13}, S_{23})` with :math:`S_{33} = -S_{11} - S_{22}` (sample frame), so :math:`\det\matr{C} = (a^2/12)^3` for every
-:math:`\matr{S}`: the volume is the held cube's, and :math:`\matr{S} = 0` is the cube; :math:`\matr{J}` is the
+**Definition:** the sample frame, :math:`z` the rotation axis; :math:`\vec{u} = 0` the cube; :math:`\matr{J}` the
 Jacobian of the spot's centroid in its source's position (its omega row is zero in a parallel beam). It replaces the
-chord's nodes in :eq:`det-fit`; the rest is unchanged. **Proof:** ``tests/theory/test_detector.py::test_box_cov`` (the
-covariance of an affine image, the ray's direction fixed: exact; the determinant), ``test_box_cov_code``
-(:func:`anri.fwd.render._peak_cov` adds :math:`\matr{J}\matr{C}\matr{J}^{\mathsf{T}}` with
+chord's nodes in :eq:`det-fit`; the rest is unchanged. The point spread's core and its vertical width are then
+conditional on the size: a crystal of horizontal size :math:`a_h` moves the horizontal core's variance by
+:math:`(a^2 - a_h^2)/12p^2`, one of vertical size :math:`a_v` the vertical core's by :math:`(a^2 - a_v^2)/12p^2`; the
+stage says so. **Proof:** ``tests/theory/test_detector.py::test_box_cov`` (the covariance of an affine image, the
+ray's direction fixed: exact; :math:`C_{zz}` and :math:`h` the cube's for every :math:`\vec{u}`),
+``test_box_cov_code`` (:func:`anri.fwd.render._peak_cov` adds :math:`\matr{J}\matr{C}\matr{J}^{\mathsf{T}}` with
 :math:`\matr{J}` from :eq:`det-spot-move`).
 
 **Code:** :func:`anri.calib.detector.box_cov`, ``anri.fwd.render._peak_cov`` (``pos_cov``).
@@ -1220,18 +1278,16 @@ infinite width, where its gradient vanishes.
 The damping has a floor in each parameter's own scale :math:`s_p`. A parameter whose cells change little has a score
 :math:`g \propto \epsilon` and an information :math:`D \propto \epsilon^2` (its Jacobian :math:`\epsilon` times a fixed
 vector), so a damping of the diagonal alone, :math:`D(1 + \mu)`, steps by :math:`g / (D(1 + \mu)) \propto 1/\epsilon`:
-without bound at any :math:`\mu`. A spot that crosses well inside one frame is such a parameter: its omega offset
-moves its light within the frame, a plateau of the likelihood, and only the rocking curve's tails beyond the faces
-curve it. On ID11's Frelon (0.2° frames, spots of ~0.05°) most spots are; the step sent their offsets to
-:math:`10^6` and the shared parameters with them, and every step was refused. Each block is damped instead as
+without bound at any :math:`\mu`. A faint spot's log intensity is such a parameter: its cells change by
+:math:`I_j` times its shape, so its score and its information go as :math:`I_j` and :math:`I_j^2` and its step as
+:math:`1/I_j`. Each block is damped instead as
 
 .. math::
     :label: det-damping
 
     \matr{D}' = \matr{D} + \mu\left(\operatorname{diag}\matr{D} + \operatorname{diag}(s_p^{-2})\right),
 
-with :math:`s_p` 1 for a logarithm or the logit, a pixel for a shift across the detector and the frames' omega width
-for a shift in omega. A parameter with no information then steps by at most :math:`|g|\,s_p^2 / \mu`, and
+with :math:`s_p` 1 for a logarithm or the logit and a pixel for a shift across the detector. A parameter with no information then steps by at most :math:`|g|\,s_p^2 / \mu`, and
 :math:`\matr{D}'` is positive definite for :math:`\mu > 0` (a damped step descends). The floor vanishes with
 :math:`\mu`: the undamped step, a stationary point and the covariance (:math:`\mu = 0`) are unchanged, so it is not a
 filter.
@@ -1284,7 +1340,7 @@ than :math:`1.3\,\epsilon_{32}\,s_c`,
 up to :math:`10^7\,\epsilon_{32}\,|\lambda_c - n_c|`
 (``tests/theory/test_detector.py::test_deviance_code``).
 
-Each spot's omega offset starts in the frame holding most of its light where its prediction falls outside that frame: a spot crossing within one frame lights that frame alone, and while the model's light is in another frame (or a gap between an interlaced scan's frames) the offset has no gradient. It starts with each spot's own parameters alone, the shared ones held (their starts are rough, and a joint step from
+The fit starts with each spot's own parameters alone, the shared ones held (their starts are rough, and a joint step from
 there moves the shared ones to make up for the spots'); that warm start stops at a gain below 1 or after 30 steps, as
 the joint fit moves every spot's parameters too.
 
@@ -1337,7 +1393,13 @@ What the fit determines, and what it must be given. Three groups of terms blur a
 fraction) and the crystal's path length along the beam at each omega (one convergence for both directions with
 ``one_convergence``, an assumption about the optics the human makes); it is given the sensor's kernel and takes the calibrant's orientation spread as
 zero. It reports the correlations of its fitted parameters (from the Fisher information of :eq:`det-fit` at the optimum) beside
-their values: a correlation near one means a systematic error in one term has moved the other.
+their values: a correlation near one means a systematic error in one term has moved the other. It reports too the
+smallest eigenvalue of that correlation matrix and its eigenvector, the combination of parameters the data determine
+least; below :math:`10^{-3}` (a combination known 30 times worse than its parameters alone) it says that combination
+is not determined, and the parameters in it, their standard errors and the fit's convergence are not to be quoted:
+a term must then be held, or the model changed, as :eq:`det-box-determines` did for a box crystal. A model's
+parameters are freed only where a derivation shows the data determine them together (a numbered equation with its
+proof, as :eq:`det-box-determines`), never because a residual is as large as an effect.
 
 A shared term measured better elsewhere can be held instead (``hold``), at the parameter file's value: the bandwidth
 and point spread fitted on another rotation at the same energy, or the convergence of an unfocused beam, the source's
@@ -1379,8 +1441,8 @@ both. The second is the result. A spot is never dropped for its fit's misfit or 
 exception: a spot whose model leaves its window dark (:math:`C_j \le 0`, the model at or below its background
 everywhere, or not finite) has no prediction, :math:`n_j \le 0` saying nothing about its rate, and its data may be
 among the brightest. It is left out of the second fit, and the stage logs how many were, and each one with its
-fitted intensity and its brightest data pixel: there the rendered shape misses the window (the start's path length, or
-an omega offset), and nothing bounds the intensity.
+fitted intensity and its brightest data pixel: there the rendered shape misses the window (a matched peak far from
+its prediction, or a start's path length), and nothing bounds the intensity.
 
 **Anri's rule:** ``max_rate`` is a continuous beam's. In the storage ring's 16- and 4-bunch filling modes a pixel counts
 at most once per bunch (5.7 and 1.4 MHz at the ESRF) and the counting law changes; the uniform, 7/8+1 and hybrid modes

@@ -6,8 +6,8 @@ Every spot of an undeformed crystal, calibrated first by a single rotation (UBI 
 :func:`anri.fwd.render.render_peaks` in a window of raw frames and pixels around it, and the windows are fitted
 together (Poisson). Shared: the bandwidth, the two convergences, the point spread (a core, a wing and the wing's
 fraction) and the crystal's chord along the beam as a function of omega (its path length, any convex shape:
-:func:`length_at`). Each spot: its intensity, its background and a small shift of its centre
-in (sc, fc, omega). Each spot's light comes from :data:`NODES` points along the beam
+:func:`length_at`). Each spot: its intensity, its background and a small shift of its centre on the detector (sc, fc);
+its omega is the crystal's (:eq:`det-omega-zero`). Each spot's light comes from :data:`NODES` points along the beam
 (Gauss-Legendre over the chord: :eq:`det-spot-move`); the sensor's depth kernel and the distortion are the renderer's.
 
 :func:`fit_spots` fits; :func:`peak_rate` predicts each spot's instantaneous peak rate (:eq:`det-rate`), from which
@@ -22,7 +22,6 @@ from collections.abc import Callable
 import jax
 import jax.numpy as jnp
 import numpy as np
-from jax.scipy.linalg import expm
 
 from anri.fwd import response
 from anri.fwd.render import _peak_cov, render_peaks
@@ -33,10 +32,12 @@ NODES = 4  # Gauss-Legendre points along the chord, and along each edge of a box
 SHARED = ("bandwidth", "ky", "kz", "core", "wing", "fraction", "length")  # "length": the chord at each knot (um)
 # SHARED is the default fit's; shared_names gives every fit's: a phosphor's halo (det-halo) has the core and the halo's
 # share ("fraction") in place of core, wing and fraction, and a crystal in a box beam the shape of its covariance,
-# "shape" (5: det-box-cov; its size held), in place of the chord's knots
+# "shape" (4: det-box-cov, the numbers that turn with omega; its vertical variance and horizontal mean held), in place
+# of the chord's knots
 BOX_CONVERGENCE = 1e-6  # rad: a box beam's convergence without an optics table, the source's angular size (det-box)
 # a phosphor's K-fluorescence halo (det-halo): the sds (px) of the Gaussians fitted to it, and the quadrature's nodes
-PER_SPOT = ("intensity", "background", "d_sc", "d_fc", "d_omega")
+PER_SPOT = ("intensity", "background", "d_sc", "d_fc")  # no omega: a spot's is the crystal's (det-omega-zero)
+EIGEN_MIN = 1e-3  # the correlation matrix's smallest eigenvalue below which a combination is not determined
 TOL = 1e-3  # converged: a step gains less log-likelihood than this, or the Newton decrement is below it (det-stop)
 WARM_TOL, WARM_ITER = 1.0, 30  # the spots-only warm start: it stops at a gain below 1 in log-likelihood, or 30 steps
 CHUNK = 8  # spots per step of the likelihood's map (memory: the renderer's cells of CHUNK x NODES x 2 peaks)
@@ -80,14 +81,16 @@ def beam_nodes(omega: jax.Array, centre: jax.Array, length: jax.Array, geom: dic
 
 
 def box_cov(log_size: jax.Array, shape: jax.Array) -> jax.Array:
-    """Return a box crystal's covariance (sample frame, um^2): (a^2 / 12) exp(S) (:eq:`det-box-cov`).
+    """Return a box crystal's covariance (sample frame, um^2), :eq:`det-box-cov`.
 
-    ``log_size`` the log of a, the edge of the cube of its volume (um), held; ``shape`` [5] the traceless symmetric S's
-    (S11, S22, S12, S13, S23), S33 = -S11 - S22, so det C = (a^2 / 12)^3 whatever the shape.
+    (a^2 / 12) [[1 + u1, u2, u3], [u2, 1 - u1, u4], [u3, u4, 1]]: ``log_size`` the log of a (um), held; ``shape`` [4]
+    (u1, u2, u3, u4), the numbers that turn with omega (:eq:`det-box-determines`). Its vertical variance C_zz and its
+    horizontal mean (C_xx + C_yy) / 2 are a^2 / 12 whatever the shape: the data cannot tell them from the point
+    spread's.
     """
-    s11, s22, s12, s13, s23 = (shape[k] for k in range(5))
-    S = jnp.array([[s11, s12, s13], [s12, s22, s23], [s13, s23, -s11 - s22]])
-    return jnp.exp(2 * log_size) / 12 * expm(S)
+    u1, u2, u3, u4 = (shape[k] for k in range(4))
+    one = jnp.ones_like(u1)
+    return jnp.exp(2 * log_size) / 12 * jnp.array([[one + u1, u2, u3], [u2, one - u1, u4], [u3, u4, one]])
 
 
 def box_edges(cov: np.ndarray) -> np.ndarray:
@@ -120,7 +123,7 @@ def psf_names(halo: bool, blur: bool = False, slow: bool = False) -> tuple:
 
 def shared_names(box: bool, halo: bool, knots: int, blur: bool = False, slow: bool = False) -> list:
     """Return the shared parameters' names in the fit's order (theta's rows)."""
-    crystal = [f"shape[{k}]" for k in range(5)] if box else [f"length[{k}]" for k in range(knots)]
+    crystal = [f"shape[{k}]" for k in range(4)] if box else [f"length[{k}]" for k in range(knots)]
     return ["bandwidth", "ky", "kz", *psf_names(halo, blur, slow), *crystal]
 
 
@@ -130,7 +133,7 @@ def _shared(theta: jax.Array, box: bool = False, halo: bool = False, blur: bool 
     The sds of the bandwidth (d lambda / lambda), the convergences (rad) and the point spread's core (px; along the
     fast axis with ``slow``, then its sd along the slow axis, :eq:`det-psf-slow`), then with ``blur`` the spread of light made at a phosphor's incident face (px, :eq:`det-blur`), then the wing (px) and its
     fraction, or with ``halo`` the halo's share (:eq:`det-halo`), and the crystal's chord along the beam at each knot
-    (um), or with ``box`` the shape of its covariance, S's five numbers (:eq:`det-box-cov`). Each is the exp of its
+    (um), or with ``box`` the shape of its covariance, u's four numbers (:eq:`det-box-cov`). Each is the exp of its
     row, the fraction the logistic of its row, the shape its rows as they are.
     """
     e = jnp.exp(theta[:3])
@@ -139,7 +142,7 @@ def _shared(theta: jax.Array, box: bool = False, halo: bool = False, blur: bool 
         out[name] = jax.nn.sigmoid(theta[3 + i]) if name == "fraction" else jnp.exp(theta[3 + i])
     o = 3 + len(psf_names(halo, blur, slow))
     if box:
-        return {**out, "shape": theta[o : o + 5]}
+        return {**out, "shape": theta[o : o + 4]}
     return {**out, "length": jnp.exp(theta[o:])}
 
 
@@ -156,9 +159,10 @@ def _model_chunk(theta: jax.Array, spots: jax.Array, d: dict, c: dict, window: t
         pos, w = beam_nodes(c["omega"], d["centre"], length_at(c["omega"], d["knots"], theta[o:]), d["geom"], d["dty"])
     k = pos.shape[1]  # sources per spot
     ent = {"ubi": jnp.broadcast_to(d["ubi"], (n * k, 3, 3)), "pos": pos.reshape(-1, 3),
-           "density": w.reshape(-1), "offset": jnp.repeat(spots[:, 2:5], k, 0)}  # fmt: skip
+           "density": w.reshape(-1),  # (d_sc, d_fc, 0): no omega offset (det-omega-zero)
+           "offset": jnp.repeat(jnp.concatenate([spots[:, 2:4], jnp.zeros_like(spots[:, :1])], 1), k, 0)}
     if d["box"]:
-        ent["pos_cov"] = jnp.broadcast_to(box_cov(d["log_size"], theta[o : o + 5]), (n * k, 3, 3))
+        ent["pos_cov"] = jnp.broadcast_to(box_cov(d["log_size"], theta[o : o + 4]), (n * k, 3, 3))
     e = jnp.arange(n * k)
     h = jnp.repeat(jnp.arange(n), k)
     br = jnp.repeat(c["branch"], k)
@@ -200,7 +204,7 @@ def _chunk_scores(theta: jax.Array, s: jax.Array, c: dict, n: jax.Array, good: j
                   det_shape: tuple) -> tuple:  # fmt: skip
     """Return one chunk's half deviance per cell, and per spot its score, information, model and rounding scale.
 
-    The score is [C, 13], the Fisher information [C, 13, 13], and the rounding scale the sum of each cell's scale
+    The score is [C, ns + k], the Fisher information [C, ns + k, ns + k] (k = len(PER_SPOT)), and the rounding scale the sum of each cell's scale
     squared (:eq:`det-stop`).
 
     Over the shared parameters, then the spot's own (:data:`PER_SPOT`). Each cell's term is lam - n + n log(n / lam)
@@ -216,7 +220,7 @@ def _chunk_scores(theta: jax.Array, s: jax.Array, c: dict, n: jax.Array, good: j
 
     z = jnp.concatenate([theta, jnp.zeros(s.shape[1])])
     lam = jnp.maximum(model(z), 1e-12)
-    J = jax.jacfwd(model)(z)  # [C, cells, ns + 5]
+    J = jax.jacfwd(model)(z)  # [C, cells, ns + len(PER_SPOT)]
     terms = jnp.where(good, _deviance(lam, n), 0.0)  # summed on the host in float64 (det-stop)
     r = jnp.where(good, 1.0 - n / lam, 0.0)
     w = jnp.where(good, 1.0 / lam, 0.0)
@@ -231,23 +235,22 @@ def _damped(D: np.ndarray, mu: float, floor: np.ndarray) -> np.ndarray:
 
 
 def _solve(g: np.ndarray, F: np.ndarray, n_shared: int, mu: float, floor: np.ndarray | None = None) -> tuple:
-    """Return the damped Fisher-scoring step (shared [n_shared], each spot's [N, 5]) and the shared Schur complement.
+    """Return the damped Fisher-scoring step (shared [n_shared], each spot's [N, k]) and the shared Schur complement.
 
-    g [N, n_shared + 5] and F [N, n_shared + 5, n_shared + 5] are each spot's score and information; the shared
+    g [N, n_shared + k] and F [N, n_shared + k, n_shared + k] are each spot's score and information; the shared
     parameters' are the sums of their first n_shared. Each block is damped as :eq:`det-damping` (Levenberg-Marquardt,
-    mu times its diagonal plus a floor), ``floor`` [n_shared + 5] the shared then a spot's 1 / s^2 (default ones), so a
-    spot's parameter that changes its cells little (an omega offset of a spot crossing well inside one frame) moves at
-    most ~ its score s^2 / mu. One that changes no cell has a zero row: undamped, the block's pseudo-inverse leaves it
-    unmoved and uncoupled.
+    mu times its diagonal plus a floor), ``floor`` [n_shared + k] the shared then a spot's 1 / s^2 (default ones), so a
+    parameter that changes the cells little (a faint spot's log intensity) moves at most ~ its score s^2 / mu. One
+    that changes no cell has a zero row: undamped, the block's pseudo-inverse leaves it unmoved and uncoupled.
     """
     ns = n_shared
     floor = np.ones(F.shape[-1]) if floor is None else np.asarray(floor, float)
     A = _damped(F[:, :ns, :ns].sum(0), mu, floor[:ns])
-    B = F[:, ns:, :ns]  # [N, 5, ns]
+    B = F[:, ns:, :ns]  # [N, k, ns]
     D = _damped(F[:, ns:, ns:], mu, floor[ns:])
     Dinv = np.linalg.pinv(D, hermitian=True)
     gs = g[:, ns:]
-    DB = Dinv @ B  # [N, 5, ns]
+    DB = Dinv @ B  # [N, k, ns]
     S = A - np.einsum("jki,jkl->il", B, DB)
     rhs = g[:, :ns].sum(0) - np.einsum("jki,jk->i", DB, gs)
     dt = -np.linalg.pinv(S, hermitian=True) @ rhs  # a shared parameter that changes no cell is left unmoved
@@ -293,43 +296,6 @@ def adu(lam: np.ndarray, a: float, b: float) -> np.ndarray:
     return a * np.asarray(lam) - b / a
 
 
-def photon_transfer(y: np.ndarray, mu: np.ndarray, start: tuple, n_iter: int = 20) -> tuple:
-    """Fit the variance's slope and intercept, V = a mu + b, to the squared residuals of a fitted model, in ADU.
-
-    (Theory page, detector: "An integrating detector", :eq:`det-adu-flat`.) Least squares of (y - mu)^2 on (mu, 1),
-    weighted by 1 / V^2, V from the last iteration's (a, b) (from ``start`` first); it stops when (a, b) change by
-    less than 1e-6 of themselves.
-
-    Parameters
-    ----------
-    y, mu
-        [n] the measured cells and the model's mean there (ADU)
-    start
-        (a, b): the first weights' variance
-
-    Returns
-    -------
-    tuple
-        (a, b) and their standard errors (a Gaussian residual's: Var(r^2) = 2 V^2)
-    """
-    y, mu = np.asarray(y, np.float64), np.asarray(mu, np.float64)
-    r2 = (y - mu) ** 2
-    X = np.stack([mu, np.ones_like(mu)], 1)
-    ab = np.asarray(start, np.float64)
-    cov = np.full((2, 2), np.nan)
-    for _ in range(n_iter):
-        V = X @ ab
-        w = 1.0 / np.maximum(V, 1e-6 * np.median(np.abs(V))) ** 2  # a cell where V <= 0 weighed as a near-zero V
-        A = X.T @ (w[:, None] * X)
-        new = np.linalg.solve(A, X.T @ (w * r2))
-        cov = 2.0 * np.linalg.inv(A)
-        done = np.all(np.abs(new - ab) <= 1e-6 * np.abs(new))
-        ab = new
-        if done:
-            break
-    return (float(ab[0]), float(ab[1])), (float(np.sqrt(cov[0, 0])), float(np.sqrt(cov[1, 1])))
-
-
 def sandwich(g: np.ndarray, F: np.ndarray, n_shared: int) -> np.ndarray:
     """Return the shared parameters' robust covariance, the sandwich over spots (:eq:`det-sandwich`).
 
@@ -347,7 +313,7 @@ def sandwich(g: np.ndarray, F: np.ndarray, n_shared: int) -> np.ndarray:
     return Sinv @ (u.T @ u) @ Sinv
 
 
-# the shared values a fit may hold, by name ("shape": a box crystal's, det-box-cov, whose size is always held;
+# the shared values a fit may hold, by name ("shape": a box crystal's u, det-box-cov, whose size is always held;
 # "length": every knot's chord)
 HOLD = ("bandwidth", "convergence", "psf", "shape", "length")
 
@@ -358,7 +324,7 @@ def hold_rows(name: str, halo: bool = False, box: bool = False, blur: bool = Fal
     o = 3 + len(psf_names(halo, blur, slow))
     rows = {"bandwidth": (0,), "convergence": (1, 2), "psf": tuple(range(3, o))}
     if box:
-        rows["shape"] = tuple(range(o, o + 5))
+        rows["shape"] = tuple(range(o, o + 4))
     else:
         rows["length"] = tuple(range(o, o + knots))
     if name not in rows:
@@ -450,12 +416,16 @@ def fit_spots(groups: list, crystal: dict, geom: dict, row: dict, det_shape: tup
     -------
     dict
         Each shared parameter (:func:`shared_names`) and its standard error (``<name>_se``; "length" [knots] the chord along the beam at
-        each knot, at omega "knots" degrees; with ``box`` instead "shape" [5], "size" (held, um), "cov" [3, 3] the
+        each knot, at omega "knots" degrees; with ``box`` instead "shape" [4], "size" (held, um), "cov" [3, 3] the
         crystal's covariance (um^2, sample frame) and "edges" [3, 3] those of the box of that covariance, columns
         along its principal axes, um); "correlation" [n, n], of the shared parameters in the fit's own
         parametrisation (logs of the spreads and lengths, the fraction's logit, the shape), from the Fisher information at
-        the optimum with each spot's parameters profiled out; the same from the sandwich over spots
-        (``<name>_se_robust``, "correlation_robust": :func:`sandwich`, :eq:`det-sandwich`); per group "spots" [n, 5]
+        the optimum with each spot's parameters profiled out; "eigen" the smallest eigenvalue of the fitted
+        parameters' correlation matrix and "eigen_vector" its eigenvector, by fitted parameter (names joined by "="
+        where one fitted parameter moves several), "determined" whether that eigenvalue is at least :data:`EIGEN_MIN`
+        (theory page, detector: "What the fit determines, and what it must be given"); the same from the sandwich over
+        spots (``<name>_se_robust``, "correlation_robust": :func:`sandwich`, :eq:`det-sandwich`); per group "spots"
+        [n, 4]
         (:data:`PER_SPOT`, NaN where not used) and "lam" [n, F, S, W] (the model); "nll" (the half deviance: the
         negative log-likelihood less its saturated value), "n_spots", "converged", "iterations", "stop" (what ended
         the joint fit: "gain", "decrement", "damping" or "iterations"), "decrement" (the shared parameters' Newton
@@ -506,7 +476,7 @@ def fit_spots(groups: list, crystal: dict, geom: dict, row: dict, det_shape: tup
     theta0 = np.array([np.log(start["bandwidth"]), np.log(start["ky"]), np.log(start["kz"]), np.log(start["core"]),
                        *([np.log(start["core_slow"])] if slow else []), *([np.log(start["blur"])] if blur else []), *([] if hb else [np.log(start["wing"])]),
                        np.log(start["fraction"] / (1 - start["fraction"])),
-                       *([0.0] * 5 if box
+                       *([0.0] * 4 if box
                          else np.log(np.broadcast_to(start["length"], (knots,))))])  # fmt: skip
     n_shared = len(theta0)
     unknown = (set(hold) - set(HOLD)) | (set(hold) & ({"length"} if box else {"shape"}))
@@ -518,9 +488,10 @@ def fit_spots(groups: list, crystal: dict, geom: dict, row: dict, det_shape: tup
         theta0[1] = theta0[2] = 0.5 * (theta0[1] + theta0[2])
     P = parametrisation(n_shared, one_convergence, tuple(hold), hb, box, blur, slow)
     n_fit = P.shape[1]
-    T = np.zeros((n_shared + 5, n_fit + 5))
+    n_own = len(PER_SPOT)
+    T = np.zeros((n_shared + n_own, n_fit + n_own))
     T[:n_shared, :n_fit] = P
-    T[n_shared:, n_fit:] = np.eye(5)
+    T[n_shared:, n_fit:] = np.eye(n_own)
     big = (None if spatial is None else tuple(jnp.asarray(x) for x in spatial), jnp.asarray(crystal["ubi"]),
            jnp.asarray(crystal["centre"]), jnp.asarray(knot_omega),
            tuple((g["chunks"], g["counts"], g["good"]) for g in data),
@@ -531,8 +502,8 @@ def fit_spots(groups: list, crystal: dict, geom: dict, row: dict, det_shape: tup
         d = with_arrays(big)
         out = [jax.lax.map(lambda a, w=g["window"]: _chunk_scores(theta, a[0], a[1], a[2], a[3], d, w, det_shape),
                            (sp, *arr)) for sp, g, arr in zip(sps, data, big[4])]  # fmt: skip
-        g = jnp.concatenate([o[1].reshape(-1, n_shared + 5) for o in out])
-        F = jnp.concatenate([o[2].reshape(-1, n_shared + 5, n_shared + 5) for o in out])
+        g = jnp.concatenate([o[1].reshape(-1, n_shared + n_own) for o in out])
+        F = jnp.concatenate([o[2].reshape(-1, n_shared + n_own, n_shared + n_own) for o in out])
         r2 = sum(jnp.sum(o[4]) for o in out)
         return tuple(o[0] for o in out), g, F, tuple(o[3] for o in out), r2
 
@@ -547,43 +518,27 @@ def fit_spots(groups: list, crystal: dict, geom: dict, row: dict, det_shape: tup
 
     # each spot's start: the background its counts' median, the intensity the rest over the unit-intensity model (one
     # evaluation of the same program the fit uses: no second one to compile)
-    # each spot's omega offset starts in the frame holding most of its light (background removed), at its middle,
-    # where the prediction falls outside it: a spot crossing within one frame lights only that frame, and its offset
-    # has no gradient while the model's light is in another frame or a gap between them (interlaced scans' 0.01 deg)
-    lo, hi = np.asarray(row["omega_lo"]), np.asarray(row["omega_hi"])
-    om0, moved = [], 0
-    for gr, g in zip(groups, data):
-        cnt = np.where(gr["good"], gr["counts"], np.nan)
-        per = np.nansum(cnt - np.nanmedian(cnt.reshape(len(cnt), -1), 1)[:, None, None, None], (2, 3))  # [n, F]
-        f = (np.asarray(gr["origin"][0]) + np.argmax(per, 1)) % len(lo)  # a window may wrap past the scan's end
-        om = np.asarray(gr["omega"], float)
-        d = np.where((om >= lo[f]) & (om <= hi[f]), 0.0, 0.5 * (lo[f] + hi[f]) - om)
-        om0.append(_chunked(d, g["n_chunks"]))
-        moved += int(np.count_nonzero(d))
     sp0 = []
-    unit = evaluate(theta0, tuple(jnp.zeros((g["n_chunks"], CHUNK, 5)).at[..., 4].set(o) for g, o in zip(data, om0)))[3]
-    for g, u, o in zip(data, unit, om0):
+    unit = evaluate(theta0, tuple(jnp.zeros((g["n_chunks"], CHUNK, n_own)) for g in data))[3]
+    for g, u in zip(data, unit):
         u = np.asarray(u).reshape(g["n_chunks"] * CHUNK, -1) - 1.0  # the background exp(0) = 1 removed
         cnt = np.asarray(g["counts"]).reshape(len(u), -1)
         gd = np.asarray(g["good"]).reshape(len(u), -1)
         bg = np.array([np.median(c[k]) if k.any() else 0.0 for c, k in zip(cnt, gd)])
         tot = np.array([max((c[k] - b).sum(), 1.0) for c, k, b in zip(cnt, gd, bg)])
-        s = np.zeros((len(u), 5))
+        s = np.zeros((len(u), n_own))
         s[:, 0] = np.log(tot / np.maximum(u.sum(1), 1e-30))
         s[:, 1] = np.log(np.maximum(bg, 1e-3))
-        s[:, 4] = np.asarray(o).ravel()
         sp0.append(s.ravel())
-    log(f"start: {moved} spots' omega offsets moved into the frame holding their light")
-    sps = tuple(jnp.asarray(x.reshape(g["n_chunks"], CHUNK, 5)) for x, g in zip(sp0, data))
-
+    sps = tuple(jnp.asarray(x.reshape(g["n_chunks"], CHUNK, n_own)) for x, g in zip(sp0, data))
 
     # Fisher scoring, Levenberg-Marquardt damped, each spot's parameters eliminated by the Schur complement: invariant
     # to each parameter's scale (a spot's intensity and offsets have curvatures from 1e3 to 1e9). Stops when a step
     # gains less than TOL in log-likelihood; the warm start, only a start (the joint fit moves every spot's parameters
-    # too), at WARM_TOL or WARM_ITER: a few spots with weakly determined offsets can creep for many steps.
-    # the damping's floor (det-damping): 1 / s^2, s one unit of a log, the logit or a pixel, the frames' width in omega
-    frame = float(np.median(np.asarray(row["omega_hi"]) - np.asarray(row["omega_lo"])))
-    floor = np.r_[np.ones(n_fit + 4), 1.0 / frame**2]
+    # too), at WARM_TOL or WARM_ITER: a few faint spots can creep for many steps.
+    # the damping's floor (det-damping): 1 / s^2, s one unit of a log, the logit or a pixel: ones
+    floor = np.ones(n_fit + n_own)
+
     def decrement(g: np.ndarray, F: np.ndarray) -> tuple:
         """Return the Newton decrement g' F^-1 g / 2 (det-stop) of the shared parameters, and of all.
 
@@ -660,6 +615,8 @@ def fit_spots(groups: list, crystal: dict, geom: dict, row: dict, det_shape: tup
     with np.errstate(invalid="ignore", divide="ignore"):
         corr = cov / np.outer(se, se)  # NaN in a held value's row and column
         corr_r = cov_r / np.outer(se_r, se_r)
+    fit_names = ["=".join(names[i] for i in np.flatnonzero(P[:, j])) for j in range(n_fit)]
+    eig, eig_vec = least_determined(S)
     theta = jnp.asarray(theta)
     p = {k: np.asarray(v, np.float64) for k, v in _shared(theta, box, hb, blur, slow).items()}
     out: dict = {k: float(v) if v.ndim == 0 else v for k, v in p.items()}
@@ -667,7 +624,7 @@ def fit_spots(groups: list, crystal: dict, geom: dict, row: dict, det_shape: tup
         jac = p[k] * (1 - p[k]) if k == "fraction" else p[k]
         out[f"{k}_se"], out[f"{k}_se_robust"] = float(se[i] * jac), float(se_r[i] * jac)
     if box:
-        out["shape_se"], out["shape_se_robust"] = se[o : o + 5], se_r[o : o + 5]
+        out["shape_se"], out["shape_se_robust"] = se[o : o + 4], se_r[o : o + 4]
         out["size"] = size
         with float64():
             out["cov"] = np.asarray(box_cov(jnp.asarray(log_size), jnp.asarray(p["shape"])), np.float64)
@@ -679,7 +636,7 @@ def fit_spots(groups: list, crystal: dict, geom: dict, row: dict, det_shape: tup
         out["halo"] = (np.asarray(halo[0], np.float64), np.asarray(halo[1], np.float64))
     out["groups"] = []
     for gr, g, u, sp, lam in zip(groups, data, uses, sps, lams):
-        per = np.asarray(sp).reshape(-1, 5)[: g["n"]].copy()
+        per = np.asarray(sp).reshape(-1, n_own)[: g["n"]].copy()
         per[:, :2] = np.exp(per[:, :2])
         per[~u] = np.nan
         full = np.asarray(lam).reshape(-1, *g["window"])[: g["n"]].copy()
@@ -688,6 +645,8 @@ def fit_spots(groups: list, crystal: dict, geom: dict, row: dict, det_shape: tup
     out.update({"correlation": corr, "correlation_robust": corr_r, "nll": nll,
                 "n_spots": int(sum(u.sum() for u in uses)), "converged": converged, "iterations": it,
                 "stop": stop, "decrement": dec, "decrement_all": dec_all, "rounding": noise[0],
+                "eigen": eig, "eigen_vector": {k: float(v) for k, v in zip(fit_names, eig_vec)},
+                "determined": bool(eig >= EIGEN_MIN),
                 "step_left": {k: float(v) for k, v in zip(names, z_left)}})  # fmt: skip
     log(f"{out['n_spots']} spots: " + ", ".join(f"{k} {out[k]:.4g} ({out[k + '_se']:.2g})" for k in names[:o])
         + (f", the box of the crystal's covariance {np.round(np.linalg.norm(out['edges'], axis=0), 1)} um (its "
@@ -697,7 +656,34 @@ def fit_spots(groups: list, crystal: dict, geom: dict, row: dict, det_shape: tup
         f"decrement {dec:.2g} shared, {dec_all:.2g} with the spots', half deviance rounding {noise[0]:.2g})"
         + ("" if converged else "; the step left, in standard errors: " + ", ".join(
             f"{names[i]} {z_left[i]:.2g}" for i in np.argsort(-z_left)[:3])))  # fmt: skip
+    big_parts = ", ".join(f"{fit_names[i]} {eig_vec[i]:+.2f}" for i in np.argsort(-np.abs(eig_vec))[:4])
+    log(f"the correlation matrix's smallest eigenvalue {eig:.2g}, along {big_parts}"
+        + ("" if eig >= EIGEN_MIN else f": below {EIGEN_MIN:g}, that combination is not determined; its parameters, "
+           "their standard errors and the convergence are not to be quoted (hold one, or change the model)"))
     return out
+
+
+def least_determined(S: np.ndarray) -> tuple:
+    """Return the smallest eigenvalue of the correlation matrix of information ``S`` [k, k] and its eigenvector.
+
+    The correlation of S^-1 (theory page, detector: "What the fit determines, and what it must be given"). A singular
+    S (a combination that changes no cell) gives 0 and the null vector of S scaled by its diagonal.
+    """
+    S = np.asarray(S, np.float64)
+    d = np.sqrt(np.clip(np.diag(S), 0, None))
+    try:
+        cov = np.linalg.inv(S)
+        ok = np.all(np.isfinite(cov)) and np.all(np.diag(cov) > 0)
+    except np.linalg.LinAlgError:
+        ok = False
+    if not ok:
+        with np.errstate(invalid="ignore", divide="ignore"):
+            Sn = np.where(np.outer(d, d) > 0, S / np.outer(d, d), 0.0)
+        lam, V = np.linalg.eigh(Sn)
+        return 0.0, V[:, 0]
+    sd = np.sqrt(np.diag(cov))
+    lam, V = np.linalg.eigh(cov / np.outer(sd, sd))
+    return float(max(lam[0], 0.0)), V[:, 0]
 
 
 def peak_rate(lam: np.ndarray, background: np.ndarray, sig_omega: np.ndarray, exposure: float,
