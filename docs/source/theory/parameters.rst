@@ -142,10 +142,13 @@ tier (below, "Files and tiers"). A fitted group is what one fit freed within one
 writes several groups with the same ``fitted`` and ``id``, each naming the others as its partners:
 
 - a ring, scan or rotation fit: the detector's pose (distance, centre and tilts, whole) to the setup, and the
-  wavelength, when it was free, to the beam;
+  wavelength, when it was free, to the beam. The calibration file holds its fitted geometry as these tables
+  (``geometry/beam`` and ``geometry/detector/<name>``, :func:`anri.calib.stages.write_geometry`), the rotation axis's
+  tilt in its goniometer, as in a parameter file: never as ImageD11's parameters;
 - a fit of the beam's spreads and the detector's response (``python -m anri.calib detector``): the bandwidth to the
   beam, the convergence to the optics, and the point spread (``psf``) to the detector at that energy, each unless
-  held (``--hold``). It holds the sensor, and the wavelength and pose of the rotation it was given. The crystal's own
+  held (``--hold``). It holds the sensor, and the wavelength and pose of the rotation it was given: it reads them
+  from its parameter file, which must hold the rotation's (written from it by ``params``; refused otherwise). The crystal's own
   path length is never written: it is the sample's.
 
 A rotation or scan fit's pose was fitted with the axis at y0 (:doc:`calibration`, :eq:`cal-origin-gauge`,
@@ -200,9 +203,7 @@ convergence) are not written: each group names its calibration file, which keeps
 is never overwritten: a calibration writes a new variant of it, based on the file that held the group before (the
 file it replaces, :math:`\mathcal{T}` below, and so its other quantities), and a block chooses a variant through its
 base list. ``params`` also writes the file it is given, based on the calibration's parameter file and the new
-variants, to use at once. Started from ImageD11's files, it writes their whole geometry into that file (``[gonio]``,
-the instrument, its roles and offsets, with :math:`-y_0` on ``dty``; ``[beam]`` and the detector), but for the groups.
-A free lattice scale is a new CIF (``[phases]``), written beside the file.
+variants, to use at once. A free lattice scale is a new CIF (``[phases]``), written beside the file.
 
 **Code:** :func:`anri.calib.stages.write_params`. On the command line one quantity of a
 group may be overridden; the group's correlation is then dropped, and the stage logs it.

@@ -14,7 +14,7 @@ import numpy as np
 from anri.io.provenance import read_gonio, read_provenance
 
 from . import fit
-from .stages import select_occupancy
+from .stages import read_geometry, select_occupancy
 
 
 def read_rings(rings_file: str) -> dict:
@@ -38,8 +38,8 @@ def read_rings(rings_file: str) -> dict:
     p = read_provenance(rings_file)
     out: dict = {"start": {k[len("start_") :]: v for k, v in p["resolved"].items() if k.startswith("start_")},
                  "tols": list(p["options"]["tols"])}  # fmt: skip
+    out["geometry"] = read_geometry(rings_file)["pars"]
     with h5py.File(rings_file, "r") as h:
-        out["geometry"] = {k: (v.item() if hasattr(v, "item") else v) for k, v in h["geometry"].attrs.items()}
         out["free"] = [f.decode() for f in h["free"][()]]
         out["err"] = dict(zip(out["free"], np.sqrt(np.diag(h["cov"][()]))))
         for k in ("tth", "used", "offset_start", "offset", "intensity"):
@@ -126,19 +126,19 @@ def read_calib(calib_file: str) -> dict:
     -------
     dict
         "start", "fitted" and "err" (each free parameter's starting and fitted values and standard deviation),
-        "free", "geometry" (ImageD11 parameters, with "lattice_scale"), "pars" (the fit's parameters, to match with,
+        "free", "geometry" (the fitted detector and wavelength, :func:`anri.calib.stages.read_geometry`'s "pars"), "pars" (the fit's parameters, to match with,
         :func:`match_distances`), "sig" [3] (the last round's standard deviations in sc, fc and omega), "ubi" [G, 3,
         3], "strain" [G, 3, 3] and "n_peaks" [G] (:func:`anri.calib.fit.strain_left`), "matched" (each matched peak's
         "residual" [P, 3], "sc", "fc", "omega", "dty", ...), "tols", "clip" (the stage's options) and "results"
     """
     p = read_provenance(calib_file)
+    geo = read_geometry(calib_file)
+    geometry, scale = geo["pars"], geo["lattice_scale"]
     with h5py.File(calib_file, "r") as h:
-        geometry = {k: (v.item() if hasattr(v, "item") else v) for k, v in h["geometry"].attrs.items()}
         free = [f.decode() for f in h["free"][()]]
         out = {k: h[k][()] for k in ("sig", "ubi", "strain", "n_peaks")}
         out["err"] = dict(zip(free, np.sqrt(np.diag(h["cov"][()]))))
         out["matched"] = {k: h[f"matched/{k}"][()] for k in h["matched"]}
-    scale = float(geometry["lattice_scale"])
     gonio = read_gonio(calib_file)
     offsets = {k: gonio["offsets"][k[len(fit.OFFSET) :]] for k in free if k.startswith(fit.OFFSET)}  # the fitted offsets
     out.update(free=free, geometry=geometry, results=p["results"], tols=list(p["options"]["tols"]),

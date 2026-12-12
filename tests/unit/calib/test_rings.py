@@ -115,7 +115,7 @@ class TestFitRings(unittest.TestCase):
         cell = {"cell__a": SI[0][0], "cell__b": SI[0][1], "cell__c": SI[0][2], "cell_alpha": 90.0,
                 "cell_beta": 90.0, "cell_gamma": 90.0, "cell_lattice_[P,A,B,C,I,F,R]": SI[1]}  # fmt: skip
         with tempfile.TemporaryDirectory() as tmp:
-            start = fit.imaged11_pars(_start(), 0.0, 0.0)
+            start = {k: v for k, v in _start().items() if k not in ("lattice", *fit.TRANSLATION)}
             parfile = nscope_params(os.path.join(tmp, "start"), start, {"Si": cell})  # the stage reads TOML only
             img = os.path.join(tmp, "si.edf")
             fabio.edfimage.EdfImage(data=_image().astype(np.float32)).write(img)

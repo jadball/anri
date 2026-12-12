@@ -333,18 +333,6 @@ def base_pars(pars: dict, gonio: dict | None = None, y0: float = 0.0) -> dict:
     return out
 
 
-def imaged11_pars(pars: dict, wedge: float, chi: float) -> dict:
-    """Return ImageD11 detector and beam parameters from the fit's, with ``wedge`` and ``chi`` (no lattice scale).
-
-    The translation is left out: it is where the calibrant sat, not the instrument's, and in an ImageD11 parameter
-    file it would move every sample's grains.
-    """
-    drop = ("lattice", "y0", "frame", "stack", "stage_readings", "stage_offsets", *TRANSLATION)
-    out = {k: v for k, v in pars.items() if k not in drop and not k.startswith(OFFSET)}
-    out.update(wedge=float(wedge), chi=float(chi))
-    return out
-
-
 def fit_geometry(peaks: dict, m: dict, ubi: np.ndarray, pars: dict, free: tuple, sig: np.ndarray,
                  n_iter: int = 10, strain: bool = False, log: Callable = print) -> tuple:  # fmt: skip
     """Fit the free parameters and every orientation to matched peaks by Levenberg-Marquardt.

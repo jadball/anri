@@ -42,8 +42,9 @@ the beam centre). Suspect a wedge when the omega residuals go as cot(eta), worst
 Its checks are the scan fit's (the log, the residuals, the strain left, below).
 
 Then, per experiment (the beam's spreads change with it), on an undeformed crystal's single rotation calibrated
-first: `python -m anri.calib detector <..._rotation.h5> --parfile block.toml --size 100` (-> `<...>_detector.h5`)
-fits the beam's bandwidth and convergence, the detector's point spread (a core, a wing and its fraction) and the
+first: `python -m anri.calib detector <..._rotation.h5> --parfile block.toml --size 100` (-> `<...>_detector.h5`;
+`block.toml` must hold that rotation's fitted pose and wavelength, i.e. be based on its `params` output, on the
+rotation's goniometer: refused otherwise) fits the beam's bandwidth and convergence, the detector's point spread (a core, a wing and its fraction) and the
 crystal's path length along the beam at each omega (any shape) to every isolated spot in windows of the raw frames. It is given the sensor (the
 detector's `sensor`: absorption length and thickness, needed: the fit cannot tell it from the crystal's length) and
 the counter's linear range (the detector's `max_rate`, or `--max-rate`), and takes the crystal's orientation spread as

@@ -96,7 +96,7 @@ class TestFrelon(unittest.TestCase):
     def test_rings(self):
         """A CeO2 powder image on the Frelon (its rings at the distorted pixels): from a start 3% off in distance and
         6 pixels off in centre, the rings stage returns to the geometry."""
-        from anri.calib.stages import stage_rings
+        from anri.calib.stages import read_geometry, stage_rings
 
         start = dict(TRUE, distance=TRUE["distance"] * 1.03, y_center=TRUE["y_center"] + 6.0,
                      z_center=TRUE["z_center"] - 4.0, tilt_x=0.0, tilt_y=0.0, tilt_z=0.0)  # fmt: skip
@@ -115,8 +115,8 @@ class TestFrelon(unittest.TestCase):
             fabio.edfimage.edfimage(image.astype(np.float32)).write(os.path.join(d, "ceo2.edf"))
             out = stage_rings(os.path.join(d, "ceo2.edf"), os.path.join(d, "r.h5"), parfile=parfile, phase="CeO2",
                               threshold=20.0, max_shift=20.0, log=lambda _: None)  # fmt: skip
+            got = read_geometry(out)["pars"]
             with h5py.File(out, "r") as h:
-                got = dict(h["geometry"].attrs)
                 self.assertTrue(h["cov"].attrs["determined"])
                 self.assertEqual(set(h["cov"].attrs["eigen_names"]), set(h["free"][()].astype(str)))
         self.assertLess(abs(got["distance"] / TRUE["distance"] - 1), 1e-4)
@@ -128,10 +128,13 @@ class TestFrelon(unittest.TestCase):
     def test_rotation(self):
         """A Si crystal turned once at TDXRD (diffty 14.3039 mm), its frames interlaced, on the Frelon: from a start a
         little off, the rotation stage returns to the geometry, y0 taken as the scan's diffty (cal-rot-y0)."""
+        from anri.calib.stages import read_geometry
+
         with tempfile.TemporaryDirectory() as d:
             out, logged = self._rotation(d)
+            got = read_geometry(out)["pars"]
             with h5py.File(out, "r") as hf:
-                got, free = dict(hf["geometry"].attrs), [x.decode() for x in hf["free"][()]]
+                free = [x.decode() for x in hf["free"][()]]
                 err = dict(zip(free, np.sqrt(np.diag(hf["cov"][()]))))
 
                 self.assertTrue(hf["cov"].attrs["determined"])
@@ -145,21 +148,21 @@ class TestFrelon(unittest.TestCase):
     def test_rotation_wedge(self):
         """The axis tilted toward the beam (diffry 0.01 degrees), the start at 0 and every offset offered
         (cal-offsets-select): the wedge is fitted, the other offsets held; the goniometer written holds it, ImageD11's
-        wedge is its (axis_wedge), and params writes it as a block-tier group, the pose its partner, which loads with the
+        and params writes it as a group, the pose its partner, which loads with the
         instrument; read_calib reads the offset's start and fitted value."""
-        from anri.calib.stages import write_params
+        from anri.calib.stages import read_geometry, write_params
 
         wedge = 0.01
         free = ("distance", "y_center", "z_center", "tilt_x", "tilt_y", "tilt_z", "wavelength", "offsets")
         with tempfile.TemporaryDirectory() as d:
             out, logged = self._rotation(d, wedge, free)
+            got = read_geometry(out)["pars"]
             with h5py.File(out, "r") as hf:
-                got, names = dict(hf["geometry"].attrs), [x.decode() for x in hf["free"][()]]
+                names = [x.decode() for x in hf["free"][()]]
                 err = dict(zip(names, np.sqrt(np.diag(hf["cov"][()]))))
                 fitted = float(hf["gonio/offsets"].attrs["diffry"])
             self.assertEqual(names, [*free[:-1], "gonio.offsets.diffry"])
             self.assertLess(abs(fitted - wedge), 5 * err["gonio.offsets.diffry"])
-            self.assertAlmostEqual(got["wedge"], -fitted, delta=1e-9)  # ImageD11's wedge turns the other way
             for k in free[:-1]:
                 self.assertLess(abs(got[k] - TRUE[k]), 5 * err[k], k)
             self.assertEqual(sum(ln.startswith("offset of tilt_x: held") for ln in logged), 1)  # chi: tilt_x's
