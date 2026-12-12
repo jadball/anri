@@ -378,7 +378,8 @@ choices agree. The rotation's file stores the y0 used as the ``dty`` stage's off
 **The fit.** Each grain's rotation and position across the axis (five numbers) are its own block, eliminated as in
 :eq:`cal-schur`. The heights are coupled by the choice above, so they are free numbers of the shared system (one per
 grain but the last, whose height is minus their sum), with the geometry. A calibrant frees the wavelength, any other
-sample the lattice scale (:eq:`dif-ewald`, "What the scan separates" above); wedge and chi stay fixed.
+sample the lattice scale (:eq:`dif-ewald`, "What the scan separates" above); the goniometer's offsets stay
+fixed unless asked for ("The goniometer's offsets", below).
 
 **What a rotation determines.** With the geometry, the wavelength, the lattice scale and every grain's rotation and
 translation free, the residuals' Jacobian :math:`\matr{J}` (its rank the data's, by the implicit function theorem:
@@ -405,6 +406,68 @@ along the beam are not proved here. The fit reports its correlation matrix's sma
 
 **Code:** :func:`anri.calib.fit.match_grains`, :func:`anri.calib.fit.fit_grains`, :func:`anri.calib.stages.stage_rotation`.
 
+**The goniometer's offsets.** Each stage of an instrument reads its motor plus an offset (:doc:`parameters`, "The
+stages of an instrument"), and the scan's frame is built from them (:eq:`frm-reduce`). Which offsets a single rotation
+determines follows from what each does to the peaks. A stage above ω moves or turns every grain with it: each grain's
+own rotation and translation take it up. Below ω, with dty fixed, a translation moves every origin by one lab shift,
+which the detector takes up (:eq:`cal-origin-gauge`); a turn about ω's own axis is ω's offset, which each grain's
+rotation takes up; a turn about the beam turns the axis and the detector together about the beam, which the detector's
+tilt_x takes up (ImageD11's chi: anri's lab has none, :eq:`par-lab`). The turn about the third direction,
+:math:`\hat{a}_\omega \times \hat{x}_l` (the wedge: about :math:`\hat{y}_l` on ID11 and ID03), tilts the axis toward
+the beam, which nothing else does. For one crystal its height held, the geometry with the wavelength free, and the
+offsets :math:`(l_y, l_z, w_y, w_x, w_z)` of translations along y and z and rotations about y, x and z below ω, the
+residuals' Jacobian has
+
+.. math::
+    :label: cal-rot-offsets
+
+    \ker\matr{J} = \operatorname{span}\big\{(\delta l_y = 1,\ \delta\vec{x}_{\det}(\hat{y})),\ \
+    (\delta l_z = 1,\ \delta\vec{x}_{\det}(\hat{z})),\ \ (\delta w_x = 1,\ \delta t_x = 1),\ \
+    (\delta w_z = 1,\ \delta a_z = -\tfrac{1}{2},\ \delta\vec{t} = (t_y, -t_x, 0))\big\}
+
+**Proof:** ``tests/theory/test_calibration.py::test_rotation_offsets`` (40 digits: the four vectors null to
+:math:`10^{-35}`, the next singular value :math:`5 \times 10^{-2}`, the distance against the wavelength as without the
+offsets; with the four held, of full rank),
+
+with :math:`\delta\vec{x}_{\det}(\hat{e})` the distance and beam centre moved for a lab shift :math:`\hat{e}`
+(:eq:`cal-origin-gauge`); the last is the crystal turned back about the axis (Rodrigues :math:`\vec{a}`) with its
+centre :math:`\vec{t}`. So the wedge alone is determined: it moves each
+peak's ω by :math:`\delta\omega = (g_z / g_y)\,\delta w_y`, about :math:`-\cot\eta\,\delta w_y` (:math:`\vec{g}` in the
+lab), the same at every ω, where a grain's rotation gives a term that turns with ω. Spots near the axis (small
+:math:`|\sin\eta|`) measure it most, and a wavelength error, :math:`\propto 1 / \sin\eta`, differs from it. **Measured:**
+on the Frelon's silicon rotation (ma6512) the ω residuals of 424 peaks go as :math:`\cot\eta` with slope
+:math:`-0.0060 \pm 0.0013°` (the :math:`1 / \sin\eta` term null), and a wedge of :math:`+0.006°` removes it; it trades
+with the distance (60 µm, two standard errors, for :math:`-0.006°`).
+
+**Anri's choice: which offsets are fitted.** Given ``offsets``, the fit frees, beside its own free set :math:`F` (the
+geometry, the wavelength or the scale, and the heights, :eq:`cal-rot-gauge`), the offsets the data determine, and
+holds the rest at their values. The offsets are taken in the stack's order from the floor up, and an offset is kept
+if, with :math:`F` and the offsets kept so far, the reduced information (:eq:`cal-schur`) still determines every
+combination:
+
+.. math::
+    :label: cal-offsets-select
+
+    K \leftarrow K \cup \{c\} \quad \text{if} \quad \lambda_{\min}\big(\matr{C}_{F \cup K \cup \{c\}}\big) \ge
+    \lambda_0, \qquad \matr{C} = \matr{D}^{-1}\matr{S}\matr{D}^{-1},\ \ \matr{D} =
+    \operatorname{diag}(\matr{J}_x^T\matr{J}_x)^{1/2},
+
+with :math:`\matr{S}` the Schur complement over :math:`F` and every offset at the start, :math:`\matr{J}_x` their
+columns of the Jacobian before the grains are eliminated, and :math:`\lambda_0` the smallest eigenvalue anri calls
+determined (:data:`anri.maths.utils.EIGEN_ZERO`). The scale is the information before the elimination, not
+:math:`\matr{S}`'s own diagonal: an offset that only a grain's parameters take up (ω's, a stage above ω) has its
+diagonal of :math:`\matr{S}` at the rounding of the elimination, which its own scaling would raise back to 1. A combination several stages make
+(two tilts about one direction below ω) is so carried by the lowest of them. An offset is held if it is a gauge of
+:math:`F`: the detector, the wavelength and the grains are fitted first, so tilt_x carries the turn about the beam and
+the grains ω's offset. The gauges are exact symmetries of the model, the same at every value of the parameters, so the
+choice made at the start holds for the fit. A determined offset may still be weak: the fit's correlation report shows
+it beside :math:`F` (:eq:`cal-rot-determines`). A scan stepping dty would determine dty's offset too; a single rotation
+keeps dty fixed. Each offset held is logged with what it trades with.
+
+**Definition:** anri's choice: a selection, with no code check of its own; ``tests/unit/calib/test_calib.py::TestCalibrateGrains::test_offsets`` offers every offset of NSCOPE's stack and checks that the wedge alone is fitted and recovered, chi held as tilt_x's partner.
+
+**Code:** :func:`anri.calib.fit.select_offsets`, :func:`anri.calib.fit.calibrate_grains`.
+
 Remaking a calibration
 ----------------------
 
@@ -418,8 +481,8 @@ remake it can be read off its chain.
 What is left out
 ----------------
 
-- **Wedge, chi and y0** stay as they were indexed. A trend of the residuals against :math:`\omega` or dty points to
-  them. For a single rotation y0 is part of the gauge (:eq:`cal-origin-gauge`): it moves only the beam centre, and
+- **Wedge, chi and y0** stay as they were indexed unless the fit is given ``offsets`` (:eq:`cal-offsets-select`):
+  then the wedge is fitted, chi and y0 held. A trend of the residuals against :math:`\omega` or dty points to them. For a single rotation y0 is part of the gauge (:eq:`cal-origin-gauge`): it moves only the beam centre, and
   is the scan's dty reading where the parameter file gives none (:eq:`cal-rot-y0`).
 - **Detector distortion** is not fitted: the pixels and peaks are corrected by ImageD11's spatial correction first.
 - **Parallax in the rings**: each pixel's :math:`2\theta` is seen from the lab origin. A large sample widens the

@@ -2,7 +2,8 @@
 (cal-rot-determines) and detector.rst (det-pencil-determines).
 
 A peak's residual is cal-rot-model's, written the other way round: from its pixel and omega, the ray from its source to
-the pixel (frm-det) gives k_out, and s UBI Q(a)^T R_z(omega)^T (k_out - k_in) its Miller indices (dif-laue). Where the
+the pixel (frm-det) gives k_out, and s UBI Q(a)^T R_z(omega)^T W^T (k_out - k_in) its Miller indices (dif-laue), W the
+stages below omega. Where the
 data (sc, fc, omega) are the model's, F(data, params) = h, and by the implicit function theorem the data's Jacobian in
 the parameters is -(dF/d data)^-1 dF/d params, a 3 x 3 inverse per peak: the two have the same rank. Derivatives are
 complex steps, Im F(x + iH) / H with H = 1e-30, whose error O(H^2) is below the working precision.
@@ -22,10 +23,12 @@ GEOMETRY = ("L", "yc", "zc", "tx", "ty", "tz", "lam", "s")
 # a diamond-cubic crystal's reflections (Si), |h|^2 <= 24
 HKL = [(h, k, l) for h in range(-4, 5) for k in range(-4, 5) for l in range(-4, 5)
        if h % 2 == k % 2 == l % 2 and (h + k + l) % 4 != 2 and 0 < h * h + k * k + l * l <= 24]  # fmt: skip
-# the geometry (um, pixels, radians, angstrom), the beam along x (by, bz its direction's tilts) and its source on the
-# axis (xs: along the beam)
+# the geometry (um, pixels, radians, angstrom), the beam along x (by, bz its direction's tilts), its source on the
+# axis (xs: along the beam), and the offsets (radians) of three rotations below omega, as an instrument's stack from
+# the floor up (frm-reduce): ly, lz (um) translations along y and z, then wy about y (the wedge), wx about x (the
+# beam), wz about z (omega's own axis)
 BASE = {"L": 200000, "yc": 1024, "zc": 1000, "tx": "0.01", "ty": "-0.02", "tz": "0.0142857", "lam": "0.2", "s": 1,
-        "by": 0, "bz": 0, "xs": 0}  # fmt: skip
+        "by": 0, "bz": 0, "xs": 0, "ly": 0, "lz": 0, "wy": 0, "wx": 0, "wz": 0}  # fmt: skip
 
 
 def _rot(axis: int, t: object) -> mp.matrix:
@@ -50,10 +53,11 @@ def residual(q: dict, d: tuple, ubi: mp.matrix) -> mp.matrix:
     v = mp.matrix([q["L"], 0, 0]) + _rot(0, q["tx"]) * _rot(1, q["ty"]) * _rot(2, q["tz"]) * mp.matrix(
         [0, P * (fc - q["yc"]), P * (sc - q["zc"])])  # frm-det, o = identity  # fmt: skip
     n = mp.matrix([1, q["by"], q["bz"]]) / mp.sqrt(1 + q["by"] ** 2 + q["bz"] ** 2)
-    o = _rot(2, w) * mp.matrix(q["t"]) + q["xs"] * n
+    W = _rot(1, q["wy"]) * _rot(0, q["wx"]) * _rot(2, q["wz"])  # the stages below omega (frm-reduce's L)
+    o = mp.matrix([0, q["ly"], q["lz"]]) + W * _rot(2, w) * mp.matrix(q["t"]) + q["xs"] * n
     e = v - o
     k = e / (q["lam"] * mp.sqrt(e[0] ** 2 + e[1] ** 2 + e[2] ** 2)) - n / q["lam"]
-    return q["s"] * ubi * rod(q["a"]).T * _rot(2, w).T * k
+    return q["s"] * ubi * rod(q["a"]).T * _rot(2, w).T * W.T * k
 
 
 def cstep(f: Callable, x0: object) -> mp.matrix:

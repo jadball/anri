@@ -31,7 +31,7 @@ def _crystal(t: tuple = (0.0, 0.0)) -> tuple:
     pars = fit.base_pars(TRUE, nscope_gonio(), 0.0)
     origin = jnp.asarray(np.tile([t[0], t[1], 0.0], (len(h), 1)))
     c, ok = fit._predict(jnp.asarray(np.repeat(ubi[None], len(h), 0)), origin, jnp.asarray(h),
-                         jnp.zeros(len(h)), jax.tree_util.tree_map(jnp.float64, pars))  # fmt: skip
+                         jnp.zeros(len(h)), fit._jax_pars(pars))  # fmt: skip
     c = np.asarray(c).reshape(-1, 3)[np.repeat(np.asarray(ok), 2)]
     c = c[(c[:, 0] > 0) & (c[:, 0] < 2000) & (c[:, 1] > 0) & (c[:, 1] < 2000)]
     rng = np.random.default_rng(4)
@@ -40,19 +40,20 @@ def _crystal(t: tuple = (0.0, 0.0)) -> tuple:
     return B, U, ubi, peaks, pars
 
 
-def _grains(t: np.ndarray, seed: int = 5) -> tuple:
-    """Silicon-like grains at random orientations and centres t [G, 3] (sample frame), their peaks in one rotation."""
+def _grains(t: np.ndarray, seed: int = 5, wedge: float = 0.0) -> tuple:
+    """Silicon-like grains at random orientations and centres t [G, 3] (sample frame), their peaks in one rotation
+    (NSCOPE's tilt_y at ``wedge``, degrees)."""
     B = np.asarray(lpars_to_B(np.array([5.43, 5.43, 5.43, 90.0, 90.0, 90.0])))
     U = random_rotations(len(t), np.random.default_rng(seed))
     ubi = np.linalg.inv(U @ B)
     h = np.stack(np.meshgrid(*[np.arange(-5, 6)] * 3, indexing="ij"), -1).reshape(-1, 3)
     h = h[np.all(h % 2 == h[:, :1] % 2, 1) & np.any(h != 0, 1)].astype(float)
-    pars = fit.base_pars(TRUE, nscope_gonio(), 0.0)
+    pars = fit.base_pars(TRUE, nscope_gonio(wedge), 0.0)
     cs = []
     for g in range(len(t)):
         hg = h[np.linalg.norm(h @ np.linalg.inv(ubi[g]).T, axis=1) < 1.0]
         c, ok = fit._predict(jnp.asarray(np.repeat(ubi[g][None], len(hg), 0)), jnp.asarray(np.tile(t[g], (len(hg), 1))),
-                             jnp.asarray(hg), jnp.zeros(len(hg)), jax.tree_util.tree_map(jnp.float64, pars))  # fmt: skip
+                             jnp.asarray(hg), jnp.zeros(len(hg)), fit._jax_pars(pars))  # fmt: skip
         c = np.asarray(c).reshape(-1, 3)[np.repeat(np.asarray(ok), 2)]
         cs.append(c[(c[:, 0] > 0) & (c[:, 0] < 2000) & (c[:, 1] > 0) & (c[:, 1] < 2000)])
     c = np.concatenate(cs)
@@ -98,6 +99,32 @@ class TestCalibrateGrains(unittest.TestCase):
         np.testing.assert_allclose(res["t"][0, :2], t_true[0, :2], atol=_centre_tol(res["matched"]["orient"], 1))
         self.assertEqual(float(res["t"][0, 2]), 0.0)
         self.assertTrue(res["determined"])  # cal-rot-determines: one crystal, its height held
+
+    def test_offsets(self):
+        """Every stage offset offered (cal-offsets-select): the wedge (NSCOPE's tilt_y) is freed and recovered; tilt_x
+        (ImageD11's chi, a gauge with the detector's tilt_x), rot (omega's offset), dty and the stages above are held."""
+        t_true = np.array([[7.0, 4.0, 0.0]])
+        ubi, peaks, true = _grains(t_true, seed=8, wedge=0.01)
+        start = fit.base_pars(TRUE, nscope_gonio(), 0.0)  # the wedge at 0
+        stages = tuple(s["name"] for s in nscope()["stages"])
+        lines = []
+        res = fit.calibrate_grains(peaks, ubi, np.zeros_like(t_true), start, FREE, heights=False, offsets=stages,
+                                   log=lines.append)  # fmt: skip
+        self.assertEqual(res["free"], (*FREE, fit.OFFSET + "tilt_y"))
+        err = dict(zip(res["free"], np.sqrt(np.diag(res["cov"]))))
+        self.assertLess(abs(res["pars"][fit.OFFSET + "tilt_y"] - 0.01), 5 * err[fit.OFFSET + "tilt_y"])
+        for k in FREE:
+            self.assertLess(abs(res["pars"][k] - true[k]), 5 * err[k], k)
+        np.testing.assert_array_equal(res["pars"]["stage_offsets"], true["stage_offsets"] * 0
+                                      + np.where(np.array(stages) == "tilt_y", res["pars"][fit.OFFSET + "tilt_y"], 0.0))  # fmt: skip
+        np.testing.assert_allclose(res["pars"]["frame"]["R_L"], true["frame"]["R_L"],
+                                   atol=5 * np.radians(err[fit.OFFSET + "tilt_y"]))  # fmt: skip
+        held = [ln for ln in lines if ln.startswith("offset of tilt_x: held")]
+        self.assertEqual(len(held), 1)
+        self.assertIn("trades with tilt_x", held[0])  # the detector's tilt_x
+        for k in ("dty", "rot", "px", "py", "pz"):
+            self.assertEqual(sum(ln.startswith(f"offset of {k}: held") for ln in lines), 1, k)
+        self.assertTrue(res["determined"])
 
 
 class TestCalibrate(unittest.TestCase):

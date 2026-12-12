@@ -35,6 +35,10 @@ It indexes the strongest peaks of each ring with ImageD11 (`--frac`, `--ds-max`,
 each grain's rotation and centre with the geometry. `--heights` (the default) frees the grains' heights with their
 mean at the beam's (a box beam); `--no-heights` holds them at 0, for one crystal in a beam narrower than it (a Si
 cube in a focused beam). `--exclude` leaves out ImageD11 2D peaks given by index, e.g. those with a saturated pixel.
+Adding `offsets` to `--free` offers every stage offset of the instrument: the fit frees those the data determine
+(`cal-offsets-select`; a single rotation determines only the wedge, the axis tilted toward the beam) and holds the
+rest, each logged with what it trades with (chi with the detector's tilt_x, omega's offset with the grains, dty with
+the beam centre). Suspect a wedge when the omega residuals go as cot(eta), worst for spots near the rotation axis.
 Its checks are the scan fit's (the log, the residuals, the strain left, below).
 
 Then, per experiment (the beam's spreads change with it), on an undeformed crystal's single rotation calibrated

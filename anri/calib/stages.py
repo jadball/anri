@@ -272,8 +272,8 @@ def stage_rotation(
     the strongest of each ring (``ImageD11.peakselect.select_ring_peaks_by_intensity``) by ``ImageD11.indexing.do_index``
     (needs ImageD11). Each grain, at the reference lattice, then has its rotation and centre fitted with the geometry
     (:func:`anri.calib.fit.calibrate_grains`), and its lattice freed with the geometry fixed for the strain left.
-    Wedge and chi stay the parameter file's; y0 too, or, where it gives none, the scan's dty reading (:eq:`cal-rot-y0`:
-    the axis on the beam, a gauge that moves only the beam centre).
+    Wedge and chi stay the parameter file's unless ``free`` holds "offsets"; y0 too, or, where it gives none, the scan's
+    dty reading (:eq:`cal-rot-y0`: the axis on the beam, a gauge that moves only the beam centre).
 
     Parameters
     ----------
@@ -294,7 +294,10 @@ def stage_rotation(
         A ``.npy`` of ImageD11 2D peak indices (rows of the table's ``pks2d``) whose merged peaks are left out, e.g.
         those with a saturated pixel
     free
-        Free parameters (:data:`anri.calib.fit.GEOMETRY`): a calibrant frees "wavelength", any other sample "lattice"
+        Free parameters (:data:`anri.calib.fit.GEOMETRY`): a calibrant frees "wavelength", any other sample "lattice".
+        "offsets" adds the goniometer's stage offsets the data determine (:eq:`cal-offsets-select`: a single rotation
+        determines the wedge; the others are held, each logged with what it trades with), fitted as
+        ``gonio.offsets.<stage>`` and written in the file's goniometer
     heights
         Free the grains' heights, their mean at the beam's (a box beam); False holds each at 0 (one crystal in a beam
         narrower than it, e.g. a silicon cube in a focused beam)
@@ -409,9 +412,13 @@ def stage_rotation(
     log(f"y0 {y0:.6g} um, {why}")
     pars0 = fit.base_pars(g["pars"], g["gonio"], y0)
     t0 = np.zeros((len(ubi), 3))
+    stages = tuple(st["name"] for st in g["gonio"]["instrument"]["stages"]) if "offsets" in free else ()
+    free = tuple(k for k in free if k != "offsets")
     log("start (" + parfile + "): " + ", ".join(f"{k} {pars0[k]:.7g}" for k in free))
-    res = fit.calibrate_grains(pk, ubi, t0, pars0, tuple(free), tuple(tols), n_iter, clip, extra_rounds, heights,
+    res = fit.calibrate_grains(pk, ubi, t0, pars0, free, tuple(tols), n_iter, clip, extra_rounds, heights, stages,
                                log=log)  # fmt: skip
+    free = res["free"]
+    fitted_offsets = {k[len(fit.OFFSET) :]: res["pars"][k] for k in free if k.startswith(fit.OFFSET)}
     st = fit.strain_left(pk, res["matched"], res["ubi"], B, res["pars"], res["sig"], min_peaks, n_iter, log=log)
     E = st["strain"]
     parts = fit.split_strain(E, st["n_peaks"])
@@ -440,7 +447,8 @@ def stage_rotation(
         for k, v in fit.imaged11_pars(res["pars"], wedge, 0.0).items():
             gg.attrs[k] = v
         gg.attrs["lattice_scale"] = res["pars"]["lattice"]
-        write_gonio(h, {**g["gonio"], "offsets": {**g["gonio"]["offsets"], dty: -y0}})  # the y0 used, as dty's offset
+        # the y0 used, as dty's offset, and the offsets fitted
+        write_gonio(h, {**g["gonio"], "offsets": {**g["gonio"]["offsets"], dty: -y0, **fitted_offsets}})
         h["free"] = np.array(free, dtype="S")
         h["cov"], h["sig"], h["ubi"], h["t"] = res["cov"], res["sig"], res["ubi"], res["t"]
         _write_eigen(h["cov"], res)
@@ -1338,6 +1346,18 @@ def _geometry_groups(calib_file: str, prov: dict, start: dict, detector: str | N
                        "correlation": params.correlation(cov[np.ix_(idx, idx)])[1].tolist()})  # fmt: skip
         if not anri_start and t == "beam":
             own["beam"].pop("wavelength", None)
+    offsets = [k for k in free if k.startswith("gonio.offsets.")]  # fitted stage offsets (cal-offsets-select)
+    if offsets:
+        gonio = read_gonio(calib_file)
+        inst = gonio["instrument"]
+        qs = {}
+        for k in offsets:
+            stage = k.rsplit(".", 1)[1]
+            unit = "deg" if inst["stages"][instrument_mod.index(inst, stage)]["kind"] == "rotation" else "um"
+            qs[stage] = params.quantity(float(gonio["offsets"][stage]), unit, "fitted", float(sig[free.index(k)]))
+        idx = [free.index(k) for k in offsets]
+        groups.append({"name": "gonio.offsets", "quantities": qs,
+                       "correlation": params.correlation(cov[np.ix_(idx, idx)])[1].tolist()})  # fmt: skip
     if not own.get("beam", True):
         own.pop("beam")
     if "lattice" in free:

@@ -128,43 +128,8 @@ class TestFrelon(unittest.TestCase):
     def test_rotation(self):
         """A Si crystal turned once at TDXRD (diffty 14.3039 mm), its frames interlaced, on the Frelon: from a start a
         little off, the rotation stage returns to the geometry, y0 taken as the scan's diffty (cal-rot-y0)."""
-        from anri.calib.stages import stage_rotation
-        from anri.crystal.lattice import lpars_to_B
-        from anri.maths.rotation import random_rotations
-
-        start = dict(TRUE, distance=TRUE["distance"] * 1.001, y_center=TRUE["y_center"] + 0.3, tilt_x=0.0)
         with tempfile.TemporaryDirectory() as d:
-            parfile = _write_files(d, start)
-            g = params.load_geometry(parfile, "ESRF_ID11_TDXRD", "diffrz", "diffty")
-            dx, dy = params.detector_files(g)["spatial"]
-            lat = io_phases.load({"Si": os.path.join(CIF, "Si.cif")}, lambda _: None)["Si"]
-            ubi = np.linalg.inv(random_rotations(1, np.random.default_rng(3))[0] @ lpars_to_B(np.asarray(lat["lattice"])))
-            h = np.stack(np.meshgrid(*[np.arange(-7, 8)] * 3, indexing="ij"), -1).reshape(-1, 3)
-            fcc = np.all(h % 2 == h[:, :1] % 2, 1) & np.any(h != 0, 1) & ((h.sum(1) % 4 != 2) | (h % 2 == 1).all(1))
-            h = h[fcc & (np.linalg.norm(h @ np.linalg.inv(ubi).T, axis=1) < 1.3)].astype(float)
-            pars = jax.tree_util.tree_map(jnp.float64, _pars(g, TRUE, DTY))
-            c, ok = fit._predict(jnp.asarray(np.repeat(ubi[None], len(h), 0)), jnp.zeros((len(h), 3)),
-                                 jnp.asarray(h), jnp.full(len(h), DTY), pars)  # fmt: skip
-            c = np.asarray(c).reshape(-1, 3)[np.repeat(np.asarray(ok), 2)]
-            c = c[(c[:, 0] > 5) & (c[:, 0] < N - 5) & (c[:, 1] > 5) & (c[:, 1] < N - 5)]
-            # interlaced frames of 0.1 degree: the forward pass at 0.05, 0.25, ..., the return pass back between them
-            fwd = np.arange(1800) * 0.2 + 0.05
-            omega = np.concatenate([fwd, (fwd + 0.1)[::-1]])
-            frm = np.argmin(np.abs(((c[:, 2:3] - omega[None]) + 180) % 360 - 180), 1)
-            s_raw, f_raw = _raw(c[:, 0], c[:, 1], dx, dy)
-            sI = np.full(len(c), 10**6)  # int64 as ImageD11 writes: the centroids rounded to 1e-6 pixels
-            pks = os.path.join(d, "pks.h5")
-            with h5py.File(pks, "w") as hf:
-                hf["pks2d/glabel"] = np.arange(len(c))
-                hf["pks2d/pk_props"] = np.stack([np.full(len(c), 20), sI, np.round(s_raw * sI), np.round(f_raw * sI), frm]).astype(np.int64)
-            dset = os.path.join(d, "si_rot_dataset.h5")
-            with h5py.File(dset, "w") as hf:
-                hf.attrs.update({"dtymotor": "diffty", "omegamotor": "diffrz", "pksfile": pks, "detector": "frelon3"})
-                hf["ybincens"], hf["ybinedges"], hf["obinedges"] = [DTY / 1e3], [DTY / 1e3 - 0.01, DTY / 1e3 + 0.01], [0.0, 360.0]
-                hf["dty"], hf["omega"] = np.full((1, len(omega)), DTY / 1e3), omega[None]
-            logged: list = []
-            out = stage_rotation(dset, os.path.join(d, "rot.h5"), parfile=parfile, phase="Si", heights=False,
-                                 log=logged.append)  # fmt: skip
+            out, logged = self._rotation(d)
             with h5py.File(out, "r") as hf:
                 got, free = dict(hf["geometry"].attrs), [x.decode() for x in hf["free"][()]]
                 err = dict(zip(free, np.sqrt(np.diag(hf["cov"][()]))))
@@ -176,6 +141,75 @@ class TestFrelon(unittest.TestCase):
         self.assertEqual(offset, -DTY)  # the y0 used, stored for the detector stage
         for k in ("distance", "y_center", "z_center", "tilt_x", "tilt_y", "tilt_z", "wavelength"):
             self.assertLess(abs(got[k] - TRUE[k]), 5 * err[k], k)
+
+    def test_rotation_wedge(self):
+        """The axis tilted toward the beam (diffry 0.01 degrees), the start at 0 and every offset offered
+        (cal-offsets-select): the wedge is fitted, the other offsets held; the goniometer written holds it, ImageD11's
+        wedge is its (axis_wedge), and params writes it as a block-tier group, the pose its partner."""
+        from anri.calib.stages import write_params
+
+        wedge = 0.01
+        free = ("distance", "y_center", "z_center", "tilt_x", "tilt_y", "tilt_z", "wavelength", "offsets")
+        with tempfile.TemporaryDirectory() as d:
+            out, logged = self._rotation(d, wedge, free)
+            with h5py.File(out, "r") as hf:
+                got, names = dict(hf["geometry"].attrs), [x.decode() for x in hf["free"][()]]
+                err = dict(zip(names, np.sqrt(np.diag(hf["cov"][()]))))
+                fitted = float(hf["gonio/offsets"].attrs["diffry"])
+            self.assertEqual(names, [*free[:-1], "gonio.offsets.diffry"])
+            self.assertLess(abs(fitted - wedge), 5 * err["gonio.offsets.diffry"])
+            self.assertAlmostEqual(got["wedge"], -fitted, delta=1e-9)  # ImageD11's wedge turns the other way
+            for k in free[:-1]:
+                self.assertLess(abs(got[k] - TRUE[k]), 5 * err[k], k)
+            self.assertEqual(sum(ln.startswith("offset of tilt_x: held") for ln in logged), 1)  # chi: tilt_x's
+            path = write_params(out, os.path.join(d, "calib.toml"))
+            loaded = params.load(path)["tables"]
+            q = loaded["gonio"]["offsets"]["diffry"]
+            self.assertEqual((q["value"], q["unit"], q["source"]), (fitted, "deg", "fitted"))
+            self.assertIn("gonio.offsets.diffry", loaded["detector"]["frelon3"]["pose"]["group"]["partners"])
+
+    def _rotation(self, d: str, wedge: float = 0.0, free: tuple | None = None) -> tuple:
+        """Simulate the rotation (diffry at ``wedge``, degrees) in d and run the rotation stage from a start a little
+        off, the wedge at 0: returns its file and log."""
+        from anri.calib.stages import stage_rotation
+        from anri.crystal.lattice import lpars_to_B
+        from anri.maths.rotation import random_rotations
+
+        start = dict(TRUE, distance=TRUE["distance"] * 1.001, y_center=TRUE["y_center"] + 0.3, tilt_x=0.0)
+        parfile = _write_files(d, start)
+        g = params.load_geometry(parfile, "ESRF_ID11_TDXRD", "diffrz", "diffty")
+        g = {**g, "gonio": {**g["gonio"], "offsets": {**g["gonio"]["offsets"], "diffry": wedge}}}
+        dx, dy = params.detector_files(g)["spatial"]
+        lat = io_phases.load({"Si": os.path.join(CIF, "Si.cif")}, lambda _: None)["Si"]
+        ubi = np.linalg.inv(random_rotations(1, np.random.default_rng(3))[0] @ lpars_to_B(np.asarray(lat["lattice"])))
+        h = np.stack(np.meshgrid(*[np.arange(-7, 8)] * 3, indexing="ij"), -1).reshape(-1, 3)
+        fcc = np.all(h % 2 == h[:, :1] % 2, 1) & np.any(h != 0, 1) & ((h.sum(1) % 4 != 2) | (h % 2 == 1).all(1))
+        h = h[fcc & (np.linalg.norm(h @ np.linalg.inv(ubi).T, axis=1) < 1.3)].astype(float)
+        pars = fit._jax_pars(_pars(g, TRUE, DTY))
+        c, ok = fit._predict(jnp.asarray(np.repeat(ubi[None], len(h), 0)), jnp.zeros((len(h), 3)),
+                             jnp.asarray(h), jnp.full(len(h), DTY), pars)  # fmt: skip
+        c = np.asarray(c).reshape(-1, 3)[np.repeat(np.asarray(ok), 2)]
+        c = c[(c[:, 0] > 5) & (c[:, 0] < N - 5) & (c[:, 1] > 5) & (c[:, 1] < N - 5)]
+        # interlaced frames of 0.1 degree: the forward pass at 0.05, 0.25, ..., the return pass back between them
+        fwd = np.arange(1800) * 0.2 + 0.05
+        omega = np.concatenate([fwd, (fwd + 0.1)[::-1]])
+        frm = np.argmin(np.abs(((c[:, 2:3] - omega[None]) + 180) % 360 - 180), 1)
+        s_raw, f_raw = _raw(c[:, 0], c[:, 1], dx, dy)
+        sI = np.full(len(c), 10**6)  # int64 as ImageD11 writes: the centroids rounded to 1e-6 pixels
+        pks = os.path.join(d, "pks.h5")
+        with h5py.File(pks, "w") as hf:
+            hf["pks2d/glabel"] = np.arange(len(c))
+            hf["pks2d/pk_props"] = np.stack([np.full(len(c), 20), sI, np.round(s_raw * sI), np.round(f_raw * sI), frm]).astype(np.int64)
+        dset = os.path.join(d, "si_rot_dataset.h5")
+        with h5py.File(dset, "w") as hf:
+            hf.attrs.update({"dtymotor": "diffty", "omegamotor": "diffrz", "pksfile": pks, "detector": "frelon3"})
+            hf["ybincens"], hf["ybinedges"], hf["obinedges"] = [DTY / 1e3], [DTY / 1e3 - 0.01, DTY / 1e3 + 0.01], [0.0, 360.0]
+            hf["dty"], hf["omega"] = np.full((1, len(omega)), DTY / 1e3), omega[None]
+        logged: list = []
+        opts = {} if free is None else {"free": free}
+        out = stage_rotation(dset, os.path.join(d, "rot.h5"), parfile=parfile, phase="Si", heights=False,
+                             log=logged.append, **opts)  # fmt: skip
+        return out, logged
 
     def _held_y0(self, d: str, rot: str) -> None:
         """params writes the y0 a rotation used when its parameter file has none, and the pose holds it either way:

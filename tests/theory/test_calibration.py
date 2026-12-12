@@ -508,3 +508,43 @@ def test_rotation_determines():
         J1 = mp.matrix([[Jp[i, j] for j in range(len(one))] for d in pm.peaks(q, ubi, r, 12)
                         for Jp in [pm.jacobian(q, d, ubi, one)] for i in range(3)])  # fmt: skip
         assert pm.singular(J1)[0] > mp.mpf("1e-3")
+
+
+def test_rotation_offsets():
+    """cal-rot-offsets: one crystal in a single rotation (tests/theory/peak_model.py, 40 digits), its height held, the
+    geometry with the wavelength free, and the offsets of five stages below omega (translations along y and z, then
+    rotations about y, x and z): the residuals' Jacobian has exactly four null vectors, each an offset with the
+    parameters it trades with, and the tilt about y (the wedge) is determined."""
+    import mpmath as mp
+
+    from tests.theory import peak_model as pm
+
+    with mp.workdps(pm.DPS):
+        ubi, q, r = pm.start(3, [17, -23, 0])
+        names = [n for n in pm.GEOMETRY if n != "s"] + [("a", i) for i in range(3)] + [("t", 0), ("t", 1)]
+        names += ["ly", "lz", "wy", "wx", "wz"]
+        J = mp.matrix([[Jp[i, j] for j in range(len(names))] for d in pm.peaks(q, ubi, r, 12)
+                       for Jp in [pm.jacobian(q, d, ubi, names)] for i in range(3)])  # fmt: skip
+        ix = {nm: j for j, nm in enumerate(names)}
+        t = q["t"]
+        # a translation below omega moves every origin by one lab shift: the detector takes it (cal-origin-gauge)
+        R = pm._rot(0, q["tx"]) * pm._rot(1, q["ty"]) * pm._rot(2, q["tz"])
+        M = mp.matrix([[1 if i == 0 else 0, -pm.P * R[i, 1], -pm.P * R[i, 2]] for i in range(3)])
+        null = []
+        for nm, e in (("ly", [0, 1, 0]), ("lz", [0, 0, 1])):
+            dL, dyc, dzc = mp.lu_solve(M, mp.matrix(e))
+            null.append({nm: 1, "L": dL, "yc": dyc, "zc": dzc})
+        null.append({"wx": 1, "tx": 1})  # the axis turned about the beam: the detector turned with it
+        # omega's own offset: the crystal turned back about z (Rodrigues a = tan(angle / 2) n), its centre with it
+        null.append({"wz": 1, ("a", 2): -mp.mpf(1) / 2, ("t", 0): t[1], ("t", 1): -t[0]})
+        for v in null:
+            x = mp.matrix(len(names), 1)
+            for k, val in v.items():
+                x[ix[k]] = val
+            assert mp.norm(J * x) < mp.mpf(10) ** -35 * mp.norm(J) * mp.norm(x)
+        sv = sorted(pm.singular(J))
+        assert sv[3] < mp.mpf(10) ** -35 and sv[4] > mp.mpf("1e-3")
+        # with the four held, the wedge determined: full rank
+        keep = [j for j, nm in enumerate(names) if nm not in ("ly", "lz", "wx", "wz")]
+        Jw = mp.matrix([[J[i, j] for j in keep] for i in range(J.rows)])
+        assert pm.singular(Jw)[0] > mp.mpf("1e-3")
