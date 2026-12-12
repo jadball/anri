@@ -89,11 +89,15 @@ what it held, with the fit each came from: a chain whose groups were not fitted 
 a fit it no longer has, is refused, naming both. Accept a mismatch only after asking the human, with `accept =
 ["<quantity>"]` in the block (logged and recorded). `python -m anri.calib show <file.toml>` prints the fits behind a
 chain and what each held. A rotation's or scan fit's pose holds the `dty` offset (-y0) it was fitted at, and
-`<out.toml>` gets that offset when the calibration's parameter file had none: a block with another y0 is refused,
-since the beam centre moves with y0. An index fit whose y0 was measured (`--y0 measure`, or no offset on `dty` in its
-parameter file) is written the same way (`python -m anri.calib params <..._fit.h5> <out.toml>`): minus that y0 as
-the block's `dty` offset, `source = "measured"`, its error as `su`; on a block whose pose held another y0 that
-chain is refused as above until accepted. Files from before the tiers are refused with a message: a `convergence` in `[beam]` (it is
+`<out.toml>` gets that offset when the calibration's parameter file had none. It is the pose's reference, not a
+check: a block with another y0 (the lenses moved the beam; the goniometer and detector did not) loads with the pose
+moved with the beam, every pixel by the change of the offsets below the scanned rotation along their axes (theory
+page "Parameters", `par-beam-move`), logged as "the beam moved by". Ask the human if the goniometer or the detector
+moved instead: then the pose needs a new calibration. An index fit whose y0 was measured (`--y0 measure`, or no
+offset on `dty` in its parameter file) is written the same way (`python -m anri.calib params <..._fit.h5>
+<out.toml>`): minus that y0 as the block's `dty` offset, `source = "measured"`, its error as `su`. Each group
+`params` writes names its `quantities`, so the day's wedge can be copied into a block beside the block's own `dty`
+and `rot` (or kept in a file of its own, named in the block's `base`). Files from before the tiers are refused with a message: a `convergence` in `[beam]` (it is
 the optics'), a `sensor` as one quantity (write `[detector.<name>.sensor]` with `thickness` and `absorption`), and
 groups whose `held` is a list (run `params` again).
 

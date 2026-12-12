@@ -227,6 +227,50 @@ def frame(inst: dict, coords: dict, scanned: str, stepped: str | None = None) ->
     return gonio.scan_frame(stack(inst), q, index(inst, scanned), None if stepped is None else index(inst, stepped))
 
 
+def beam_shift(inst: dict, offsets: dict, offsets_ref: dict, scanned: str) -> np.ndarray:
+    """Return how far a moved beam moved the hall's parts in the lab, from the offsets it changed (:eq:`par-beam-move`).
+
+    The sum of each changed offset times its translation's axis, over translations below ``scanned`` with no rotation
+    below them (their direction would turn with that rotation's reading, which offsets do not hold).
+
+    Parameters
+    ----------
+    inst
+        An instrument, from :func:`load`
+    offsets, offsets_ref
+        Stage name to offset (degrees, micrometres; a stage not named at 0): the chain's, and those the pose was fitted at
+    scanned
+        The rotation the scan turns
+
+    Returns
+    -------
+    np.ndarray
+        [3] The move, micrometres (zero if no offset changed)
+
+    Raises
+    ------
+    ValueError
+        If an offset that changed is not of a translation below ``scanned`` with no rotation below it: not the beam's
+    """
+    top = index(inst, scanned)
+    delta = np.zeros(3)
+    for name in sorted({*offsets, *offsets_ref}):
+        k = index(inst, name)
+        change = float(offsets.get(name, 0.0)) - float(offsets_ref.get(name, 0.0))
+        if change == 0.0:
+            continue
+        stage = inst["stages"][k]
+        below = [s["name"] for s in inst["stages"][:k] if s["kind"] == "rotation"]
+        if stage["kind"] == "rotation" or k > top or below:
+            why = ("a rotation" if stage["kind"] == "rotation" else f"above {scanned}" if k > top else
+                   f"turned by {below} below it")  # fmt: skip
+            msg = (f"{name}'s offset changed by {change:g} from the one the detector's pose was fitted at, and {name} is "
+                   f"{why}: not a move of the beam (par-beam-move)")  # fmt: skip
+            raise ValueError(msg)
+        delta += change * np.asarray(stage["axis"], np.float64)
+    return delta
+
+
 def gonio_frame(desc: dict, y0: float | None = None) -> dict:
     """Return the frame of a scanning 3DXRD scan described by ``desc``.
 

@@ -389,6 +389,40 @@ def _orientations() -> list:
     return out
 
 
+def _centre(s_step: np.ndarray, f_step: np.ndarray, det_origin: np.ndarray) -> np.ndarray:
+    """(z_center, y_center, distance) of a detector whose pixel (0, 0) is at det_origin: (s, f, -x) solved (par-det-basis).
+
+    Linear, so for a move of pixel (0, 0) by a vector it gives the parameters' changes (:eq:`par-beam-move`).
+    """
+    return np.linalg.solve(np.column_stack((s_step, f_step, (-1.0, 0.0, 0.0))), -np.asarray(det_origin, np.float64))
+
+
+def translate(pars: dict, delta: ArrayLike) -> dict:
+    """Return detector parameters moved by ``delta`` in the lab, tilts and o-matrix unchanged (:eq:`par-beam-move`).
+
+    Pixel (0, 0) moves to ``d_0 + delta`` and the pixel steps stay, so every pixel moves by ``delta``; the distance and
+    beam centre follow from :eq:`par-det-basis`, by their changes (exact: :eq:`frm-det` is linear in them), in float64.
+
+    Parameters
+    ----------
+    pars
+        ImageD11's detector keys (``distance``, ``y_center``, ``z_center``, sizes, tilts, o-matrix), micrometres and pixels
+    delta
+        [3] The move in the lab, micrometres
+
+    Returns
+    -------
+    dict
+        ``pars`` with the new "distance", "y_center" and "z_center"
+    """
+    keys = ("y_center", "y_size", "tilt_y", "z_center", "z_size", "tilt_z", "tilt_x", "distance", "o11", "o12", "o21",
+            "o22")  # fmt: skip
+    T = np.asarray(detector_transforms(*(float(pars[k]) for k in keys))[0], np.float64)
+    dz, dy, dL = _centre(T[:, 0], T[:, 1], np.asarray(delta, np.float64))
+    return {**pars, "distance": float(pars["distance"]) + float(dL), "y_center": float(pars["y_center"]) + float(dy),
+            "z_center": float(pars["z_center"]) + float(dz)}  # fmt: skip
+
+
 def detector_from_basis(
     s_step: ArrayLike, f_step: ArrayLike, det_origin: ArrayLike, shape: tuple | None = None, max_error: float = 0.01
 ) -> dict:
@@ -443,7 +477,7 @@ def detector_from_basis(
     tilt_z = float(np.arctan2(-R[0, 1], R[0, 0]))
     tilt_x = float(np.arctan2(-R[1, 2], R[2, 2]))
     s_step, f_step = pz * s_hat, py * f_hat
-    z_c, y_c, dist = np.linalg.solve(np.column_stack((s_step, f_step, (-1.0, 0.0, 0.0))), -det_origin)
+    z_c, y_c, dist = _centre(s_step, f_step, det_origin)
     if dist <= 0:
         msg = f"the beam meets the detector's plane at x = {dist:.6g}: not downstream of the sample"
         raise ValueError(msg)

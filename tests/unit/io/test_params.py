@@ -221,6 +221,23 @@ class TestLoad(unittest.TestCase):
                 params.load(os.path.join(d, "new_wl.toml"))  # the calibration's group also holds the polarisation
 
 
+    def test_group_names_members(self):
+        """A record naming its quantities has those only: the day's wedge, copied into a block beside the block's own
+        dty, leaves dty free to change."""
+        block = ('[gonio.offsets]\ngroup = { fitted = "rot.h5", id = "1", quantities = ["diffry"] }\n'
+                 'diffry = { value = 0.01, unit = "deg", source = "fitted" }\ncorrelation = [[1.0]]\n'
+                 'diffty = { value = -14000.0, unit = "um" }\n')  # fmt: skip
+        with tempfile.TemporaryDirectory() as d:
+            _files(d, {"block.toml": block, "moved.toml": 'base = ["block.toml"]\n[gonio.offsets]\ndiffty = { value = -13990.0, unit = "um" }\n',
+                       "redone.toml": 'base = ["block.toml"]\n[gonio.offsets]\ndiffry = { value = 0.0, unit = "deg" }\n'})  # fmt: skip
+            g = params.groups(params.load(os.path.join(d, "block.toml"))["tables"]["gonio"]["offsets"])
+            self.assertEqual([r["quantities"] for r in g], [["diffry"]])
+            offsets = params.load(os.path.join(d, "moved.toml"))["tables"]["gonio"]["offsets"]
+            self.assertEqual((offsets["diffty"]["value"], [r["quantities"] for r in params.groups(offsets)]),
+                             (-13990.0, [["diffry"]]))  # fmt: skip
+            redone = params.load(os.path.join(d, "redone.toml"))  # its every member set again: replaced whole
+            self.assertEqual(params.groups(redone["tables"]["gonio"]["offsets"]), [])
+
     def test_layout_refusals(self):
         """The convergence in [beam], a sensor of one quantity and two optics tables are refused, saying where."""
         with tempfile.TemporaryDirectory() as d:

@@ -6,6 +6,7 @@ and the PONI file anri writes)."""
 import json
 
 import numpy as np
+import pytest
 import sympy as sp
 
 from anri.geom import detector, gonio
@@ -249,6 +250,77 @@ def test_det_basis_code():
             agree(want, got, *steps, d0, **tol(scale))
         out = detector.detector_from_basis(*steps, d0)
         assert (out["o11"], out["o12"], out["o21"], out["o22"]) == o
+
+
+def test_beam_move():
+    """par-beam-move, from frm-stage and frm-gonio: in a stack of a translation, a rotation (any, about a pivot), a
+    translation, the scanned rotation and a stage above, a change of a translation's offset below the scanned stage
+    moves every point by the offset's change times its axis turned by the rotations below it, whatever the point, the
+    scanned and the stage above's coordinates; so does frm-reduce's t_L (L applied to the origin). From frm-det: moving
+    the distance and the centre by (c, a, b) moves every pixel by c x - a S_s - b S_f, so the (a, b, c) of
+    par-det-basis's system with right-hand side -delta moves every pixel by delta."""
+    q1, q3, q5, w, D = sp.symbols("q1 q3 q5 omega Delta", real=True)
+    a1, a3, a5, p2, p4, v = vec("a1"), vec("a3"), vec("a5"), vec("p2"), vec("p4"), vec("v")
+    R2, R4 = cayley(vec("k2")), cayley(vec("k4")) * rz(w)  # a rotation below, and the scanned one at omega
+
+    def lab(q1: sp.Expr, q3: sp.Expr, x: sp.Matrix = v) -> sp.Matrix:  # frm-gonio: M1 M2 M3 M4 M5 x
+        x = x + q5 * a5
+        x = p4 + R4 * (x - p4)
+        x = x + q3 * a3
+        x = p2 + R2 * (x - p2)
+        return x + q1 * a1
+
+    assert is_zero(lab(q1 + D, q3) - lab(q1, q3) - D * a1)
+    assert is_zero(lab(q1, q3 + D) - lab(q1, q3) - D * R2 * a3)  # d_3 = R_1 R_2 a_3, R_1 = I (a translation)
+
+    def t_L(q1: sp.Expr, q3: sp.Expr) -> sp.Matrix:  # L = M1 M2 M3 T(p4) P applied to the origin
+        return p2 + R2 * (q3 * a3 + p4 - p2) + q1 * a1
+
+    assert is_zero(t_L(q1 + D, q3 + D) - t_L(q1, q3) - D * (a1 + R2 * a3))
+    sym = sp.symbols("s f z_c y_c p_z p_y L t_x t_y t_z o11 o12 o21 o22", real=True)
+    s, f, zc, yc = sym[:4]
+    a, b, c = sp.symbols("a b c", real=True)
+    pix = _det(*sym)
+    S_s, S_f, x = pix.diff(s), pix.diff(f), sp.Matrix([1, 0, 0])
+    moved = pix.subs({zc: zc + a, yc: yc + b, sym[6]: sym[6] + c}, simultaneous=True)
+    assert is_zero(moved - pix - (c * x - a * S_s - b * S_f))
+
+
+def test_beam_move_code():
+    """beam_shift and translate against par-beam-move. beam_shift: TDXRD's difftz and diffty (translations at the
+    floor, no rotation below) changed: the changes times their axes, exactly (products with 0 and 1); a rotation's
+    change, or a translation's above omega, refused. translate: the distance and centre solving par-det-basis's
+    system for -delta, at 30 digits from frm-det's steps; tolerances as test_det_basis_code's (a 3 x 3 solve of
+    L-sized terms: twice L; the centre a length over p: twice L / p)."""
+    from anri.geom import instrument
+
+    inst = instrument.load("ESRF_ID11_TDXRD")
+    got = instrument.beam_shift(inst, {"difftz": 2.5, "diffty": -14000.0, "diffry": 0.01},
+                                {"difftz": 0.0, "diffty": -14303.9, "diffry": 0.01}, "diffrz")  # fmt: skip
+    np.testing.assert_array_equal(got, [0.0, -14000.0 + 14303.9, 2.5])
+    for changed in ({"diffry": 0.02}, {"samtx": 1.0}):
+        with pytest.raises(ValueError, match="not a move of the beam"):
+            instrument.beam_shift(inst, changed, {}, "diffrz")
+    sym = sp.symbols("s f z_c y_c p_z p_y L t_x t_y t_z o11 o12 o21 o22", real=True)
+    s, f = sym[:2]
+    names = ("z_center", "y_center", "z_size", "y_size", "distance", "tilt_x", "tilt_y", "tilt_z", "o11", "o12", "o21",
+             "o22")  # fmt: skip
+    r = rng(5)
+    for o in _ORIENTATIONS:
+        vals = dict(zip(sym[2:], [1021.3, 987.6, 75.0, 74.0, 150000.0, *(r.normal(size=3) * 0.02), *o]))
+        delta = r.normal(size=3) * 300.0
+        pix = _det(*sym).subs(vals)
+        A = sp.Matrix.hstack(pix.diff(s), pix.diff(f), sp.Matrix([-1, 0, 0]))
+        dz, dy, dL = (sp.N(x, 30) for x in A.LUsolve(-sp.Matrix([sp.Float(x, 30) for x in delta])))
+        want = {"z_center": vals[sym[2]] + dz, "y_center": vals[sym[3]] + dy, "distance": vals[sym[6]] + dL}
+        pars = {k: float(vals[x]) for k, x in zip(names, sym[2:])}
+        for keys, scale in ((("z_center", "y_center"), 2 * 150000.0 / 74.0), (("distance",), 2 * 150000.0)):
+
+            def got(p: dict, d: np.ndarray, keys: tuple = keys) -> np.ndarray:
+                t = detector.translate(p, d)
+                return np.array([t[k] for k in keys])
+
+            agree(np.array([float(want[k]) for k in keys]), got, pars, delta, **tol(scale))
 
 
 def test_lab_import():

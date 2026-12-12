@@ -112,7 +112,9 @@ one table, with their correlation, the stage file that fitted them, its groups i
     tilts = { value = [-1.43e-3, -1.50e-3, 3.94e-3], unit = "rad", su = [0.0, 2e-5, 2e-5], source = "fitted" }
     correlation = [...]  # over distance, the centre's two numbers and tilts[1], tilts[2]
 
-(A record is one line in the file; it is broken here to be read.) The correlation is over the group's free numbers, in
+(A record is one line in the file; it is broken here to be read.) A record ``params`` writes also names its
+``quantities``, so other quantities of the same table, set beside it by hand (a block's own ``dty`` beside the
+day's wedge), are not taken for its members; a record without them has every quantity of its table. The correlation is over the group's free numbers, in
 the order they are written (a list's in its order).
 
 - ``partners`` names, by full name, the quantities the same fit wrote in groups of other tiers.
@@ -147,10 +149,51 @@ writes several groups with the same ``fitted`` and ``id``, each naming the other
   path length is never written: it is the sample's.
 
 A rotation or scan fit's pose was fitted with the axis at y0 (:doc:`calibration`, :eq:`cal-origin-gauge`,
-:eq:`cal-rot-y0`): a different y0 moves the beam centre, so the pose and the wavelength record the ``dty`` stage's
-offset, :math:`-y_0`, as held. Where the calibration's parameter file gives none, or another (y0 the scan's reading,
-or the indexer's), ``params`` writes the one used in the file it is given (source ``set``). A chain that changes it
-is then refused unless accepted, naming both.
+:eq:`cal-rot-y0`), so the pose and the wavelength record the offsets of the translations below the scanned rotation
+(the ``dty`` stage's, :math:`-y_0`) as held: where the calibration's parameter file gives none, or another (y0 the
+scan's reading, or the indexer's), ``params`` writes the one used in the file it is given (source ``set``). They are
+the pose's reference, not a check: a chain with other offsets there moves the pose with the beam (below), logged.
+
+**The beam moves; the goniometer and the detector do not.** Focusing optics put in or taken out (lenses for
+diffraction, none for tomography) move the beam across the hall, so each block measures its own y0
+(:doc:`indexing`, "The rotation axis and the sample's drift"). In the beam's frame (the lab), every part fixed in the
+hall moves the other way, together. For the goniometer that is a change of the offsets of its translations below the
+scanned rotation: with the rotations' coordinates unchanged, a change :math:`\Delta_k` of translation :math:`k`'s offset
+is, by :eq:`frm-carry`, the translation :math:`T(\Delta_k \hat{d}_k)` in front of the whole stack, so every point of the
+sample moves by
+
+.. math::
+    :label: par-beam-move
+
+    \vec{\delta} = \sum_{k} \Delta_k\, \hat{d}_k = \vec{t}_L(\vec{o}) - \vec{t}_L(\vec{o}_{\text{ref}}),
+    \qquad \hat{d}_k = \matr{R}_1 \cdots \matr{R}_{k-1}\, \hat{a}_k,
+
+over the translations :math:`k` below the scanned stage, with :math:`\vec{o}_{\text{ref}}` the offsets the pose was
+fitted at and :math:`\vec{o}` the chain's (:math:`\vec{t}_L` of :eq:`frm-reduce`; for the tilted-axis stack,
+:eq:`frm-stack`, :math:`\vec{\delta} = -(y_0 - y_{0,\text{ref}})\,\hat{y}_l`). The detector, fixed in the hall with
+the goniometer, moves by the same :math:`\vec{\delta}`: its pixel (0, 0) goes to :math:`\vec{d}_0 + \vec{\delta}`, its
+steps along slow and fast unchanged, and its distance and beam centre are those of :eq:`par-det-basis` for the moved
+pixel (0, 0), its tilts unchanged. Every predicted peak is then where it was relative to the sample
+(:eq:`cal-origin-gauge`), so the pose fitted at one y0 serves another exactly. About :math:`\Delta / p` pixels of beam
+centre for a move :math:`\Delta` across the beam: 0.013 pixel per µm on 75 µm pixels.
+
+**Definition:** the pose of a moved beam. **Proof:** ``tests/theory/test_parameters.py::test_beam_move`` (a change of a
+translation's offset below the scanned stage moves every point by :math:`\Delta_k\hat{d}_k`, for a stack of rotations
+and translations below, the scanned stage and a stage above, any axes and pivots; the moved pixel (0, 0) moves every
+pixel by :math:`\vec{\delta}`), ``tests/theory/test_parameters.py::test_beam_move_code``.
+
+**Code:** :func:`anri.geom.instrument.beam_shift`, :func:`anri.geom.detector.translate`,
+:func:`anri.io.params.load_geometry`.
+
+It assumes that the beam moved parallel to itself, that the goniometer and the detector did not move (a remounted
+goniometer, or a detector moved, needs a new calibration), and that the offsets record the whole move: y0 sees only
+the beam's move along :math:`\hat{d}`, not its height, which a single rotation cannot fix either (:doc:`calibration`,
+"What a rotation separates"). A change of an offset of a rotation, of a stage above the scanned one, or of a translation
+below a rotation (its direction :math:`\hat{d}_k` turns with that rotation's reading, which a parameter file does not
+hold) is not taken for the beam's: the chain is refused unless accepted, as for any held value. Without an instrument (a powder image's rings)
+nothing places the sample by its stages, and the pose is read as written. The pose follows the offsets of the parameter files:
+a y0 given to a stage as an option, or measured by the index fit, moves it once ``params`` has written it into the
+block (:doc:`indexing`); until then the histogram bins with the pose as fitted, :math:`\Delta / p` pixels off.
 
 The correlations between groups (the wavelength's with the distance, strong in a ring fit; the core's with the
 convergence) are not written: each group names its calibration file, which keeps the whole covariance. A tier's file

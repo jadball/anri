@@ -247,8 +247,8 @@ class TestFrelon(unittest.TestCase):
         return out, logged
 
     def _held_y0(self, d: str, rot: str) -> None:
-        """params writes the y0 a rotation used when its parameter file has none, and the pose holds it either way:
-        a chain with another y0 is refused unless accepted."""
+        """params writes the y0 a rotation used when its parameter file has none, and the pose holds it either way: a
+        chain with another y0 moves the pose with the beam (par-beam-move)."""
         import shutil
 
         from anri.calib.stages import write_params
@@ -263,11 +263,23 @@ class TestFrelon(unittest.TestCase):
         self.assertEqual(params.load_geometry(path, "ESRF_ID11_TDXRD", "diffrz", "diffty")["y0"], DTY)
         with open(os.path.join(d, "moved.toml"), "w") as f:
             f.write('base = ["calib.toml"]\n[gonio.offsets]\ndiffty = { value = -14000.0, unit = "um" }\n')
-        with self.assertRaisesRegex(ValueError, "gonio.offsets.diffty"):
-            params.load(os.path.join(d, "moved.toml"))
-        with open(os.path.join(d, "accepted.toml"), "w") as f:
-            f.write('base = ["moved.toml"]\naccept = ["detector.frelon3.pose.distance", "beam.wavelength"]\n')
-        self.assertEqual(len(params.load(os.path.join(d, "accepted.toml"))["accepted"]), 2)  # each group that held it
+        # another y0 (the beam moved, par-beam-move): no refusal; the pose moves with the beam, every pixel by
+        # delta = (-14000 + DTY) along diffty's axis (lab y), its tilts unchanged
+        from anri.geom import detector as det_mod
+
+        logged: list = []
+        before = params.load_geometry(path, "ESRF_ID11_TDXRD", "diffrz", "diffty")["pars"]
+        moved = params.load_geometry(os.path.join(d, "moved.toml"), "ESRF_ID11_TDXRD", "diffrz", "diffty",
+                                     log=logged.append)  # fmt: skip
+        self.assertEqual(moved["y0"], 14000.0)
+        self.assertEqual(sum("the beam moved" in ln for ln in logged), 1)
+        keys = ("y_center", "y_size", "tilt_y", "z_center", "z_size", "tilt_z", "tilt_x", "distance", "o11", "o12",
+                "o21", "o22")  # fmt: skip
+        pix = [np.asarray(det_mod.det_to_lab(sc, fc, *det_mod.detector_transforms(*(m[k] for k in keys))))
+               for m in (before, moved["pars"]) for sc, fc in ((0.0, 0.0), (500.0, 20.0))]  # fmt: skip
+        for a, b in ((pix[0], pix[2]), (pix[1], pix[3])):
+            np.testing.assert_allclose(b - a, [0.0, DTY - 14000.0, 0.0], atol=1e-6)
+        self.assertEqual([moved["pars"][k] for k in ("tilt_x", "tilt_y", "tilt_z")], [before[k] for k in ("tilt_x", "tilt_y", "tilt_z")])
         # a start giving the offset (the station's nominal): held as given, not written again
         block = os.path.join(d, "block.toml")
         with open(block, "w") as f:

@@ -463,16 +463,17 @@ def _merge(acc: dict, into: dict, new: dict, path: str, prefix: str) -> None:
 def groups(table: dict) -> list:
     """Return a table's fitted groups: each record with its ``quantities`` (names in the table) and ``correlation``.
 
-    A file writes one group per table (``group`` and ``correlation`` keys, every quantity of the table its member);
-    a merged table may hold several, as a list of records naming their quantities (:eq:`par-merge`).
+    A file writes one group per table (``group`` and ``correlation`` keys; its members the record's ``quantities``,
+    or, without them, every quantity of the table); a merged table may hold several, as a list of records naming
+    their quantities (:eq:`par-merge`).
     """
     g = table.get("group")
     if g is None:
         return []
     if isinstance(g, list):
         return [dict(r) for r in g]
-    quantities = [k for k, v in table.items() if k not in _GROUP_KEYS and _is_quantity(v)]
-    out = {**g, "quantities": quantities}
+    every = [k for k, v in table.items() if k not in _GROUP_KEYS and _is_quantity(v)]
+    out = {**g, "quantities": list(g.get("quantities") or every)}  # a record naming its members: those only
     if "correlation" in table:
         out["correlation"] = table["correlation"]
     return [out]
@@ -509,7 +510,7 @@ def _merge_groups(acc: dict, into: dict, k: str, v: dict, path: str, name: str) 
     every = kept + new
     present = {q for q, x in table.items() if _is_quantity(x)}
     if len(every) == 1 and set(every[0]["quantities"]) == present:  # one group, every quantity its: as a file writes it
-        record = {q: x for q, x in every[0].items() if q not in ("quantities", "correlation")}
+        record = {q: x for q, x in every[0].items() if q != "correlation"}
         table["group"] = record
         if "correlation" in every[0]:
             table["correlation"] = every[0]["correlation"]
@@ -673,6 +674,8 @@ def check_groups(tables: dict, accept: list | tuple = ()) -> list:
                                 f"{from_where(q)}")  # fmt: skip
         for q, r in _held(g, t).items():
             name = _strip(q)
+            if offset_reference(name, r):
+                continue  # the pose follows the beam to the chain's offsets (load_geometry, par-beam-move)
             if isinstance(r, str):
                 k = index.get(name)
                 if k is None or k[1].get("id") != r:
@@ -695,6 +698,21 @@ def check_groups(tables: dict, accept: list | tuple = ()) -> list:
                f'together, or accept the mismatch in the block (accept = ["{first}"]), which is logged')  # fmt: skip
         raise ValueError(msg)
     return accepted
+
+
+def value_of(tables: dict, name: str) -> dict | None:
+    """Return a quantity of the tables by its full name (``gonio.offsets.dty``), or None if they have none."""
+    got = _get(tables, _strip(name))
+    return got if _is_quantity(got) else None
+
+
+def offset_reference(name: str, held: object) -> bool:
+    """Whether a held value is a translation's offset the pose was fitted at, its reference (:eq:`par-beam-move`).
+
+    Such a value is not checked against the chain (:func:`check_groups`): :func:`load_geometry` moves the pose with
+    the beam to the chain's offsets instead.
+    """
+    return name.startswith("gonio.offsets.") and _is_quantity(held) and _kind(str(held.get("unit"))) == "length"
 
 
 def held_record(tables: dict, name: str, own: dict | None = None) -> object:
@@ -1242,9 +1260,40 @@ def load_geometry(path: str, instrument: str | None = None, omega: str | None = 
         gonio = scan_gonio(tables, inst, str(omega), dty)
         if dty in gonio["offsets"]:
             y0 = -gonio["offsets"][dty]
+        pars = _follow_beam(tables, name, pars, inst, gonio, str(omega), log)
     return {"pars": pars, "geo": pars, "gonio": gonio, "y0": y0, "spatial": det.get("spatial"), "mask": mask_path(det),
             "shape": det.get("shape"), "detector": name, "phases": tables.get("phases"), "text": text,
             "response": response(tables, name)}  # fmt: skip
+
+
+def _follow_beam(tables: dict, name: str, pars: dict, inst: dict, gonio: dict, omega: str, log: Callable | None) -> dict:
+    """Return the detector's parameters moved with the beam from the offsets its pose was fitted at (:eq:`par-beam-move`).
+
+    The pose's held translation offsets (:func:`offset_reference`) against the chain's; a stage the chain gives no
+    offset for is left where the pose was fitted (no y0 yet: the pose as written).
+    """
+    from anri.geom import detector as detector_mod
+    from anri.geom import instrument as instrument_mod
+
+    ref = {}
+    for g in groups(tables["detector"][name].get("pose") or {}):
+        for q, r in _held(g, f"detector.{name}.pose").items():
+            stage = _strip(q)[len("gonio.offsets.") :]
+            if offset_reference(_strip(q), r) and stage in gonio["offsets"]:
+                ref[stage] = float(value_in(r, "um"))
+    if not ref:
+        return pars
+    now = {k: gonio["offsets"][k] for k in ref}
+    delta = instrument_mod.beam_shift(inst, now, ref, omega)
+    if not delta.any():
+        return pars
+    moved = detector_mod.translate(pars, delta)
+    if log is not None:
+        log(f"parameters: the beam moved by {np.round(delta, 4).tolist()} um from the pose's offsets "
+            f"({', '.join(f'{k} {ref[k]:g} -> {now[k]:g}' for k in ref)}): distance, y_center, z_center moved by "
+            f"{moved['distance'] - pars['distance']:+.4g} um, {moved['y_center'] - pars['y_center']:+.4g}, "
+            f"{moved['z_center'] - pars['z_center']:+.4g} px (par-beam-move)")  # fmt: skip
+    return moved
 
 
 def detector_files(geometry: dict) -> dict:

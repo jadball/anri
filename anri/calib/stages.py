@@ -1217,6 +1217,9 @@ def write_params(calib_file: str, path: str, detector: str | None = None, optics
         if ref is None:
             msg = f"{calib_file} held {q}, which {start} does not have"
             raise ValueError(msg)
+        if q.startswith("gonio.offsets.") and isinstance(ref, str):  # a fit's or measured offset: its value is the
+            got = params.value_of(own_tables, q) or params.value_of(look, q)  # pose's reference (par-beam-move)
+            ref = {k: v for k, v in got.items() if k in ("value", "unit", "source")}
         record_held[q] = ref
     # each group's tier, and the file of that tier it replaces
     order = [f for f, _ in loaded["files"]]
@@ -1256,7 +1259,8 @@ def write_params(calib_file: str, path: str, detector: str | None = None, optics
             partners = [q for n, qs in names.items() if n != g["name"] for q in qs]
             # a number of a partner's list is the partner's to record: its group holds it
             mine = {q: ref for q, ref in record_held.items() if q.split("[")[0] not in partners}
-            body = {"group": {**record, "partners": partners, "held": mine}, **g["quantities"]}
+            body = {"group": {**record, "quantities": list(g["quantities"]), "partners": partners, "held": mine},
+                    **g["quantities"]}  # fmt: skip
             if g.get("correlation") is not None:
                 body["correlation"] = g["correlation"]
             node = tables
