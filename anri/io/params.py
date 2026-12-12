@@ -899,6 +899,7 @@ _UNITS = {
     "energy": {"keV": 1.0, "eV": 1e-3},
     "rate": {"1/s": 1.0},
     "signal": {"ADU": 1.0},
+    "time": {"s": 1.0, "ms": 1e-3},
 }
 
 
@@ -1109,8 +1110,8 @@ def response(tables: dict, name: str | None = None) -> dict:
         (its element's K edge, keV), each a tuple over the lines; or None), "taper" (a fibre-optic taper's spread
         across the field, :eq:`det-taper`: "centre" (slow, fast raw pixels), "radius" (px), "widths" (px), "alpha",
         "beta" and "gamma", the last four a tuple over its Gaussians; or None), "max_rate" (the
-        counter's linear range, counts / s per pixel) and "max_value" (an integrating detector's, ADU per pixel and
-        frame)
+        counter's linear range, counts / s per pixel), "max_value" (an integrating detector's, ADU per pixel and
+        frame) and "shutter_delay" (s: a shutter's delay after the detector's gate, :eq:`ps-shutter`)
     """
     beam = tables.get("beam") or {}
     det = detector(tables, name)[1] if tables.get("detector") else {}
@@ -1170,7 +1171,7 @@ def response(tables: dict, name: str | None = None) -> dict:
             "shape": None if "shape" not in det else tuple(int(x) for x in det["shape"]),
             "sensor": sensor_um, "threshold": get(det, "threshold", "keV"),
             "upper_threshold": get(det, "upper_threshold", "keV"), "psf": get(psf, "core", "px"),
-            "psf_wing": wing, "psf_halo": get(psf, "halo", "1"), "psf_blur": get(psf, "blur", "px"), "psf_core_slow": get(psf, "core_slow", "px"), "fluorescence": lines, "taper": taper, "max_rate": get(det, "max_rate", "1/s"), "max_value": get(det, "max_value", "ADU")}  # fmt: skip
+            "psf_wing": wing, "psf_halo": get(psf, "halo", "1"), "psf_blur": get(psf, "blur", "px"), "psf_core_slow": get(psf, "core_slow", "px"), "fluorescence": lines, "taper": taper, "max_rate": get(det, "max_rate", "1/s"), "max_value": get(det, "max_value", "ADU"), "shutter_delay": get(det, "shutter_delay", "s")}  # fmt: skip
 
 
 def given(name: str, option: T | None, file: dict, log: Callable | None = None) -> T:

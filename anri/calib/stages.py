@@ -832,7 +832,10 @@ def stage_detector(
         geom["spatial"] = files["spatial"]
     scan = ds["scans"][0]
     omega = np.asarray(ds["omega"][0], float)
-    ranges = io.read_omega_ranges(ds)  # each frame's own range where recorded (a CCD's readout, interlaced scans)
+    # each frame's own range where recorded (a CCD's readout, interlaced scans), moved on by a shutter's delay
+    ranges = io.read_omega_ranges(ds, delay=resp.get("shutter_delay"))
+    if resp.get("shutter_delay"):
+        log(f"frames' ranges moved on by the shutter's delay, {resp['shutter_delay'] * 1e3:.3g} ms (ps-shutter)")
     row = make_row(omega, np.full_like(omega, dty), omega_range=None if ranges is None else ranges[0])
     om_sorted, order = np.asarray(row["omega_sorted"]), np.asarray(row["order"])
     step = float(np.median(np.diff(np.asarray(row["omega_edges"]))))  # the cells' width, for slow spots

@@ -715,13 +715,15 @@ def read_monitor(sparsefile: str, groups: list, name: str, masterfile: str | Non
     return out
 
 
-def read_omega_ranges(ds: dict, tol: float = 1e-3) -> np.ndarray | None:
+def read_omega_ranges(ds: dict, tol: float = 1e-3, delay: float | None = None) -> np.ndarray | None:
     """Read each frame's omega range, where the scans record it: [scans, frames, 2] (start, stop) in degrees.
 
     A fly scan records, per frame, the omega at its start (``<omega motor>_trig``) and how far omega moved while it
     was exposed (``<omega motor>_delta``, negative where omega turned back, as on an interlaced scan's second pass) in
     the master file's ``<scan>/measurement``. A frame recorded omega over that range only (theory page, peak shape:
-    ps-frame-range), not the whole step between frame centres.
+    ps-frame-range), not the whole step between frame centres. A shutter that opens and closes ``delay`` seconds after
+    the detector's gate moves each range on in the direction of motion by ``delay`` times the frame's speed, its sweep
+    over the detector's exposure time (``<scan>/instrument/<detector>/acq_parameters/acq_expo_time``) (ps-shutter).
 
     Parameters
     ----------
@@ -730,6 +732,9 @@ def read_omega_ranges(ds: dict, tol: float = 1e-3) -> np.ndarray | None:
     tol
         Largest difference allowed between a range's middle and the DataSet's omega for the frame, as a share of the
         frame's range
+    delay
+        The shutter's delay after the gate, s (the parameter file's ``[detector.<name>] shutter_delay``); None or 0:
+        the light reaches the sample while the gate is open
 
     Returns
     -------
@@ -742,6 +747,7 @@ def read_omega_ranges(ds: dict, tol: float = 1e-3) -> np.ndarray | None:
     motor = ds["omegamotor"]
     omega = np.asarray(ds["omega"], float)
     out = np.full(omega.shape + (2,), np.nan)
+    moved = np.zeros(omega.shape)  # each range's shift by the shutter: the record's middles are checked
     with h5py.File(ds["masterfile"], "r") as h:
         for i, sc in enumerate(ds["scans"]):
             name, _, rest = str(sc).partition("::[")
@@ -752,14 +758,24 @@ def read_omega_ranges(ds: dict, tol: float = 1e-3) -> np.ndarray | None:
             start = np.asarray(meas[f"{motor}_trig"][a:b], float)
             delta = np.asarray(meas[f"{motor}_delta"][a:b], float)
             n = min(len(start), omega.shape[1])
-            out[i, :n, 0], out[i, :n, 1] = start[:n], start[:n] + delta[:n]
+            shift = 0.0
+            if delay:
+                det = ds.get("detector") or ""
+                expo = h.get(f"{name}/instrument/{det}/acq_parameters/acq_expo_time")
+                if expo is None:
+                    msg = (f"{ds['masterfile']}: scan {sc} has no {det!r} acq_expo_time: a shutter's delay "
+                           f"({delay} s) needs the frame's speed")  # fmt: skip
+                    raise ValueError(msg)
+                shift = delay * delta[:n] / float(expo[()])  # ps-shutter
+            moved[i, :n] = shift
+            out[i, :n, 0], out[i, :n, 1] = start[:n] + shift, start[:n] + delta[:n] + shift
     mid, width = out.mean(2), np.abs(out[..., 1] - out[..., 0])
     have = np.isfinite(mid) & np.isfinite(omega)
-    bad = have & (np.abs(mid - omega) > tol * width)
+    bad = have & (np.abs(mid - moved - omega) > tol * width)
     if np.any(bad):
         i, j = (int(x[0]) for x in np.nonzero(bad))
         msg = (f"{ds['masterfile']}: {motor}_trig and {motor}_delta put frame {j} of scan {ds['scans'][i]} at "
-               f"{mid[i, j]:.6g} deg, the DataSet at {omega[i, j]:.6g}: not the same frames")
+               f"{mid[i, j] - moved[i, j]:.6g} deg, the DataSet at {omega[i, j]:.6g}: not the same frames")
         raise ValueError(msg)
     return out
 

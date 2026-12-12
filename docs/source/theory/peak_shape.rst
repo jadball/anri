@@ -174,6 +174,32 @@ the code by ``tests/theory/test_peak_shape.py::test_faces_code`` (an interlaced 
 
 **Code:** :func:`anri.fwd.render.make_row` (``omega_range``).
 
+The scan records omega when it triggers the detector, and the detector's exposure time :math:`t_e`; the record's
+range from :math:`s_j` to :math:`s_j + \delta_j` (start :math:`s_j`, signed sweep :math:`\delta_j`) is where omega was
+while the gate was open. A shutter in front of the beam (one that opens only for an integrating detector such as the
+Frelon) opens and closes a delay :math:`\tau` after the gate does: the light reaches the sample while omega turns on
+by :math:`\tau` at the frame's speed :math:`\delta_j / t_e`, so the frame records its range moved that far in the
+direction of motion:
+
+.. math::
+    :label: ps-shutter
+
+    \{a_j, b_j\} = \{s_j + \tau\,\delta_j / t_e,\; s_j + \delta_j + \tau\,\delta_j / t_e\},\quad a_j < b_j.
+
+Equal delays at opening and closing keep the frame's length. Where every frame turns the same way, the shift is the
+same for all, :math:`\tau |\delta| / t_e`, and is the omega zero's (:eq:`det-omega-zero`): it cannot be told from the
+crystal's orientation. Only a scan whose frames turn both ways (an interlaced scan's second pass) moves its two
+passes apart, by :math:`2 \tau |\delta| / t_e`, and so determines :math:`\tau`: the record's gaps between frames become
+overlaps and its overlaps gaps.
+
+**Definition:** a shutter's delay, the same at both ends. **Measured:** on the Frelon's interlaced silicon rotation
+(ma6512; 0.2° frames, :math:`t_e` = 0.08 s), spots predicted where the record leaves a 0.0138° gap are recorded whole
+in both frames (twice a single frame's light), and those where it overlaps lose ~98 % of their light, over zones
+0.03-0.04° wide: :math:`2 \tau |\delta| / t_e - 0.0138° \approx 0.035°`, so :math:`\tau \approx` 10 ms. Checked
+against the code by ``tests/theory/test_peak_shape.py::test_shutter_code``.
+
+**Code:** :func:`anri.io.imaged11.read_omega_ranges` (``delay``).
+
 Integrating a Gaussian over frames and pixels
 ---------------------------------------------
 

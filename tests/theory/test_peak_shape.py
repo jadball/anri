@@ -777,5 +777,36 @@ def test_window_origin_code():
             assert int(j0[n]) == int(sp.floor(f_mu + sp.Rational(1, 2))) - window[2] // 2, (n, f_mu)
 
 
+def test_shutter_code():
+    """read_omega_ranges' frame ranges with a shutter's delay against :eq:`ps-shutter`, from an interlaced scan's
+    record: each range moved on by the delay times its frame's speed (sweep over exposure time), both passes in their
+    own direction. Expected in exact rationals of the same float inputs; the code's path is a product, a quotient and
+    a sum: three roundings of at most the largest term."""
+    import os
+    import tempfile
+
+    import h5py
+
+    from anri.io.imaged11 import read_omega_ranges
+
+    start = np.array([0.0, 0.4, 0.8, 1.01375, 0.61375, 0.21375])  # forward, then back over the gaps
+    delta = np.array([0.19996, 0.19996, 0.19996, -0.19996, -0.19996, -0.19996])
+    expo, delay = 0.08, 0.0103
+    with tempfile.TemporaryDirectory() as tmp:
+        path = os.path.join(tmp, "master.h5")
+        with h5py.File(path, "w") as h:
+            h["1.1/measurement/diffrz_trig"] = start
+            h["1.1/measurement/diffrz_delta"] = delta
+            h["1.1/instrument/frelon3/acq_parameters/acq_expo_time"] = expo
+        ds = {"masterfile": path, "scans": ["1.1"], "omegamotor": "diffrz", "omega": (start + delta / 2)[None],
+              "detector": "frelon3"}
+        r = sp.Rational
+        shift = [r(delay) * r(d) / r(expo) for d in delta]
+        expected = np.array([[[float(r(s0) + sh), float(r(s0) + r(d) + sh)] for s0, d, sh in zip(start, delta, shift)]])
+        agree(expected, read_omega_ranges, ds, 1e-3, delay, **tol(float(np.max(np.abs(expected))), 3))
+        # no delay: the record itself (a copy, exact)
+        np.testing.assert_array_equal(read_omega_ranges(ds)[0], np.stack([start, start + delta], 1))
+
+
 if __name__ == "__main__":
     unittest.main()

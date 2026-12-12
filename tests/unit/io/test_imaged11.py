@@ -544,3 +544,17 @@ class TestOmegaRanges(unittest.TestCase):
             self.assertIsNone(read_omega_ranges(self._ds(tmp, channels=False)[0]))
             with self.assertRaises(ValueError):
                 read_omega_ranges(self._ds(tmp, shift=0.01)[0])  # 5% of a frame off
+
+    def test_delay_needs_exposure(self):
+        """A shutter's delay needs the detector's exposure time (the frame's speed): refused without it; the record's
+        middles, not the moved ones, are checked against the DataSet."""
+        from anri.io.imaged11 import read_omega_ranges
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ds, start, delta = self._ds(tmp)
+            with self.assertRaises(ValueError):
+                read_omega_ranges({**ds, "detector": "frelon3"}, delay=0.01)
+            with h5py.File(ds["masterfile"], "a") as h:
+                h["1.1/instrument/frelon3/acq_parameters/acq_expo_time"] = 0.08
+            got = read_omega_ranges({**ds, "detector": "frelon3"}, delay=0.04)  # half a frame: beyond tol if checked
+            self.assertTrue(np.all(np.sign(got[0, :, 0] - start[1:]) == np.sign(delta[1:])))

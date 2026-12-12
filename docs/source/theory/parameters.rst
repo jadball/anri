@@ -481,6 +481,10 @@ stage's defaults:
   its converter's largest value (65535 for 16 bits) by the amount where its response leaves linear: a measurement, or
   the maker's figure. The detector stage censors cells at or above it and fits only the spots predicted below it
   (:ref:`theory_detector_integrating`).
+- ``shutter_delay`` is how long a shutter in front of the beam takes to open and close after the detector's gate
+  (unit ``"s"`` or ``"ms"``), for a detector that integrates behind one (the Frelon): each frame's recorded omega range
+  moves on by it at the frame's speed (:eq:`ps-shutter`). Absent: the light reaches the sample while the gate is open
+  (a photon counter gated electronically, the Eiger, with the beam left on). Measured on an interlaced scan only.
 - **None is assumed.** A stage that needs one of these takes it from its parameter file, or from its option of the
   same meaning (the command line wins, as for every option), and refuses to run without it, naming the key. They
   differ between experiments and are not settled for ID11 (AGENTS.md, "The instrument"): a default would be a guess

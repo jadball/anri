@@ -398,7 +398,10 @@ def open_dataset(
                          "width_beam": 0.0}, gridstep)  # fmt: skip
     om0, ostep = float(oedge[0]), float(np.median(np.diff(oedge)))
     # omega bins of whole frames (idx-frames), and how far the frames' recorded ranges reach beyond them
-    ranges = anri.io.imaged11.read_omega_ranges(ds)
+    delay = g["response"].get("shutter_delay")  # a shutter's delay after the gate (ps-shutter)
+    ranges = anri.io.imaged11.read_omega_ranges(ds, delay=delay)
+    if delay:
+        log(f"frames' ranges moved on by the shutter's delay, {delay * 1e3:.3g} ms (ps-shutter)")
     if ranges is None and ds["omega"] is not None:  # the cells of each scan's frame centres (ps-edges)
         cells = []
         for om_s in np.asarray(ds["omega"], float):
