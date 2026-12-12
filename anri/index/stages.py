@@ -328,12 +328,14 @@ def open_dataset(
     parfile: str | None = None, instrument: str | None = None, omega: str | None = None, dty: str | None = None,
     monitor: str | None = None, dty_source: str = "dataset", gridstep: int = 1, saturation: float | None = None,
     pol_factor: float | None = None, intensity: str = INTENSITY[0], bins: tuple = (B_E, B_O),
-    fit_factor: tuple = (R_E, R_O), source: str = "sparse", log: Callable = print,
+    fit_factor: tuple = (R_E, R_O), source: str = "sparse", monitor_average: str = "frame", log: Callable = print,
 ) -> dict:  # fmt: skip
     """Open an ImageD11 dataset as the indexer reads it: its files, phase, geometry, rows, and a pixel stream.
 
     With ``source="raw"`` the sparse file is not needed: the frames' shape and dty readings come from the raw master
     file, and there is no pixel stream ("stream" None; :func:`anri.index.raw.raw_histograms` reads the frames).
+    With a ``monitor`` and ``monitor_average="scan"``, the sparse stream divides each frame by its scan's mean reading
+    (:func:`anri.index.data.frame_flux`, :eq:`raw-monitor-scan`) in place of its own.
 
     Paths follow ImageD11's layout: ``{analysisroot}/{sample}/{sample}_{dataset}/{sample}_{dataset}_dataset.h5`` and
     ``_sparse.h5``. The DataSet gives the scan only (its frames, motors and sparse files): the geometry, the
@@ -428,14 +430,6 @@ def open_dataset(
     if g["shape"] is not None and det_shape is not None and tuple(g["shape"]) != tuple(det_shape):
         msg = f"{parfile}: the detector's shape is {g['shape']}, the frames' {list(det_shape)}"
         raise ValueError(msg)
-    monitor_ref = None
-    if monitor and source != "raw":  # one reference for every scan, as ImageD11 (the mean); raw: in the model
-        mon = np.concatenate(
-            list(anri.io.imaged11.read_monitor(sparsefile, groups, monitor, ds["masterfile"]).values())
-        )
-        monitor_ref = float(np.mean(mon))
-        log(f"monitor {monitor}: mean {monitor_ref:.4g}, min / max {mon.min() / monitor_ref:.3f} / "
-            f"{mon.max() / monitor_ref:.3f} of the mean; intensities normalised to the mean")  # fmt: skip
     if dty_source not in ("dataset", "frames"):
         msg = f"dty_source must be 'dataset' or 'frames', not {dty_source!r}"
         raise ValueError(msg)
@@ -450,11 +444,33 @@ def open_dataset(
         else None
     )
     bin_dty = fdty if dty_source == "frames" else ds["dty"]  # what bins the frames into rows
+    monitor_ref, monitor_values = None, None
+    if monitor and source != "raw":  # one reference for every scan, as ImageD11 (the mean); raw: in the model
+        mons = anri.io.imaged11.read_monitor(sparsefile, groups, monitor, ds["masterfile"])
+        if monitor_average == "scan":  # raw-monitor-scan: each frame divided by its scan's mean, over the reference
+            if not have_frames or bin_dty is None:
+                msg = "monitor_average='scan' needs the DataSet's dty, omega and scans"
+                raise ValueError(msg)
+            from .data import frame_flux
+            from .raw import dataset_frames
+
+            fr = dataset_frames(ds, bin_dty, ds["ybinedges"], gridstep)
+            m = np.array([mons[name][f] for name, f in zip(fr["group"], fr["frame"])])
+            x = frame_flux(m, fr["scan"], ds["scans"], monitor, log)
+            monitor_values, monitor_ref = {k: np.ones(len(v)) for k, v in mons.items()}, 1.0  # frames outside: unused
+            names, inv = np.unique(fr["group"], return_inverse=True)
+            for i, name in enumerate(names):
+                monitor_values[name][fr["frame"][inv == i]] = x[inv == i]
+        else:
+            mon = np.concatenate(list(mons.values()))
+            monitor_ref = float(np.mean(mon))
+            log(f"monitor {monitor}: mean {monitor_ref:.4g}, min / max {mon.min() / monitor_ref:.3f} / "
+                f"{mon.max() / monitor_ref:.3f} of the mean; intensities normalised to the mean")  # fmt: skip
 
     def stream(groups_: list) -> Iterator[tuple]:  # read the next chunk while this one is binned
         return anri.io.imaged11.prefetch(anri.io.imaged11.stream_sparse(
             sparsefile, yedge, ds["omegamotor"], ds["dtymotor"], chunk, groups_, gridstep, bin_dty, ds["scans"],
-            monitor, monitor_ref, ds["masterfile"], ds["omega"], spatial, saturation, ds["dty_scale"],
+            monitor, monitor_ref, ds["masterfile"], ds["omega"], spatial, saturation, ds["dty_scale"], monitor_values,
         ))  # fmt: skip
 
     log(
@@ -508,8 +524,8 @@ def stage_histogram(
     phase: str | None = None, parfile: str | None = None,
     instrument: str | None = None, omega: str | None = None, dty: str | None = None, rings: int | list[int] = 6, ring_merge: float = 1e-4,
     tth_tol: float | None = None,
-    monitor: str | None = None, dty_source: str = "dataset", frame_dty: bool = True, gridstep: int = 1,
-    grid_pad: float = 0.0, saturation: float | None = None, detector_mask: str | None = None, pol_factor: float | None = None,
+    monitor: str | None = None, monitor_average: str = "frame", dty_source: str = "dataset", frame_dty: bool = True,
+    gridstep: int = 1, grid_pad: float = 0.0, saturation: float | None = None, detector_mask: str | None = None, pol_factor: float | None = None,
     intensity: str = INTENSITY[0], bins: tuple = (B_E, B_O), fit_factor: tuple = (R_E, R_O), data: str = "sparse",
     bg_knot: float = 2.0, workers: int = 8, check: bool = False, command: str | None = None,
     origin: dict | None = None, log: Callable = print,
@@ -546,6 +562,11 @@ def stage_histogram(
         2theta tolerance of the rings (deg; default: measured per ring)
     monitor
         Normalise intensities by this counter in each scan's measurement, frame by frame (e.g. fpico6)
+    monitor_average
+        "frame" (each frame's own reading: sparse data divided by it, :eq:`rec-monitor`; raw, in the exposure,
+        :eq:`raw-exposure`) or "scan": each frame given its scan's mean reading, and a scan whose counter reads 0 or
+        scatters far more than the median scan's interpolated from its neighbours (:eq:`raw-monitor-scan`, a filter:
+        for a counter whose frame-to-frame changes are noise, not flux)
     dty_source
         Which dty bins the frames into rows: "dataset" (each row's) or "frames" (each frame's own)
     frame_dty
@@ -620,10 +641,14 @@ def stage_histogram(
     if data not in ("sparse", "raw"):
         msg = f"data {data!r}: 'sparse' or 'raw'"
         raise ValueError(msg)
+    if monitor_average not in ("frame", "scan") or (monitor_average == "scan" and not monitor):
+        msg = f"monitor_average {monitor_average!r}: 'frame', or 'scan' with a monitor"
+        raise ValueError(msg)
     d = open_dataset(analysisroot, sample, dataset, phases=phases, phase=phase, parfile=parfile,
                      instrument=instrument, omega=omega, dty=dty, monitor=monitor,
                      dty_source=dty_source, gridstep=gridstep, saturation=saturation, pol_factor=pol_factor,
-                     intensity=intensity, bins=bins, fit_factor=fit_factor, source=data, log=log)  # fmt: skip
+                     intensity=intensity, bins=bins, fit_factor=fit_factor, source=data,
+                     monitor_average=monitor_average, log=log)  # fmt: skip
     sc, geom, stream, ds = d["scan"], d["geom"], d["stream"], d["ds"]
     ph = d["phases"][d["phase"]]
     ring_t = ring_table(d["lattice"], d["space_group"], d["geo"]["wavelength"], rings, ph["structure"], ring_merge)
@@ -664,7 +689,7 @@ def stage_histogram(
             raise ValueError(msg)
 
         raw = raw_histograms(d, ring_t, good, tth_tol, saturation, monitor, bg_knot, workers, o_s, log,
-                             detector=ds["detector"] or "eiger")  # fmt: skip
+                             detector=ds["detector"] or "eiger", monitor_average=monitor_average)  # fmt: skip
         ring_off, ring_hw, tol, good = raw["offset"], raw["half_width"], raw["tol"], raw["good"]
     else:
         groups, chunk = d["groups"], d["chunk"]

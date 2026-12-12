@@ -26,7 +26,7 @@ import anri.utils
 from anri.geom.scan import dty_to_row
 from anri.maths.utils import float64
 
-from .data import omega_bin, pixel_angles, ring_widths, sample_groups
+from .data import frame_flux, omega_bin, pixel_angles, ring_widths, sample_groups
 
 BG_STEP = 0.02  # deg 2theta: the background profile's bins (raw-background)
 BG_Z = 3.0  # one-sided exclusion of lines from the profile, in standard deviations (raw-clip-bias)
@@ -396,6 +396,7 @@ def merge_eta(X: np.ndarray, n_r: int, n_e: int, r_e: int) -> np.ndarray:
 def raw_histograms(
     d: dict, ring_t: dict, good: np.ndarray, tth_tol: float | None, saturation: float | None, monitor: str | None,
     bg_knot: float, workers: int, sino_step: float, log: Callable, detector: str = "eiger",
+    monitor_average: str = "frame",
 ) -> dict:  # fmt: skip
     """Both passes over the raw frames of a dataset opened by :func:`anri.index.stages.open_dataset`.
 
@@ -595,12 +596,15 @@ def raw_histograms(
         with h5py.File(master, "r") as h:
             vals = {gname: np.asarray(h[f"{gname}/measurement/{monitor}"][()], float) for gname in set(fr["group"])}
         m_raw = np.array([vals[gname][f] for gname, f in zip(fr["group"], fr["frame"])])
-        good_f = m_raw > 0
-        mon = np.where(good_f, m_raw / m_raw[good_f].mean(), 0.0)
-        for s_ in (seg_lit, seg_fit, seg_s):
-            s_[~good_f] = -1
-        log(f"monitor {monitor}: flux per frame {mon[good_f].min():.3f} .. {mon[good_f].max():.3f} of the mean, in the "
-            f"model's exposure (data stay counts); {int((~good_f).sum())} frames without flux left out")  # fmt: skip
+        if monitor_average == "scan":  # raw-monitor-scan: each scan's mean, flagged scans interpolated; no frame left out
+            mon = frame_flux(m_raw, fr["scan"], ds["scans"], monitor, log)  # in the model's exposure; data stay counts
+        else:
+            good_f = m_raw > 0
+            mon = np.where(good_f, m_raw / m_raw[good_f].mean(), 0.0)
+            for s_ in (seg_lit, seg_fit, seg_s):
+                s_[~good_f] = -1
+            log(f"monitor {monitor}: flux per frame {mon[good_f].min():.3f} .. {mon[good_f].max():.3f} of the mean, in "
+                f"the model's exposure (data stay counts); {int((~good_f).sum())} frames without flux left out")  # fmt: skip
 
     t1 = time.perf_counter()
     H_lit = np.zeros((n_o, n_c), np.float32)

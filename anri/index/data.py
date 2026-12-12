@@ -6,7 +6,7 @@ The sparse pixels are reduced once to a histogram ``H[ring, eta, omega, row]`` a
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from functools import partial
 
 import jax
@@ -26,6 +26,74 @@ B_E, B_O = 0.5, 0.25  # the histogram stage's default lit bins (deg): eta, omega
 N_POINT = 16  # point_coverage's points per lit eta bin: 0.031 deg at 0.5 deg, half a pixel at 900 pixels from the beam
 R_E, R_O = 2, 4  # the default fit bins = lit bins x these (1 x 1 deg); recorded with the lit bins
 REACH_MARGIN = 1e-3  # deg: reachable_eta's allowance for float32 predictions on the etacut's edge (idx-reachable)
+
+MONITOR_SCATTER = 3.0  # a scan's counter is flagged above this many times the median scan's scatter (raw-monitor-scan)
+
+
+def scan_flux(m: ArrayLike, scan: ArrayLike, n_scans: int, k: float = MONITOR_SCATTER) -> tuple:
+    """Each frame's flux from its scan's mean monitor reading, flagged scans interpolated (:eq:`raw-monitor-scan`).
+
+    Parameters
+    ----------
+    m
+        [n_frames] the monitor counter's reading in each frame
+    scan
+        [n_frames] each frame's scan, an index into the DataSet's scans (the order they were taken)
+    n_scans
+        The number of scans
+    k
+        A scan is flagged when its readings' standard deviation over their mean exceeds k times the median scan's,
+        or when any reading is 0 or less
+
+    Returns
+    -------
+    tuple
+        x [n_scans], each scan's flux over the frames' mean (flagged scans interpolated; a frame's x is its scan's);
+        own [n_scans], each scan's own mean reading on the same scale (NaN for a scan without frames); flagged
+        [n_scans] (bool); rel [n_scans], its readings' standard deviation over their mean. All float64
+    """
+    m, scan = np.asarray(m, np.float64), np.asarray(scan, np.int64)
+    n = np.bincount(scan, minlength=n_scans).astype(np.float64)
+    has = n > 0
+    mean = np.where(has, np.bincount(scan, m, n_scans) / np.maximum(n, 1.0), np.nan)
+    dev = np.bincount(scan, (m - np.nan_to_num(mean)[scan]) ** 2, n_scans)
+    with np.errstate(divide="ignore", invalid="ignore"):  # a scan reading 0 throughout: flagged by its zeros
+        rel = np.where(has, np.sqrt(dev / np.maximum(n, 1.0)) / np.abs(np.where(has, mean, 1.0)), np.nan)
+    zero = np.bincount(scan, m <= 0, n_scans) > 0
+    clean = has & ~zero
+    if not clean.any():
+        msg = "monitor: every scan has a reading of 0 or less"
+        raise ValueError(msg)
+    flagged = has & (zero | (rel > k * np.median(rel[clean])))
+    good = has & ~flagged
+    i = np.arange(n_scans)
+    m_s = np.interp(i, i[good], mean[good])  # flagged scans: between their good neighbours; at an end, the nearest
+    ref = np.sum(n * m_s) / np.sum(n)
+    return m_s / ref, mean / ref, flagged, rel
+
+
+def frame_flux(m: ArrayLike, scan: ArrayLike, scans: list, name: str, log: Callable) -> np.ndarray:
+    """Each frame's flux from its scan's mean monitor reading (:func:`scan_flux`), and the filter logged.
+
+    Logs what the filter removes: the counter's scatter within the scans, and each flagged scan's own mean beside
+    its interpolated value. ``scans`` names the scans (the DataSet's), ``name`` the counter.
+
+    Returns
+    -------
+    np.ndarray
+        [n_frames] float64, x over the frames' mean (:eq:`raw-monitor-scan`)
+    """
+    m, scan = np.asarray(m, np.float64), np.asarray(scan, np.int64)
+    x_s, own, flagged, rel = scan_flux(m, scan, len(scans))
+    x = x_s[scan]
+    log(f"monitor {name}, averaged per scan (raw-monitor-scan, a filter): flux per scan {x.min():.3f} .. "
+        f"{x.max():.3f} of the mean; the counter's scatter within a scan, removed: {np.nanmedian(rel) * 100:.2f}% "
+        f"(median scan), {np.nanmax(rel) * 100:.2f}% (largest); {int(flagged.sum())} scans flagged (a reading <= 0, "
+        f"or scatter > {MONITOR_SCATTER:g} x the median)")  # fmt: skip
+    for i in np.flatnonzero(flagged):
+        log(f"  scan {scans[i]}: scatter {rel[i] * 100:.1f}%, {int(np.sum(m[scan == i] <= 0))} readings <= 0; its own "
+            f"mean {own[i]:.4f}, interpolated {x_s[i]:.4f} (of the mean)")  # fmt: skip
+    return x
 
 
 def ring_table(
