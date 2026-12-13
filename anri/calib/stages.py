@@ -842,7 +842,8 @@ def stage_detector(
                f"{detector.BOX_CONVERGENCE:g} rad, the source's angular size"))  # fmt: skip
     files = io_params.detector_files(g)
     with h5py.File(source, "r") as h:
-        pars = {k: float(v) for k, v in h["geometry"].attrs.items() if k != "lattice_scale"}
+        # wedge and chi are the ImageD11 export's (write_pars): the same tilt is the goniometer's, read below
+        pars = {k: float(v) for k, v in h["geometry"].attrs.items() if k not in ("lattice_scale", "wedge", "chi")}
         if len(h["ubi"]) != 1:
             msg = f"{source} holds {len(h['ubi'])} grains: the detector stage takes one crystal"
             raise ValueError(msg)
