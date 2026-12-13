@@ -2,7 +2,8 @@
 decrement below TOL, its parameters stable to well within their standard errors, in float32 (the stage's precision)
 and float64; in float64 at the truth within its errors (validation, level 4).
 
-Its own file: the other detector tests turn on x64 for their whole process, and this one needs float32.
+The other detector tests turn on x64 for their whole process, and under pytest-xdist a worker may run them before this
+file: the float32 test sets float32 itself.
 """
 
 import unittest
@@ -10,7 +11,7 @@ import unittest
 import numpy as np
 
 from anri.calib import detector
-from anri.maths.utils import float64
+from anri.maths.utils import float32, float64
 from tests.detector_case import rendered_spots
 
 SHARED = detector.SHARED[:6]
@@ -57,9 +58,10 @@ class TestStop(unittest.TestCase):
     def test_float32(self):
         """In float32 (the stage's precision, no omega offset to round: det-omega-zero) the fit converges below TOL,
         and a refit agrees within the bound."""
-        first = _fit(self.case, self.start)
+        with float32():  # whatever an earlier file in this process set
+            first = _fit(self.case, self.start)
+            again = _fit(self.case, _starts(first))
         self.assertEqual(np.asarray(first["groups"][0]["lam"]).dtype, np.float32)
-        again = _fit(self.case, _starts(first))
         self._check(first, again, detector.TOL)
 
 
