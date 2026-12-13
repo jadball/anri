@@ -542,7 +542,7 @@ class TestWriteCif(unittest.TestCase):
                 f.write('base = ["b.toml", "eiger_72keV.toml", "al_crl.toml"]\n')
             rot = calib_file("c_rotation.h5", path("blk.toml"), "rotation", free[:3])
             rot_toml = write_params(rot, path("c.toml"))
-            rid, bid = read_provenance(rot)["id"], read_provenance(second)["id"]
+            bid = read_provenance(second)["id"]
             pose = params.load(rot_toml)["tables"]["detector"]["eiger"]["pose"]
             self.assertEqual(pose["group"]["partners"], [])
             self.assertEqual(pose["group"]["held"]["beam.wavelength"], bid)
@@ -581,7 +581,8 @@ class TestWriteCif(unittest.TestCase):
                                                          "detector.eiger.psf.wing", "detector.eiger.psf.fraction"])  # fmt: skip
             held = conv["group"]["held"]
             self.assertEqual(held["detector.eiger.sensor.absorption"], {"value": 431.0, "unit": "um", "source": "nominal"})
-            self.assertEqual((held["beam.wavelength"], held["detector.eiger.pose.distance"]), (bid, rid))
+            self.assertEqual(held["beam.wavelength"], bid)
+            self.assertFalse([q for q in held if ".pose." in q])  # the rotation's pose read, not held
             # the beam's bandwidth a group beside the wavelength, which keeps its own
             fits = {g["id"]: sorted(g["quantities"]) for g in params.groups(loaded["beam"])}
             self.assertEqual(fits, {bid: ["wavelength"], did: ["bandwidth"]})

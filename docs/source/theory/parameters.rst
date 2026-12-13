@@ -147,9 +147,15 @@ writes several groups with the same ``fitted`` and ``id``, each naming the other
   tilt in its goniometer, as in a parameter file: never as ImageD11's parameters;
 - a fit of the beam's spreads and the detector's response (``python -m anri.calib detector``): the bandwidth to the
   beam, the convergence to the optics, and the point spread (``psf``) to the detector at that energy, each unless
-  held (``--hold``). It holds the sensor, and the wavelength and pose of the rotation it was given: it reads them
-  from its parameter file, which must hold the rotation's (written from it by ``params``; refused otherwise). The crystal's own
-  path length is never written: it is the sample's.
+  held (``--hold``). It holds the sensor, and the wavelength of the rotation it was given; it reads that rotation's
+  wavelength and pose from its parameter file, which must hold the rotation's (written from it by ``params``; refused
+  otherwise). The pose is not recorded as held: the fit frees each spot's position on the detector, so the pose
+  reaches the values it writes only through the spots' predicted widths, which a change of pose scales by its
+  relative size (a distance 7 µm apart at 149 mm: :math:`5 \times 10^{-5}`), far below their errors. The values are
+  the beam's, the lens's and the detector's, so another setup (a second lens, another detector at the same energy)
+  may hold them with its own pose; the detector stage's file names the rotation in its provenance. The wavelength
+  stays held: a bandwidth or a point spread belongs to its energy. The crystal's own path length is never written:
+  it is the sample's.
 
 A rotation or scan fit's pose was fitted with the axis at y0 (:doc:`calibration`, :eq:`cal-origin-gauge`,
 :eq:`cal-rot-y0`), so the pose and the wavelength record the offsets of the translations below the scanned rotation
@@ -318,7 +324,14 @@ if every group :math:`g` in it satisfies both
   :math:`h_g(q)`, or, held as a value, not fitted and equal to it (its value and unit).
 
 Otherwise the loader refuses the chain, naming both (``optics.al_crl.convergence was fitted with beam.bandwidth from
-fit X; this chain has it from fit Y``). This extends "a fitted group is replaced whole or not at all" from one file to
+fit X; this chain has it from fit Y``).
+
+**A stage checks what it holds.** A stage that fits quantities from a starting file (``rings``, ``rotation`` and the
+scan fit: the detector's pose, and the wavelength when it is free) loads that file with those quantities, the set
+:math:`R`, left out of both conditions above: a partner or a held value in :math:`R` is not checked, every other one
+is. The stage replaces them, and what it writes records what it held (``params`` loads the file it writes, so the
+result is checked whole). A start that pairs one setup's fitted wavelength with the motors' pose for another setup
+is then accepted by the fit that replaces that pose, and by nothing else: as a block it is refused. This extends "a fitted group is replaced whole or not at all" from one file to
 the whole chain: recalibrating anything flags every value fitted with it, rather than mixing them silently. The
 alternative in :eq:`par-partners` is what lets one value serve several setups: the Si setup's pose, fitted holding the
 Al rotation's wavelength, is consistent with that wavelength, whose own partner is the Al setup's pose.
@@ -327,7 +340,8 @@ A mismatch may be accepted, by naming a quantity of the group it concerns in ``a
 ``base`` (its lists of every file in the chain together). An accepted mismatch is logged, and kept in the merged file
 that every stage stores in its provenance.
 
-**Definition:** the consistency of a chain. **Proof:** ``tests/theory/test_parameters.py::test_partners_code``.
+**Definition:** the consistency of a chain, and of a stage's start (:math:`R`). **Proof:**
+``tests/theory/test_parameters.py::test_partners_code``.
 
 **Code:** :func:`anri.io.params.load`, :func:`anri.io.params.check_groups`.
 
@@ -343,10 +357,12 @@ at 54 keV:
 1. Before the data: the station, the detector, the detector at 54 keV (its threshold), the beam (the nominal
    wavelength) and both optics (the lenses' descriptions), all set or nominal.
 2. The Al rotation (``rotation``, then ``params``): the wavelength to the beam, the pose to the Al setup.
-3. The Si rotation, the wavelength held (``--free`` without it): the pose to the Si setup, holding the Al rotation's
-   wavelength.
+3. The Si rotation, the wavelength held (``--free`` without it), from a start of the motors' pose and the Al
+   rotation's wavelength (accepted by the stages that refit the pose: "A stage checks what it holds"): the pose to the
+   Si setup, holding the Al rotation's wavelength.
 4. The Al detector fit: the bandwidth to the beam, the convergence to the Al optics, the point spread to the
-   detector at 54 keV: one fit id, each the others' partners, the rotation's geometry held.
+   detector at 54 keV: one fit id, each the others' partners, the rotation's wavelength held (its pose read, not
+   held: "What a calibration writes").
 5. The Si detector fit with ``--hold psf,bandwidth``: the convergence to the Si optics, holding the Al fit's.
 6. Each block: its base list (station, detector, detector at 54 keV, beam, one optics, one setup) and its y0.
 
