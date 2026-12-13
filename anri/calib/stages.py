@@ -91,7 +91,7 @@ def select_occupancy(f: np.ndarray, min_occ: float) -> np.ndarray:
     return f > min_occ * f.max()
 
 
-def load_inputs(fit_file: str, peaks: str | None = None, min_occ: float = 0.01) -> dict:
+def load_inputs(fit_file: str, peaks: str | None = None, min_occ: float = 0.01, free: tuple = ()) -> dict:
     """Read what :func:`stage_fit` starts from: the peaks, the indexed map and the starting geometry.
 
     The map must be an ``anri.index`` fit of the search grid's orientations (``python -m anri.index fit
@@ -230,7 +230,7 @@ def stage_fit(
         raise ValueError(msg)
     options = {"peaks": peaks, "free": list(free), "tols": list(tols), "n_iter": n_iter,
                "clip": clip, "extra_rounds": extra_rounds, "row_step": row_step, "min_occ": min_occ, "min_peaks": min_peaks}  # fmt: skip
-    d = load_inputs(fit_file, peaks, min_occ)
+    d = load_inputs(fit_file, peaks, min_occ, free)
     hr, pk, B, lpars, pars0 = d["histogram"], d["peaks"], d["B"], d["lattice"], d["pars"]
     if row_step > 1:
         pk = {k: v[pk["row"] % row_step == 0] for k, v in pk.items()}
@@ -1224,8 +1224,10 @@ _FREE_AT = {"distance": ("pose", "distance", None), "z_center": ("pose", "centre
 
 
 def _refit(free: list | tuple) -> tuple:
-    """The quantities a ring, scan or rotation fit fits from its start (the detector's, whichever it is), for
-    :func:`anri.io.params.check_groups`: the pose whole if any of it is free, the wavelength if free."""
+    """Return the quantities a ring, scan or rotation fit fits from its start, for :func:`~anri.io.params.check_groups`.
+
+    The detector's pose whole (whichever detector) if any of it is free, and the wavelength if free.
+    """
     names = {"beam.wavelength" for k in free if k in _FREE_AT and _FREE_AT[k][0] == "beam"}
     if any(k in _FREE_AT and _FREE_AT[k][0] == "pose" for k in free):  # the pose is written whole
         names |= {f"detector.*.pose.{q}" for q in ("distance", "centre", "tilts")}
