@@ -235,7 +235,7 @@ def _residual(x: jax.Array, a: jax.Array, ubi: jax.Array, obs: jax.Array, hkl: j
 
     With free stage offsets (``OFFSET`` names), the frame is made from them and ``stack`` (:func:`_frame`).
     """
-    p = _pars(x, base, free)
+    p: dict = _pars(x, base, free)
     if stack is not None:
         p = {**p, "frame": _frame(p, free, stack)}
     s_step, f_step, det_origin = detector_basis_vectors_lab(*_detector(p))
