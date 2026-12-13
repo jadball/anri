@@ -35,7 +35,7 @@ from anri.diffract.scatter import k_out_to_tth_eta
 from anri.geom.detector import det_to_lab
 from anri.maths.utils import float64
 
-from .fit import _K_IN, _detector, _pars
+from .fit import _K_IN, _detector, _pars, determined
 
 FREE = ("distance", "y_center", "z_center", "tilt_y", "tilt_z")
 
@@ -361,7 +361,8 @@ def fit_rings(px: dict, ds: np.ndarray, pars: dict, free: tuple = FREE, tols: tu
     -------
     dict
         "pars" (fitted), "cov" (of the free parameters), "rms" (of the sector residuals, degrees), "n_sectors" (used
-        in the last round), "rounds" (per round: tolerance, sectors, rings, rms, iterations)
+        in the last round), "rounds" (per round: tolerance, sectors, rings, rms, iterations), and "eigen",
+        "eigen_vector", "determined" (:func:`anri.calib.fit.determined`, :eq:`cal-rings-determine`)
     """
     n_groups = len(ds) * n_eta
     x = np.array([pars[k] for k in free], float)
@@ -416,5 +417,6 @@ def fit_rings(px: dict, ds: np.ndarray, pars: dict, free: tuple = FREE, tols: tu
             log(f"round {ir + 1}: tol {tol:g} deg, {it} iterations, {n_rings} rings, {n_sec} sectors, rms "
                 f"{rms:.2e} deg; " + ", ".join(f"{k} {v:.7g}" for k, v in zip(free, x)))  # fmt: skip
     cov = np.linalg.pinv(H) * cost / max(n_sec - len(free), 1)
+    ev = determined(H, tuple(free), log)  # cal-rings-determine
     return {"pars": {**pars, **{k: float(v) for k, v in zip(free, x)}}, "cov": cov,
-            "rms": rounds[-1]["rms"], "n_sectors": n_sec, "rounds": rounds}  # fmt: skip
+            "rms": rounds[-1]["rms"], "n_sectors": n_sec, "rounds": rounds, **ev}  # fmt: skip

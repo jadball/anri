@@ -107,6 +107,12 @@ them up there. Where code and the pages disagree, the code is wrong, or the page
 - **Proofs stand alone.** A proof derives its equation from the definitions on the pages (anri's frames, the UBI,
   the physics), never by checking a formula against an assumed form of itself. A code check compares the anri
   function with the proved expression, computed independently.
+- **What a fit frees is proved determined.** Every parameter a fit frees needs a numbered equation whose proof shows
+  the data's Jacobian (or Fisher information) in all the freed parameters together has full rank, with its null space
+  if not; a residual as large as an effect is no reason to free one. The fit reports its correlation matrix's
+  smallest eigenvalue, so a combination the data cannot determine shows. Example: the detector stage once fitted an
+  omega offset per spot, undetermined for a spot within one frame, and a box crystal's vertical size beside a slow
+  core it equals exactly (`det-box-determines`); neither had a proof, and the fit never converged.
 - **No implicit filtering.** Priors or constraints coupling voxels, truncated spectra, smoothing and iterations stopped
   early are filters. Avoid them where possible; where one is used it is a **Filter** paragraph on the pages (what it
   removes, its bias), it is never a default, and the unfiltered result is reported beside it.

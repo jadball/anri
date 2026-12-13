@@ -92,6 +92,18 @@ class TestParams(unittest.TestCase):
         with self.assertRaises(KeyError):
             params.stage_table({"gonio": {"omega": "rot"}, "g": {"omega": "rot"}}, "g", stage_g)
 
+    def test_scan_gonio_skips_group_record(self):
+        """A fitted offsets group's record (calib params: ``group``, ``correlation``) is not read as a stage."""
+        from anri.geom import instrument
+
+        inst = instrument.load("ESRF_ID11_NSCOPE")
+        offsets = {"rot": {"value": 0.05, "unit": "deg"}, "dty": {"value": -1.5, "unit": "um"},
+                   "group": {"fit": "abc", "partners": [], "held": []}, "correlation": [[1.0, 0.1], [0.1, 1.0]]}  # fmt: skip
+        g = params.scan_gonio({"gonio": {"offsets": offsets}}, inst, "rot", "dty")
+        self.assertEqual(g["offsets"], {"rot": 0.05, "dty": -1.5})
+        with self.assertRaises(KeyError):  # a real unknown stage is still refused
+            params.scan_gonio({"gonio": {"offsets": {"nostage": {"value": 1.0, "unit": "deg"}}}}, inst, "rot", "dty")
+
     def test_record(self):
         values = {"source": "f", "out": None, "n": 3, "step": None, "name": "c", "bins": [0.5, 0.25], "rings": 6,
                   "flag": True, "phases": None, "command": None, "origin": None, "log": print}  # fmt: skip
@@ -220,6 +232,23 @@ class TestLoad(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, r"sets \['wavelength'\] of the group beam"):
                 params.load(os.path.join(d, "new_wl.toml"))  # the calibration's group also holds the polarisation
 
+
+    def test_group_names_members(self):
+        """A record naming its quantities has those only: the day's wedge, copied into a block beside the block's own
+        dty, leaves dty free to change."""
+        block = ('[gonio.offsets]\ngroup = { fitted = "rot.h5", id = "1", quantities = ["diffry"] }\n'
+                 'diffry = { value = 0.01, unit = "deg", source = "fitted" }\ncorrelation = [[1.0]]\n'
+                 'diffty = { value = -14000.0, unit = "um" }\n')  # fmt: skip
+        with tempfile.TemporaryDirectory() as d:
+            _files(d, {"block.toml": block, "moved.toml": 'base = ["block.toml"]\n[gonio.offsets]\ndiffty = { value = -13990.0, unit = "um" }\n',
+                       "redone.toml": 'base = ["block.toml"]\n[gonio.offsets]\ndiffry = { value = 0.0, unit = "deg" }\n'})  # fmt: skip
+            g = params.groups(params.load(os.path.join(d, "block.toml"))["tables"]["gonio"]["offsets"])
+            self.assertEqual([r["quantities"] for r in g], [["diffry"]])
+            offsets = params.load(os.path.join(d, "moved.toml"))["tables"]["gonio"]["offsets"]
+            self.assertEqual((offsets["diffty"]["value"], [r["quantities"] for r in params.groups(offsets)]),
+                             (-13990.0, [["diffry"]]))  # fmt: skip
+            redone = params.load(os.path.join(d, "redone.toml"))  # its every member set again: replaced whole
+            self.assertEqual(params.groups(redone["tables"]["gonio"]["offsets"]), [])
 
     def test_layout_refusals(self):
         """The convergence in [beam], a sensor of one quantity and two optics tables are refused, saying where."""

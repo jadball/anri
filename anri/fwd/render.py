@@ -104,6 +104,9 @@ def _centroid_rotated(
 _propagate_rotation = make_propagator(_centroid_rotated, argnums=(4,), has_aux=True, out_elems=_COV_ELEMS)
 _propagate_rotation_full = make_propagator(_centroid_rotated, argnums=(4,), has_aux=True, diagonal=False,
                                            out_elems=_COV_ELEMS)  # fmt: skip
+# Covariance of (sc, fc, omega) from an entry's spread in position (sample frame, um^2, [3, 3]): a crystal wholly lit by
+# a box beam carried by its covariance (theory page, detector: det-box-cov); linear in it
+_propagate_position_full = make_propagator(_centroid, argnums=(1,), has_aux=True, diagonal=False, out_elems=_COV_ELEMS)
 
 
 def _peak_cov(
@@ -114,12 +117,16 @@ def _peak_cov(
     dty: ArrayLike,
     geom: dict,
     sig_rot: ArrayLike | None = None,
+    pos_cov: ArrayLike | None = None,
 ) -> jax.Array:
     """[6] elements of the (sc, fc, omega) covariance, in the order of _COV_ELEMS.
 
     sig_rot: the entry's intrinsic orientation spread over a small sample-frame rotation vector: a scalar, the standard
     deviation of each component (radians, isotropic), or [3, 3], its covariance (radians^2). It enters linearly, as
     J S J^T. None (the default) leaves it out entirely, at no cost.
+
+    pos_cov: [3, 3] the covariance of the entry's sources about pos (sample frame, um^2), as J C J^T with J the
+    centroid's Jacobian in pos (theory page, detector: :eq:`det-box-cov`). None (the default) leaves it out.
     """
     cov_in = jnp.diag(jnp.array([geom["sig_wavelength"], geom["sig_ky"], geom["sig_kz"]]) ** 2)
     zero = jnp.zeros((), ubi.dtype)  # not a Python 0.0: the propagator's primals would be float64 under x64
@@ -131,6 +138,9 @@ def _peak_cov(
         else:  # an isotropic sd
             rot_in = jnp.eye(3, dtype=ubi.dtype) * sig**2
             cov = cov + _propagate_rotation(ubi, pos, hkl, etasign, jnp.zeros(3, ubi.dtype), dty, geom, rot_in)
+    if pos_cov is not None:
+        cov = cov + _propagate_position_full(ubi, pos, hkl, etasign, geom["wavelength"], zero, zero, dty, geom,
+                                             jnp.asarray(pos_cov, ubi.dtype))  # fmt: skip
     return cov
 
 
@@ -246,7 +256,9 @@ def render_peaks(
         [B] int indices of the peaks: map entry, row of ``hkls``, and 0 / 1 for etasign +1 / -1
     entries
         Map entries, see :func:`render_row`; here also optionally "offset" [N, 3], a shift of each entry's peaks'
-        centres in (sc, fc, omega) (pixels, pixels, degrees), as a fit frees each spot's centre
+        centres in (sc, fc, omega) (pixels, pixels, degrees), as a fit frees each spot's centre, and "pos_cov"
+        [N, 3, 3], the covariance of each entry's sources about its "pos" (sample frame, um^2: a crystal wholly lit by a
+        box beam, :eq:`det-box-cov`)
     hkls, F2
         [Nh, 3] hkls and [Nh] structure factors squared
     geom, row
@@ -300,7 +312,8 @@ def window_origins(
 
 
 def _peak_shape(
-    ubi: jax.Array, pos: jax.Array, hkl: jax.Array, etasign: ArrayLike, sig_rot: jax.Array | None, row: dict, geom: dict
+    ubi: jax.Array, pos: jax.Array, hkl: jax.Array, etasign: ArrayLike, sig_rot: jax.Array | None, row: dict, geom: dict,
+    pos_cov: jax.Array | None = None,
 ) -> tuple:
     """Return a peak's centroid, covariance and whether it diffracts: the expensive, geometric part of rendering.
 
@@ -315,11 +328,12 @@ def _peak_shape(
     """
     dty_row = row["dty_mid"]
     centroid, valid = _centroid(ubi, pos, hkl, etasign, geom["wavelength"], 0.0, 0.0, dty_row, geom)
-    cov = _peak_cov(ubi, pos, hkl, etasign, dty_row, geom, sig_rot)
+    cov = _peak_cov(ubi, pos, hkl, etasign, dty_row, geom, sig_rot, pos_cov)
     # detector point spread adds to the slow and fast variances (pixels^2)
     psf2 = geom["sig_psf"] ** 2
+    slow2 = geom.get("sig_psf_slow2", 0.0)  # a core wider along the slow axis: sigma_s^2 - sigma_f^2 (det-psf-slow)
     om2 = geom.get("sig_omega", 0.0) ** 2  # optional extra omega spread (degrees), e.g. to smooth a refinement
-    shape = (cov[0] + psf2 + _VAR_FLOOR[0], cov[1] + psf2 + _VAR_FLOOR[1], cov[2] + om2 + _VAR_FLOOR[2],
+    shape = (cov[0] + psf2 + slow2 + _VAR_FLOOR[0], cov[1] + psf2 + _VAR_FLOOR[1], cov[2] + om2 + _VAR_FLOOR[2],
              cov[3], cov[4], cov[5])  # fmt: skip
     return centroid, shape, valid
 
@@ -373,9 +387,8 @@ def _window_cells(
 
     # omega over each frame: mass, and the mean and variance of omega within the frame. Conditioning on the
     # within-frame mean (not the frame centre) keeps peaks much narrower than a frame at their true position.
-    p_o, m_o, v_o = truncated_moments(
-        row["omega_edges"][fclip], row["omega_edges"][fclip + 1], mu_o, jnp.sqrt(oo)
-    )  # [wo]
+    p_o, m_o, v_o = truncated_moments(row["omega_lo"][fclip], row["omega_hi"][fclip], mu_o, jnp.sqrt(oo))  # [wo]
+    # over each frame's own range (ps-frame-range): its cell where the frames tile the scan
     # the barriers below keep each stage's small arrays ([wo], [wo, ws]) as arrays: without them XLA:GPU's priority
     # fusion copied their ndtr chains into every consumer's kernel and re-costed those kernels after each merge, ~25 s
     # a step, which took the detector fit's compile past 20 minutes. They change no value, and save recomputing the
@@ -427,7 +440,7 @@ def _window_cells(
     )  # fmt: skip
 
     sd_o = jnp.sqrt(oo)
-    in_range = ndtr((row["omega_edges"][-1] - mu_o) / sd_o) - ndtr((row["omega_edges"][0] - mu_o) / sd_o)
+    in_range = ndtr((row["omega_above"][-1] - mu_o) / sd_o) - ndtr((row["omega_below"][0] - mu_o) / sd_o)
     faces = _faces(jo, i0, j0, mu_o, sd_o, p_o, mu_s_o, sd_s_o, p_s, mu_f_so, sd_f_so, row, window)
     out = (frac, inside, fclip, rows, cols, omega_peak + d_o, in_range, (jo, i0, j0), faces)
     if not moments:
@@ -458,13 +471,13 @@ def _faces(
     Returns
     -------
     tuple
-        omega [2] (frames below, above), per_frame [wo, 4] (rows below, above, columns below, above; 0 in window frames
+        omega [2] (frames below, above: bounds, exact where the frames tile the scan), per_frame [wo, 4] (rows below, above, columns below, above; 0 in window frames
         beyond the scan's ends), and decay [6]: per face, the largest ratio over its Gaussians of the light beyond the
         face moved one cell further out to the light beyond it (ps-face-reach), 0 where a face has no light
     """
     wo, ws, wf = window
-    e = row["omega_edges"]
-    nfr = e.shape[0] - 1
+    below, above, m = row["omega_below"], row["omega_above"], row["omega_cover"]  # B_k, A_k, m (ps-faces)
+    nfr = below.shape[0] - 1
     frames = jo + jnp.arange(wo)
     real = (frames >= 0) & (frames < nfr)
     out = jnp.arange(2.0)  # the face, and one cell further out
@@ -474,10 +487,11 @@ def _faces(
         ok = (w > 0) & (t[..., 0] > 0)
         return jnp.max(jnp.where(ok, t[..., 1] / jnp.where(ok, t[..., 0], 1.0), 0.0))
 
-    # omega: the scan's frames below the window's first frame (to the scan's first edge), and above its last
+    # omega: the scan's frames below the window's first frame, and above its last; bounds on the light they record,
+    # m times the light over the range they span (equal where the frames tile the scan)
     lo, hi = jnp.clip(jo, 0, nfr), jnp.clip(jo + wo, 0, nfr)
-    t_lo = bin_fractions(e[0], e[jnp.maximum(lo - out.astype(int), 0)], mu_o, sd_o)  # [2]
-    t_hi = bin_fractions(e[jnp.minimum(hi + out.astype(int), nfr)], e[nfr], mu_o, sd_o)
+    t_lo = m * bin_fractions(below[0], below[jnp.maximum(lo - out.astype(int), 0)], mu_o, sd_o)  # [2]
+    t_hi = m * bin_fractions(above[jnp.minimum(hi + out.astype(int), nfr)], above[nfr], mu_o, sd_o)
     # slow given the frame: every row below i0 and above i0 + ws - 1 (tails by ndtr, accurate far out, no infinities)
     t_s_lo = ndtr(((i0 - 0.5)[:, None] - out - mu_s[:, None]) / sd_s[:, None])  # [wo, 2]
     t_s_hi = ndtr((mu_s[:, None] - (i0 + ws - 0.5)[:, None] - out) / sd_s[:, None])
@@ -508,7 +522,9 @@ def _sensor_kernel(mu: jax.Array, geom: dict) -> tuple:
     -------
     tuple
         Offsets r [SENSOR_SLICES] and variances v [SENSOR_SLICES] (pixels, along u) of the kernel's slices, the mean
-        removed, and the unit direction u [2] (slow, fast). The mean shift (mean depth x tan(phi)) is left out: a
+        removed, the unit direction u [2] (slow, fast), and each slice's isotropic variance w [SENSOR_SLICES]
+        (pixels^2): with geom "sensor_blur" (beta, pixels: the sd of light made at the incident face), a phosphor's
+        light spread by depth (:eq:`det-blur`), else zero. The mean shift (mean depth x tan(phi)) is left out: a
         geometry calibrated on spots or rings measured with this sensor already holds it. For a detector normal to the
         beam it equals moving the detector back by the mean depth only to first order in phi: they differ by
         (sin phi - tan phi) / mu (theory page, detector; -0.3 um at 2theta = 10 deg and 1 / mu = 111 um).
@@ -528,7 +544,11 @@ def _sensor_kernel(mu: jax.Array, geom: dict) -> tuple:
     u = d_pix / jnp.maximum(L, 1e-12)
     mu_abs, thick = geom["sensor"][0], geom["sensor"][1]
     r, v = exponential_slices(L / mu_abs, L * thick / jnp.maximum(cos_phi, 1e-6), SENSOR_SLICES)
-    return r - jnp.mean(r), v, u
+    w = jnp.zeros_like(v)
+    if "sensor_blur" in geom:  # light spreading on its way to the output face, by depth (det-blur)
+        m_l, v_l = exponential_slices(1 / mu_abs, thick / jnp.maximum(cos_phi, 1e-6), SENSOR_SLICES)  # path, um
+        w = (geom["sensor_blur"] / thick) ** 2 * ((thick - m_l * cos_phi) ** 2 + v_l * cos_phi**2)
+    return r - jnp.mean(r), v, u, w
 
 
 NEWTON_STEPS = 3  # for the inverse distortion (:func:`_undistort`)
@@ -595,24 +615,27 @@ def _sensor_cells(
         shape = _map_shape(shape, Ainv)
     if "sensor" not in geom:
         return _window_cells(mu, shape, org, row, window, det_shape)
-    r, v, u = _sensor_kernel(mu_det, geom)  # on the ideal detector (corrected pixels)
+    r, v, u, w = _sensor_kernel(mu_det, geom)  # on the ideal detector (corrected pixels)
+    iso = jnp.eye(2, dtype=u.dtype)  # the identity on the ideal detector (det-blur)
     if Ainv is not None:
         u = Ainv @ u  # the kernel's direction in raw pixels (no longer of unit length: r u and v u u^T stay right)
+        iso = Ainv @ Ainv.T
     ss, ff, oo, sf, so, fo = shape
 
-    def widened(var: jax.Array) -> tuple:
-        return (ss + var * u[0] ** 2, ff + var * u[1] ** 2, oo, sf + var * u[0] * u[1], so, fo)
+    def widened(var: jax.Array, wk: jax.Array) -> tuple:
+        return (ss + var * u[0] ** 2 + wk * iso[0, 0], ff + var * u[1] ** 2 + wk * iso[1, 1], oo,
+                sf + var * u[0] * u[1] + wk * iso[0, 1], so, fo)  # fmt: skip
 
-    out = _window_cells(mu, widened(jnp.mean(v + r**2)), org, row, window, det_shape)
+    out = _window_cells(mu, widened(jnp.mean(v + r**2), jnp.mean(w)), org, row, window, det_shape)
 
-    def slice_cells(rk: jax.Array, vk: jax.Array) -> tuple:
+    def slice_cells(rk: jax.Array, vk: jax.Array, wk: jax.Array) -> tuple:
         mk = jnp.stack([mu[0] + rk * u[0], mu[1] + rk * u[1], mu[2]])
-        cells = _window_cells(mk, widened(vk), out[7], row, window, det_shape)
+        cells = _window_cells(mk, widened(vk, wk), out[7], row, window, det_shape)
         return cells[0], cells[8][1], cells[8][2]
 
     # a mixture over one window: cells and faces add, each face's decay is the largest. Batched over the slices, not
     # a Python loop: one copy of the window's code in the compiled program instead of SENSOR_SLICES
-    frac, per_frame, decay = jax.vmap(slice_cells)(r, v)
+    frac, per_frame, decay = jax.vmap(slice_cells)(r, v, w)
     frac, per_frame, decay = frac.sum(0) / SENSOR_SLICES, per_frame.sum(0) / SENSOR_SLICES, decay.max(0)
     return (frac, *out[1:8], (out[8][0], per_frame, decay))  # omega is not changed: its faces are the window's
 
@@ -755,7 +778,8 @@ def _render_peaks(
         ubi, pos, hkl = _entry_ubi(entries, e), entries["pos"][e], hkls[h]
         etasign = 1.0 - 2.0 * br
         sig = entries["sig_rot"][e] if "sig_rot" in entries else None
-        mu, shape, valid = _peak_shape(ubi, pos, hkl, etasign, sig, row, geom)
+        pc = entries["pos_cov"][e] if "pos_cov" in entries else None  # det-box-cov: a crystal by its covariance
+        mu, shape, valid = _peak_shape(ubi, pos, hkl, etasign, sig, row, geom, pc)
         if "offset" in entries:  # a fitted shift of the centre (sc, fc, omega): anri.calib.detector.fit_spots
             mu = mu + entries["offset"][e]
         # the beam's variation within the peak's omega profile folded into its Gaussian; each frame keeps the
@@ -922,7 +946,9 @@ def _merge_host(
     return frame.astype(np.int32), pixel.astype(np.int32), np.add.reduceat(value, starts)
 
 
-def make_row(omega: np.ndarray, dty: np.ndarray, transmission: np.ndarray | None = None) -> dict:
+def make_row(
+    omega: np.ndarray, dty: np.ndarray, transmission: np.ndarray | None = None, omega_range: np.ndarray | None = None
+) -> dict:  # fmt: skip
     """Build the row dict for :func:`render_row` from one scan's per-frame motor positions.
 
     Parameters
@@ -931,6 +957,10 @@ def make_row(omega: np.ndarray, dty: np.ndarray, transmission: np.ndarray | None
         [nframes] omega (degrees, frame centres) and dty for each frame, in file order
     transmission
         [nframes] optional transmission factor per frame (default 1)
+    omega_range
+        [nframes, 2] optional omega at each frame's start and stop, in file order, either way round (theory page,
+        peak shape: ps-frame-range): what each frame recorded, gaps and overlaps included (a CCD's readout, an
+        interlaced scan). Default: the frames tile the scan (ps-edges)
 
     Returns
     -------
@@ -940,7 +970,11 @@ def make_row(omega: np.ndarray, dty: np.ndarray, transmission: np.ndarray | None
         ("omega_min", "omega_max", "omega_mid", "dty_min", "dty_max", "dty_mid"). "dty_rate_sorted" is dty's rate
         of change with omega within each frame, from the readings' differences between frames (theory page,
         intensity: int-dty-rate): each reading is taken as the frame's centre, dty and omega moving uniformly in time;
-        0 where dty is constant over the row
+        0 where dty is constant over the row. "omega_edges" [nframes + 1] are the cells that place windows
+        (ps-edges); what each frame recorded is "omega_lo", "omega_hi" [nframes] (sorted order), with, for the
+        window's faces (ps-faces), "omega_below" [nframes + 1] (B_k, the furthest the frames before k reach),
+        "omega_above" [nframes + 1] (A_k, the earliest the frames from k on start) and "omega_cover" (m, the most
+        frames holding one omega)
     """
     omega = np.asarray(omega, dtype=float)
     dty = np.asarray(dty, dtype=float)
@@ -950,6 +984,17 @@ def make_row(omega: np.ndarray, dty: np.ndarray, transmission: np.ndarray | None
     om = omega[order]
     mids = 0.5 * (om[1:] + om[:-1])
     edges = np.concatenate([[om[0] - (mids[0] - om[0])], mids, [om[-1] + (om[-1] - mids[-1])]])
+    if omega_range is None:
+        lo, hi = edges[:-1], edges[1:]
+    else:
+        rng_ = np.asarray(omega_range, dtype=float)[order]
+        lo, hi = rng_.min(1), rng_.max(1)
+    below = np.concatenate([[lo.min()], np.maximum.accumulate(hi)])  # B_k = max_{j < k} b_j, B_0 = A_0
+    above = np.concatenate([np.minimum.accumulate(lo[::-1])[::-1], [hi.max()]])  # A_k = min_{j >= k} a_j, A_n = B_n
+    # m: sweep the ends, a frame ending where another starts not overlapping it (ends first at a tie)
+    ev = np.concatenate([np.stack([lo, np.ones_like(lo)], 1), np.stack([hi, -np.ones_like(hi)], 1)])
+    ev = ev[np.lexsort((ev[:, 1], ev[:, 0]))]
+    cover = float(np.max(np.cumsum(ev[:, 1])))
     rate = np.zeros_like(om)
     h = np.diff(om)
     if om.size > 1 and np.all(h > 0):  # central differences of the readings (theory page: int-dty-rate)
@@ -964,9 +1009,14 @@ def make_row(omega: np.ndarray, dty: np.ndarray, transmission: np.ndarray | None
         "dty_rate_sorted": jnp.asarray(rate),
         "transmission_sorted": jnp.asarray(np.asarray(transmission, dtype=float)[order]),
         "order": jnp.asarray(order.astype(np.int32)),
-        "omega_min": float(edges[0]),
-        "omega_max": float(edges[-1]),
-        "omega_mid": float(0.5 * (edges[0] + edges[-1])),
+        "omega_lo": jnp.asarray(lo),
+        "omega_hi": jnp.asarray(hi),
+        "omega_below": jnp.asarray(below),
+        "omega_above": jnp.asarray(above),
+        "omega_cover": cover,
+        "omega_min": float(min(edges[0], below[0])),
+        "omega_max": float(max(edges[-1], above[-1])),
+        "omega_mid": float(0.5 * (min(edges[0], below[0]) + max(edges[-1], above[-1]))),
         "dty_min": float(dty.min()),
         "dty_max": float(dty.max()),
         "dty_mid": float(0.5 * (dty.min() + dty.max())),
@@ -1694,7 +1744,8 @@ def _splat_kernels(
         def one(e: jax.Array, h: jax.Array, br: jax.Array, o: jax.Array) -> tuple:
             ubi, hkl, etasign = _entry_ubi(ent, e), hk[h], 1.0 - 2.0 * br
             sig = ent["sig_rot"][e] if "sig_rot" in ent else None
-            mu_det, shape, valid = _peak_shape(ubi, ent["pos"][e], hkl, etasign, sig, r, g)
+            pc = ent["pos_cov"][e] if "pos_cov" in ent else None
+            mu_det, shape, valid = _peak_shape(ubi, ent["pos"][e], hkl, etasign, sig, r, g, pc)
             mu = jnp.stack([o[0].astype(mu_det.dtype), o[1].astype(mu_det.dtype), mu_det[2]])
             frac, _, fclip, _, _, om_fr, in_range, (jo, i0, j0), (f_o, f_fr, decay) = _sensor_cells(
                 mu_det, mu, shape, None, r, window, det_shape, g
@@ -2050,6 +2101,10 @@ def render_row(
         "sensor", (attenuation coefficient, thickness) of a thick sensor in the lab's length units (e.g. 1 / um, um):
         each spot smeared outward by where its photons stop (:func:`_sensor_kernel`; the mean shift left to the
         calibration; SENSOR_SLICES renders of each window),
+        "sensor_blur", with "sensor": a phosphor's light spread by depth, the sd (pixels) of light made at the
+        incident face, linear in the distance to the output face (:eq:`det-blur`),
+        "sig_psf_slow2", a core wider along the slow axis than the fast: sigma_s^2 - sigma_f^2 (pixels^2) added to
+        every component's slow variance (:eq:`det-psf-slow`; default 0, a round core),
         "spatial", (dx, dy) [n_slow, n_fast] detector distortion maps (:func:`anri.io.imaged11.read_spatial`): the
         peaks are rendered on the raw pixels, each through the local inverse of the distortion (:func:`_undistort`),
         as a measured detector records them, and
@@ -2392,10 +2447,11 @@ def check_render(
     sd_beam = np.array([float(geom["sig_wavelength"]), float(geom["sig_ky"]), float(geom["sig_kz"])])
     psf2 = float(geom["sig_psf"]) ** 2
     sd_extra = np.sqrt(
-        [psf2 + _VAR_FLOOR[0], psf2 + _VAR_FLOOR[1], float(geom.get("sig_omega", 0.0)) ** 2 + _VAR_FLOOR[2]]
+        [psf2 + float(geom.get("sig_psf_slow2", 0.0)) + _VAR_FLOOR[0], psf2 + _VAR_FLOOR[1],
+         float(geom.get("sig_omega", 0.0)) ** 2 + _VAR_FLOOR[2]]
     )
     sorted_index = np.argsort(np.asarray(row["order"]))  # file-order frame -> sorted-omega frame
-    edges_all = np.asarray(row["omega_edges"])
+    lo_all, hi_all = np.asarray(row["omega_lo"]), np.asarray(row["omega_hi"])
     omega_mid = row["omega_mid"]
     keep, err, cap_mc = [], [], []
     for i in np.flatnonzero(whole):
@@ -2415,12 +2471,14 @@ def check_render(
         x += rng.standard_normal((n_samples, 3)) * sd_extra
         x[:, 2] = nearest_omega(x[:, 2], omega_mid)
         jo = sorted_index[frame[i, 0, 0, 0]]
-        in_frame = np.searchsorted(edges_all[jo : jo + wo + 1], x[:, 2]) - 1  # which window frame each sample is in
         mc = np.zeros((wo, ws, wf))
-        for j in range(wo):  # each frame has its own pixel window
+        for j in range(wo):  # each frame has its own pixel window, and records its own omega range (ps-frame-range)
+            if not 0 <= jo + j < lo_all.size:
+                continue
+            in_frame = (x[:, 2] >= lo_all[jo + j]) & (x[:, 2] < hi_all[jo + j])
             s0, f0 = divmod(int(pixel[i, j, 0, 0]), det_shape[1])
             cells = [s0 - 0.5 + np.arange(ws + 1), f0 - 0.5 + np.arange(wf + 1)]
-            mc[j] = np.histogram2d(x[in_frame == j, 0], x[in_frame == j, 1], bins=cells)[0] / n_samples
+            mc[j] = np.histogram2d(x[in_frame, 0], x[in_frame, 1], bins=cells)[0] / n_samples
         rendered = value[i] / total[i] * captured[i]
         keep.append(i)
         err.append(np.abs(rendered - mc).max())

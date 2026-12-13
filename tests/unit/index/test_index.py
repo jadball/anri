@@ -771,7 +771,9 @@ class TestFitStage(unittest.TestCase):
             want = np.asarray(raw["H"]).reshape(raw["n_rings"], len(reach), -1) * reach[None, :, None]
             self.assertTrue((~reach).any())
             np.testing.assert_array_equal(np.asarray(fit_data["H"]), want.reshape(-1))
-            self.assertEqual(ix.data.scan_bins(sc), (1.0, 1.0, 360, sc["n_o"] // 4))  # the defaults, recorded
+            # the defaults, recorded: the lit omega bins made whole frames of 1 deg (idx-frames), the fit's 1 deg kept
+            self.assertEqual((sc["b_o"], sc["r_o"]), (1.0, 1))
+            self.assertEqual(ix.data.scan_bins(sc), (1.0, 1.0, 360, sc["n_o"]))
             # other bins and intensity model: recorded, and the histograms sized by them
             other = ix.stages.stage_histogram(tmp, "fe", "half", os.path.join(tmp, "h2.h5"), **ROLES, rings=3, parfile=toml,
                                               bins=(1.0, 0.5),
@@ -1062,7 +1064,23 @@ class TestHalfScanReconstruction(unittest.TestCase):
         self.assertLess(np.abs(rec[r > 23]).mean() / inner.mean(), 0.15)  # air: a filtered edge rings a little
 
 
-class TestDrift(unittest.TestCase):
+    def test_net_counts(self):
+        """Raw data's net counts dip below 0 off the sample: no NaN, the same image as with them taken as no light."""
+        R0, n_o = 20.0, 720
+        rows = np.arange(-24.0, 4.0)
+        p = 2 * np.sqrt(np.maximum(R0**2 - rows**2, 0.0))
+        H = np.expm1(np.tile(p, (n_o, 1)))
+        noise = np.random.default_rng(0).normal(0.0, 5.0, H.shape)
+        H_net = np.where(H > 0, H, noise)  # off the sample: background-subtracted noise, down to ~ -15
+        self.assertLess(H_net.min(), -1.0)
+        scan = {"y0": 0.0, "dty0": rows[0], "ystep": 1.0, "n_rows": len(rows), "om0": 0.0,
+                "k_in_lab": jnp.array([1.0, 0.0, 0.0]), "frame": nscope_frame()}  # fmt: skip
+        rec = ix.mask.reconstruct(H_net.ravel(), 1, 1, n_o, scan, 0.5, 51)
+        self.assertTrue(np.isfinite(rec).all())
+        np.testing.assert_array_equal(rec, ix.mask.reconstruct(np.maximum(H_net, 0.0).ravel(), 1, 1, n_o, scan, 0.5, 51))
+
+
+class TestAxis(unittest.TestCase):
     @staticmethod
     def _render(ddty, y0, dty, seed=0):
         """Points with 4 reflections and their Friedel mates (180 - eta, omega + 180), each row at its dty + ddty."""
@@ -1099,7 +1117,7 @@ class TestDrift(unittest.TestCase):
         om = np.radians(-180.0 + np.arange(360) + 0.5)
         ddty = s_t[:, None] * np.sin(om) + c_t[:, None] * np.cos(om)
         H, scan = self._render(ddty, y0, dty)
-        p = ix.drift.from_pairs(ix.drift.friedel_shifts(H, 1, scan, 0.0, 0.13), 0.0)
+        p = ix.axis.from_pairs(ix.axis.friedel_shifts(H, 1, scan, 0.0, 0.13), 0.0)
         self.assertAlmostEqual(p["y0"], y0, delta=0.005)
 
         def odd(v):  # the part odd about row y0's time, as the pairs see it
@@ -1110,12 +1128,12 @@ class TestDrift(unittest.TestCase):
         for est, true in ((p["s"], s_t), (p["c"], c_t)):
             far = use & (np.abs(np.abs(dty - y0) - 2.9) > 0.5)  # away from the slip, which the pairs spread over 2 rows
             self.assertLess(np.sqrt(np.mean((est[far] - odd(true)[far]) ** 2)), 2 * err)
-        rough = ix.drift.roughness(p["s"], p["c"], p["err"], p["measured"])
+        rough = ix.axis.roughness(p["s"], p["c"], p["err"], p["measured"])
         jumps = dty[rough["jumps"]]
         self.assertTrue(np.any(np.abs(jumps - 3.0) < 0.5) and np.any(np.abs(jumps - (2 * y0 - 3.0)) < 0.5), jumps)
         self.assertTrue(np.all(np.abs(np.abs(jumps - y0) - 2.9) < 0.6), jumps)  # nowhere else
         # with the drift known (a fly scan's offsets, scan["ddty"]), nothing remains
-        q = ix.drift.friedel_shifts(H, 1, {**scan, "ddty": ddty}, y0, 0.13)
+        q = ix.axis.friedel_shifts(H, 1, {**scan, "ddty": ddty}, y0, 0.13)
         self.assertTrue(np.all(np.abs(q["coef"][far]) < 5 * q["err"][far]))
         # the projections resampled onto the nominal rows, from where the rows really were
         smooth = (0.01 * (dty - y0))[:, None] * np.cos(om)  # [row, omega], up to 1/3 of a row
@@ -1124,8 +1142,39 @@ class TestDrift(unittest.TestCase):
         want = np.exp(-0.5 * ((dty[10:-10] - 1.0) / 0.5) ** 2)
         np.testing.assert_allclose(back[:, 10:-10], np.broadcast_to(want, back[:, 10:-10].shape), atol=0.02)
         with self.assertRaises(ValueError):  # half a turn: no pairs
-            ix.drift.friedel_shifts(H.reshape(1, 360, 360, -1)[:, :, :170].ravel(), 1, {**scan, "n_o": 4 * 170}, y0,
+            ix.axis.friedel_shifts(H.reshape(1, 360, 360, -1)[:, :, :170].ravel(), 1, {**scan, "n_o": 4 * 170}, y0,
                                     0.13)  # fmt: skip
+
+    def test_measure_far_start(self):
+        """y0 2.13 from a scan centred on 0 (10 rows of 0.2, the profiles 0.16 wide): the pairs' fit started at the
+        scan's middle does not reach it, the mismatch's minimum on the half-step grid does, and measure() gives it with
+        the sample's edges agreeing (idx-y0-mismatch). Over half a turn, the edges alone."""
+        y0, dty = 2.13, np.arange(-10.0, 10.0 + 1e-9, 0.2)
+        H, scan = self._render(np.zeros((len(dty), 360)), y0, dty, seed=1)
+        local = ix.axis.from_pairs(ix.axis.friedel_shifts(H, 1, scan, 0.0, 0.13), 0.0)
+        self.assertGreater(abs(local["y0"] - y0), 0.5)  # the local fit alone, from the middle: lost
+        m = ix.axis.measure(H, 1, scan, 0.13)
+        self.assertEqual(m["source"], "pairs")
+        self.assertLessEqual(abs(m["y0_start"] - y0), 0.05 + 1e-9)  # the grid's half step is 0.1
+        self.assertAlmostEqual(m["y0"], y0, delta=0.005)
+        self.assertLess(abs(m["edges"]["y0"] - y0), 0.2)
+        self.assertEqual(m["warnings"], [])
+        half = ix.axis.measure(H.reshape(1, 360, 360, -1)[:, :, :180].ravel(), 1, {**scan, "n_o": 4 * 180}, 0.13)
+        self.assertEqual(half["source"], "edges")
+        self.assertNotIn("mismatch", half)
+        self.assertLess(abs(half["y0"] - y0), 0.2)
+
+    def test_resolve(self):
+        """y0: the number given, else the parameter file's, else measured; "measure" measures whatever the file says."""
+        measured = {"y0": 3.0}
+        self.assertEqual(ix.axis.resolve(1.5, 2.0, lambda: measured)[:2], (1.5, "given"))
+        self.assertEqual(ix.axis.resolve(None, 2.0, lambda: measured)[:2], (2.0, "parameter file"))
+        self.assertEqual(ix.axis.resolve(None, None, lambda: measured), (3.0, "measured", measured))
+        self.assertEqual(ix.axis.resolve("measure", 2.0, lambda: measured)[:2], (3.0, "measured"))
+        with self.assertRaisesRegex(ValueError, "no y0"):
+            ix.axis.resolve(None, None, None)
+        with self.assertRaisesRegex(ValueError, "not 'pairs'"):
+            ix.axis.resolve("pairs", None, lambda: measured)
 
 
 class TestDatasetGroups(unittest.TestCase):

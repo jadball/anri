@@ -139,46 +139,6 @@ def row_profile(H: np.ndarray, n_rings: int, scan: dict) -> dict:
             "jump": np.where(lit, row / np.maximum(nb, 1e-30), np.nan)}  # fmt: skip
 
 
-def y0_from_edges(H: np.ndarray, n_rings: int, scan: dict, frac: float = 0.05) -> dict:
-    """Fit y0 to the middle of the sample's projection, between its edges, at every omega.
-
-    A point fixed in the sample traces y0 + b sin(omega) + c cos(omega) in the sinogram. The middle between the first
-    and last rows above frac x the projection's maximum (interpolated between rows) is much steadier than the
-    intensity-weighted mean dty, which jumps as grains light up and go dark. Both need the whole sample within the
-    scan.
-
-    Returns
-    -------
-    dict
-        "sinogram" [n_o, n_rows] (all rings and eta), "omega", "dty", "middle" and "mean" [n_o] (NaN where the
-        projection is below 5% of the brightest), "y0" (from the middles), "y0_mean" (from the means), "fit" [n_o]
-        (the fitted curve) and "edge" (the brighter end row's intensity / the brightest row's; above ~0.1 the sample
-        may extend past the scan)
-    """
-    sino = _h4(H, n_rings, scan).sum((0, 1))  # [omega, row]
-    dty_c, om_c = _centres(scan)
-    w = sino.sum(1)
-    good = w > 0.05 * w.max()
-    step, nk = scan["ystep"], scan["n_rows"]
-
-    def middle(p: np.ndarray) -> float:
-        thr = frac * p.max()
-        k = np.flatnonzero(p > thr)
-        i0, i1 = k[0], k[-1]
-        lo = dty_c[i0] - step * (p[i0] - thr) / max(p[i0] - (p[i0 - 1] if i0 > 0 else 0.0), 1e-30)
-        hi = dty_c[i1] + step * (p[i1] - thr) / max(p[i1] - (p[i1 + 1] if i1 < nk - 1 else 0.0), 1e-30)
-        return 0.5 * (lo + hi)
-
-    mids = np.array([middle(p) if g else np.nan for p, g in zip(sino, good)])
-    mean = np.where(good, sino @ dty_c / np.maximum(w, 1e-30), np.nan)
-    A = np.stack([np.ones(len(om_c)), np.sin(np.radians(om_c)), np.cos(np.radians(om_c))], 1)
-    coef = np.linalg.lstsq(A[good], mids[good], rcond=None)[0]
-    coef_mean = np.linalg.lstsq(A[good], mean[good], rcond=None)[0]
-    row = sino.sum(0)
-    return {"sinogram": sino, "omega": om_c, "dty": dty_c, "middle": mids, "mean": mean, "y0": float(coef[0]),
-            "y0_mean": float(coef_mean[0]), "fit": A @ coef, "edge": float(max(row[0], row[-1]) / row.max())}  # fmt: skip
-
-
 def lit_curve(H_lit: np.ndarray, n_rings: int, scan: dict, cuts: np.ndarray | None = None) -> dict:
     """Return how much of the lit histogram is lit, and how much intensity it holds, as the lit cut rises.
 
@@ -407,7 +367,7 @@ def back_projection(d: dict, y0: float, nr: int | None = None, ddty: ArrayLike |
         values on one grid
     ddty
         [n_rows, n_o] each row's offset per omega bin of the fit's histogram (1 deg), in place of the scan's: e.g. a
-        drift (:func:`anri.index.drift.offsets`, added to the scan's own); each projection is resampled onto the
+        drift (:func:`anri.index.axis.offsets`, added to the scan's own); each projection is resampled onto the
         nominal rows from where its rows really were (:func:`anri.index.mask.shift_rows`)
 
     Returns
@@ -432,7 +392,7 @@ def back_projection(d: dict, y0: float, nr: int | None = None, ddty: ArrayLike |
     if dd is not None:  # the offsets of each frame's 1 deg bin
         _, b_o, _, n_o = scan_bins(sc)
         o = np.clip(((np.arange(sino.shape[0]) + 0.5) * b_s // b_o).astype(int), 0, n_o - 1)
-        log_sino = shift_rows(np.log1p(sino), dd[:, o], sc["ystep"])  # reconstruct takes log1p
+        log_sino = shift_rows(np.log1p(np.maximum(sino, 0.0)), dd[:, o], sc["ystep"])  # reconstruct takes log1p (raw: net counts)
         sino = np.expm1(np.maximum(log_sino, 0.0))
     return reconstruct(sino.ravel(), 1, 1, sino.shape[0], plain, b_s, nr)
 

@@ -9,7 +9,6 @@ import os
 import sys
 import tempfile
 
-import jax.monitoring
 import pytest
 
 # tests run on CPU, as in CI: on a GPU they mostly wait for XLA:GPU to compile small one-off shapes. Set JAX_PLATFORMS
@@ -29,6 +28,8 @@ os.environ.setdefault("JAX_COMPILATION_CACHE_MAX_SIZE", "-1")
 _worker = os.environ.get("PYTEST_XDIST_WORKER")
 if _worker:
     os.environ.setdefault("NUMBA_CACHE_DIR", os.path.join(tempfile.gettempdir(), f"anri-numba-cache-{_user}-{_worker}"))
+
+import jax.monitoring  # after the settings above: JAX reads them when it is imported
 
 import anri.utils
 

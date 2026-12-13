@@ -14,7 +14,7 @@ import numpy as np
 from anri.io.provenance import read_gonio, read_provenance
 
 from . import fit
-from .stages import select_occupancy
+from .stages import read_geometry, select_occupancy
 
 
 def read_rings(rings_file: str) -> dict:
@@ -38,8 +38,8 @@ def read_rings(rings_file: str) -> dict:
     p = read_provenance(rings_file)
     out: dict = {"start": {k[len("start_") :]: v for k, v in p["resolved"].items() if k.startswith("start_")},
                  "tols": list(p["options"]["tols"])}  # fmt: skip
+    out["geometry"] = read_geometry(rings_file)["pars"]
     with h5py.File(rings_file, "r") as h:
-        out["geometry"] = {k: (v.item() if hasattr(v, "item") else v) for k, v in h["geometry"].attrs.items()}
         out["free"] = [f.decode() for f in h["free"][()]]
         out["err"] = dict(zip(out["free"], np.sqrt(np.diag(h["cov"][()]))))
         for k in ("tth", "used", "offset_start", "offset", "intensity"):
@@ -126,24 +126,27 @@ def read_calib(calib_file: str) -> dict:
     -------
     dict
         "start", "fitted" and "err" (each free parameter's starting and fitted values and standard deviation),
-        "free", "geometry" (ImageD11 parameters, with "lattice_scale"), "pars" (the fit's parameters, to match with,
+        "free", "geometry" (the fitted detector and wavelength, :func:`anri.calib.stages.read_geometry`'s "pars"), "pars" (the fit's parameters, to match with,
         :func:`match_distances`), "sig" [3] (the last round's standard deviations in sc, fc and omega), "ubi" [G, 3,
         3], "strain" [G, 3, 3] and "n_peaks" [G] (:func:`anri.calib.fit.strain_left`), "matched" (each matched peak's
         "residual" [P, 3], "sc", "fc", "omega", "dty", ...), "tols", "clip" (the stage's options) and "results"
     """
     p = read_provenance(calib_file)
+    geo = read_geometry(calib_file)
+    geometry, scale = geo["pars"], geo["lattice_scale"]
     with h5py.File(calib_file, "r") as h:
-        geometry = {k: (v.item() if hasattr(v, "item") else v) for k, v in h["geometry"].attrs.items()}
         free = [f.decode() for f in h["free"][()]]
         out = {k: h[k][()] for k in ("sig", "ubi", "strain", "n_peaks")}
         out["err"] = dict(zip(free, np.sqrt(np.diag(h["cov"][()]))))
         out["matched"] = {k: h[f"matched/{k}"][()] for k in h["matched"]}
-    scale = float(geometry["lattice_scale"])
+    gonio = read_gonio(calib_file)
+    offsets = {k: gonio["offsets"][k[len(fit.OFFSET) :]] for k in free if k.startswith(fit.OFFSET)}  # the fitted offsets
     out.update(free=free, geometry=geometry, results=p["results"], tols=list(p["options"]["tols"]),
                clip=float(p["options"]["clip"]),
-               start={k: float(p["resolved"][f"start_{k}"]) for k in free},
-               fitted={k: scale if k == "lattice" else float(geometry[k]) for k in free},
-               pars={**fit.base_pars(geometry, read_gonio(calib_file), float(p["resolved"]["y0"])),
+               start={k: float(p["resolved"].get(f"start_{k}", 0.0) if k in offsets else p["resolved"][f"start_{k}"])
+                      for k in free},  # an offset's start: 0 in a file written before the stage recorded it
+               fitted={k: scale if k == "lattice" else float(offsets[k] if k in offsets else geometry[k]) for k in free},
+               pars={**fit.base_pars(geometry, gonio, float(p["resolved"]["y0"])),
                      "lattice": scale})  # fmt: skip
     return out
 
@@ -208,20 +211,25 @@ def detector_profile(detector_file: str, edges: np.ndarray | None = None) -> dic
     Returns
     -------
     dict
-        "edges", "data", "model", "background" (sums per bin); "fit" and "fit_all" (each fit's attributes); "rate"
-        and "use" (every spot's predicted peak rate and whether the result used it)
+        "edges", "data", "model", "background" (sums per bin, in the frames' units: counts, or ADU); "fit" and
+        "fit_all" (each fit's attributes); "predicted" and "use" (every spot's prediction against the linear range,
+        and whether the result used it), "limit" ("max_rate": a photon counter's peak rate, counts / s per pixel;
+        "max_value": an integrating detector's brightest cell, ADU) and its value "limit_value"
     """
     edges = np.arange(0.0, 7.01, 0.25) if edges is None else np.asarray(edges)
     nb = len(edges) - 1
-    out = {"edges": edges, "data": np.zeros(nb), "model": np.zeros(nb), "background": np.zeros(nb), "rate": [],
+    out: dict = {"edges": edges, "data": np.zeros(nb), "model": np.zeros(nb), "background": np.zeros(nb), "predicted": [],
            "use": []}  # fmt: skip
     with h5py.File(detector_file, "r") as h:
         out["fit"], out["fit_all"] = dict(h["fit"].attrs), dict(h["fit_all"].attrs)
+        resolved = read_provenance(detector_file)["resolved"]
+        out["limit"] = "max_value" if "max_value" in resolved else "max_rate"
+        out["limit_value"] = float(resolved[out["limit"]])
         for name in h["windows"]:
             w, sp = h[f"windows/{name}"], h[f"spots/{name}"]
             cnt, good, lam = w["counts"][()], w["good"][()], w["lam"][()]
             use, bg = sp["use"][()], sp["params"][()][:, 1]
-            out["rate"].append(sp["rate"][()])
+            out["predicted"].append(sp["peak" if "peak" in sp else "rate"][()])
             out["use"].append(use)
             n_frames = cnt.shape[1]
             for k in np.flatnonzero(use):
@@ -234,5 +242,5 @@ def detector_profile(detector_file: str, edges: np.ndarray | None = None) -> dic
                 ok = (b >= 0) & (b < nb)
                 for key, v in (("data", c[g]), ("model", m[g]), ("background", np.full(g.sum(), bg[k] * n_frames))):
                     out[key] += np.bincount(b[ok], v[ok], minlength=nb)
-    out["rate"], out["use"] = np.concatenate(out["rate"]), np.concatenate(out["use"])
+    out["predicted"], out["use"] = np.concatenate(out["predicted"]), np.concatenate(out["use"])
     return out

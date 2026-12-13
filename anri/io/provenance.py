@@ -69,6 +69,26 @@ def read_attrs(group: h5py.Group) -> dict:
     return out
 
 
+def write_tables(group: h5py.Group, tables: dict) -> None:
+    """Store parameter-file tables (``[beam]``, ``[detector.<name>]`` ...: :mod:`anri.io.params`) in a group.
+
+    Each table, and each quantity (``value``, ``unit``, ``source``, ``su``), is a subgroup; its other values are
+    attributes, as :func:`write_attrs` stores them. :func:`read_tables` reads them back, each table's subgroups in the
+    order written (they are made with ``track_order``; give ``group`` it too): the order of a table's quantities is
+    meaningful (a group's correlation follows it).
+    """
+    for k, v in tables.items():
+        if isinstance(v, dict):
+            write_tables(group.create_group(k, track_order=True), v)
+        else:
+            write_attrs(group, {k: v})
+
+
+def read_tables(group: h5py.Group) -> dict:
+    """Read the tables :func:`write_tables` stored."""
+    return {**read_attrs(group), **{k: read_tables(v) for k, v in group.items() if isinstance(v, h5py.Group)}}
+
+
 def write_gonio(h: h5py.File, gonio: dict) -> None:
     """Store a scan's goniometer in a stage file, as the group ``gonio``.
 

@@ -12,8 +12,9 @@ The steps, in order (``python -m anri.index`` runs them on an ImageD11 dataset):
    global, intensity-aware orientation fit.
 4. :func:`local.refine`: the kept orientations refined off the grid on the row-summed data, to a fraction of the
    histogram's bins.
-5. :mod:`drift` (optional): y0 and the sample's drift against the rotation axis, from the Friedel pairs of a full
-   turn, followed by the fit (``scan["ddty"]``).
+5. :mod:`axis`: y0, from the Friedel pairs of a full turn (a coarse search, then a fine fit) or the sample's edges,
+   and (optional) the sample's drift against the rotation axis from the same pairs, followed by the fit
+   (``scan["ddty"]``).
 6. :func:`occupancy.fit_occupancy`: sparse occupancy of orientations per voxel by MLEM, every voxel fitted jointly
    (:mod:`anri.index.mask` chooses which voxels), coarse to fine: :func:`local.level_rows` sizes each level's voxels,
    :func:`local.inherit` and :func:`occupancy.inherit_candidates` pass each level's orientations, subdivided, to
@@ -32,9 +33,9 @@ their plots in :mod:`anri.index.plots`.
 """
 
 from . import (
+    axis,
     data,
     diagnostics,
-    drift,
     local,
     mask,
     occupancy,
@@ -48,9 +49,9 @@ from . import (
 )
 
 __all__ = [
+    "axis",
     "data",
     "diagnostics",
-    "drift",
     "local",
     "mask",
     "occupancy",

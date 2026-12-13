@@ -261,7 +261,7 @@ def plot_strain_left(fig: Figure, st: dict) -> None:
 
 
 def plot_detector_profile(fig: Figure, d: dict) -> None:
-    """Draw the detector fit's radial profile (data, model, background) and its spots' predicted peak rates.
+    """Draw the detector fit's radial profile (data, model, background) and its spots' predictions against the linear range.
 
     Parameters
     ----------
@@ -279,11 +279,14 @@ def plot_detector_profile(fig: Figure, d: dict) -> None:
     ax[0].set(xlabel="distance from the spot's centre (px)", ylabel="counts (summed over spots and frames)",
               yscale="log")  # fmt: skip
     ax[0].legend(fontsize=8)
-    rate = np.asarray(d["rate"], float)
+    rate = np.asarray(d["predicted"], float)
     use = np.asarray(d["use"], bool)
     bins = np.logspace(np.log10(max(np.nanmin(rate), 1.0)), np.log10(max(np.nanmax(rate), 10.0)), 40)
-    ax[1].hist([rate[use], rate[~use]], bins, stacked=True, label=["fitted", "above max_rate"])
-    ax[1].set(xscale="log", xlabel="predicted peak rate (counts / s per pixel)", ylabel="spots")
+    ax[1].hist([rate[use], rate[~use]], bins, stacked=True, label=["fitted", f"above {d['limit']}"])
+    ax[1].axvline(d["limit_value"], color="k", lw=0.5)
+    what = "predicted brightest cell (ADU)" if d["limit"] == "max_value" else "predicted peak rate (counts / s per pixel)"
+    ax[1].set(xscale="log", xlabel=what, ylabel="spots")
     ax[1].legend(fontsize=8)
     fig.suptitle(f"bandwidth {2.3548 * f['bandwidth']:.3g} FWHM, convergence ({f['ky']:.2g}, {f['kz']:.2g}) rad; "
-                 f"core {f['core']:.3f} px, wing {f['wing']:.2f} px ({f['fraction']:.3f})", fontsize=10)  # fmt: skip
+                 f"core {f['core']:.3f} px, " + (f"wing {f['wing']:.2f} px ({f['fraction']:.3f})" if "wing" in f
+                                                   else f"halo {f['fraction']:.3f}"), fontsize=10)  # fmt: skip

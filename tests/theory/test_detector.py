@@ -19,8 +19,11 @@ from anri.maths.utils import bin_fractions, exponential_slices, float64
 from tests.gonio import nscope_frame
 from tests.theory.common import (
     EPS,
+    agree,
     evaluate,
     is_zero,
+    skew,
+    tol,
     vec,
 )
 
@@ -158,6 +161,38 @@ def test_gaussian_convolution():
     assert is_zero(conv - phi(x / s) / s)
 
 
+def test_psf_slow():
+    """A core of sds (sigma_s, sigma_f) along the pixel axes convolved with a round Gaussian of variance s^2 is the
+    Gaussian of covariance diag(sigma_s^2, sigma_f^2) + s^2 I, which is sigma_k^2 I + diag(sigma_s^2 - sigma_f^2, 0)
+    with the round sd sigma_k^2 = sigma_f^2 + s^2."""
+    x1, x2, y1, y2 = sp.symbols("x1 x2 y1 y2", real=True)
+    ss, sf, s = sp.symbols("sigma_s sigma_f s", positive=True)
+    # the core is independent along slow (1) and fast (2), and so is the round component: the integrand over (y1, y2)
+    # is a product of a function of y1 and one of y2, so its integral is the product of the two (Fubini)
+    f1 = phi(y1 / ss) / ss * phi((x1 - y1) / s) / s
+    f2 = phi(y2 / sf) / sf * phi((x2 - y2) / s) / s
+    assert is_zero(phi(y1 / ss) / ss * phi(y2 / sf) / sf * phi((x1 - y1) / s) / s * phi((x2 - y2) / s) / s - f1 * f2)
+    v1, v2 = ss**2 + s**2, sf**2 + s**2
+    assert is_zero(sp.integrate(f1, (y1, -sp.oo, sp.oo)) - phi(x1 / sp.sqrt(v1)) / sp.sqrt(v1))
+    assert is_zero(sp.integrate(f2, (y2, -sp.oo, sp.oo)) - phi(x2 / sp.sqrt(v2)) / sp.sqrt(v2))
+    sk2 = sf**2 + s**2
+    assert is_zero(v1 - (sk2 + ss**2 - sf**2)) and is_zero(v2 - sk2)
+
+
+def test_psf_slow_code():
+    """_peak_shape adds sig_psf_slow2 to the slow variance only, on top of sig_psf^2 on both."""
+    ubi = np.linalg.qr(np.random.default_rng(4).normal(size=(3, 3)))[0] * 3.0
+    with float64():
+        geom = {**_geom(), "sig_psf": 0.7}
+        args = (jnp.asarray(ubi), jnp.zeros(3), jnp.array([1.0, 1.0, 0.0]), 1.0, None, {"dty_mid": 0.0})
+        _, a, _ = _peak_shape(*args, geom)
+        _, b, _ = _peak_shape(*args, {**geom, "sig_psf_slow2": 0.3})
+    d = np.array([float(y) - float(x) for x, y in zip(a, b)])
+    # one float64 addition of 0.3 to the slow variance, then the difference: an ulp of the larger, each
+    bound = 2 * EPS * np.maximum(np.abs([float(x) for x in a]), np.abs([float(y) for y in b]))
+    np.testing.assert_array_less(np.abs(d - [0.3, 0, 0, 0, 0, 0]), bound + 2 * EPS * 0.3)
+
+
 def test_box_once():
     """Integrating over a pixel adds a uniform's 1/12 to the variance, once: a pixel-integrated kernel convolved with
     pixel-integrated values adds it twice."""
@@ -263,7 +298,8 @@ def test_sensor_kernel_code():
     mu_abs, thick = 1.0 / 111.0, 750.0
     with float64():
         geom = {**_geom(), "sensor": (mu_abs, thick)}
-        r, v, u = (np.asarray(y) for y in _sensor_kernel(jnp.array([300.0, 450.0]), geom))
+        r, v, u, w = (np.asarray(y) for y in _sensor_kernel(jnp.array([300.0, 450.0]), geom))
+    assert np.all(w == 0)  # no blur without geom "sensor_blur"
     px = sp.Integer(75)
     p = sp.Matrix([150000, 1000 * 75, 1000 * 75]) + 300 * sp.Matrix([0, 0, -75]) + 450 * sp.Matrix([0, -75, 0])
     k = p / sp.sqrt(p.dot(p))
@@ -292,6 +328,49 @@ def test_sensor_kernel_code():
     np.testing.assert_allclose(u, e_u, rtol=0, atol=1e4 * EPS)
     np.testing.assert_allclose(r, e_r, rtol=0, atol=1e4 * EPS * max(abs(x) for x in e_r))
     np.testing.assert_allclose(v, e_v, rtol=0, atol=1e4 * EPS * max(e_v))
+
+
+def test_blur_moments():
+    """det-blur: the second moment of the distance to the output face, T - l cos(phi), over a slice of the path l
+    of mean m and variance v, is (T - m cos(phi))^2 + v cos(phi)^2."""
+    T, c, m, v, l = sp.symbols("T c m v l", real=True)
+    # E[(T - c l)^2] = T^2 - 2 T c E[l] + c^2 E[l^2], with E[l] = m, E[l^2] = v + m^2
+    expanded = sp.expand((T - c * l) ** 2)
+    moment = expanded.coeff(l, 0) + expanded.coeff(l, 1) * m + expanded.coeff(l, 2) * (v + m**2)
+    assert is_zero(moment - ((T - m * c) ** 2 + v * c**2))
+
+
+def test_blur_code():
+    """_sensor_kernel's isotropic variances w against det-blur: beta^2 / T^2 times each equal-probability slice's mean
+    of (T - l cos(phi))^2, the truncated exponential integrated over the slice in 30 digits (its quantiles solved
+    directly, not by the code's closed form)."""
+    mu_abs, thick, beta = 1.0 / 117.9, 73.0, 2.5
+    with float64():
+        geom = {**_geom(), "sensor": (mu_abs, thick), "sensor_blur": beta}
+        w = np.asarray(_sensor_kernel(jnp.array([300.0, 450.0]), geom)[3])
+    p = sp.Matrix([150000, 1000 * 75, 1000 * 75]) + 300 * sp.Matrix([0, 0, -75]) + 450 * sp.Matrix([0, -75, 0])
+    cos_phi = mpmath.mpf(str(sp.N(sp.Abs(p[0]) / sp.sqrt(p.dot(p)), 40)))  # the normal is +x (test_sensor_kernel_code)
+    with mpmath.workdps(30):
+        mu, T, b = mpmath.mpf(1) / mpmath.mpf("117.9"), mpmath.mpf(73), mpmath.mpf("2.5")
+        cut = T / cos_phi
+        mass = 1 - mpmath.exp(-mu * cut)
+
+        def cdf(x):
+            return (1 - mpmath.exp(-mu * x)) / mass
+
+        edges = [mpmath.mpf(0)] + [mpmath.findroot(lambda x, q=q: cdf(x) - q, cut * q) for q in (0.25, 0.5, 0.75)]
+        edges.append(cut)
+        def dens(x):
+            return mu * mpmath.exp(-mu * x) / mass
+
+        expected = []
+        for lo, hi in zip(edges[:-1], edges[1:]):
+            share = mpmath.quad(dens, [lo, hi])
+            assert abs(share - mpmath.mpf(1) / 4) < mpmath.mpf(10) ** -25
+            moment = mpmath.quad(lambda x: dens(x) * (T - x * cos_phi) ** 2, [lo, hi]) / share
+            expected.append(float(b**2 / T**2 * moment))
+    # as test_sensor_kernel_code: the slices' closed form cancels by m2 / var < 20, then O(1) operations: 1e4 ulps
+    np.testing.assert_allclose(w, expected, rtol=0, atol=1e4 * EPS * max(expected))
 
 
 def test_sensor_mean_shift():
@@ -464,6 +543,162 @@ def test_fluorescence_table():
     assert 2 * max(lines.values()) == 62
 
 
+# ---------------------------------------------------------------------------------------------- det-halo
+
+
+def test_halo_substitution():
+    """det-halo, first line: with z' - z = r tan(phi), the depth integral of a K photon's absorption density
+    mu e^(-mu R) / (4 pi R^2) dz' becomes mu / (4 pi r) e^(-mu r / cos(phi)) d(phi), between the screen's faces."""
+    r, mu, T, z = sp.symbols("r mu T z", positive=True)
+    ph = sp.symbols("phi", real=True)
+    zp = z + r * sp.tan(ph)
+    R2 = r**2 + (zp - z) ** 2
+    assert is_zero(R2 - (r / sp.cos(ph)) ** 2)  # R = r / cos(phi), as cos(phi) > 0 on (-pi/2, pi/2)
+    R = r / sp.cos(ph)
+    integrand = mu * sp.exp(-mu * R) / (4 * sp.pi * R**2) * sp.diff(zp, ph)
+    assert is_zero(integrand - mu / (4 * sp.pi * r) * sp.exp(-mu * r / sp.cos(ph)))
+    # the faces: z' = 0 at phi_1 = -atan(z / r), z' = T at phi_2 = atan((T - z) / r)
+    assert is_zero(zp.subs(ph, -sp.atan(z / r)))
+    assert is_zero(zp.subs(ph, sp.atan((T - z) / r)) - T)
+
+
+def test_halo_escape():
+    """det-halo, second line: of K photons emitted isotropically at depth d above a face, (1 - E_2(mu d)) / 2 are
+    absorbed before reaching it: half go that way, uniform in c = cos(theta), each absorbed within d / c with
+    probability 1 - e^(-mu d / c); and the integral of e^(-x / c) over c in (0, 1) is E_2(x) (t = 1 / c)."""
+    x, c, t = sp.symbols("x c t", positive=True)
+    # E_2(x) = int_1^oo e^(-x t) / t^2 dt (its definition, sympy's expint(2, x)); with t = 1 / c, dt = -dc / c^2 and t from 1 to oo is c from 1 to 0
+    e2 = sp.exp(-x * t) / t**2
+    assert is_zero(e2.subs(t, 1 / c) * (1 / c**2) - sp.exp(-x / c))
+    # the hemisphere: directions uniform in c on [-1, 1] (density 1/2); towards the face, c in (0, 1]
+    kept = sp.Rational(1, 2) * (1 - sp.Integral(sp.exp(-x / c), (c, 0, 1)))
+    with mpmath.workdps(30):
+        for xv in (mpmath.mpf("0.05"), mpmath.mpf("0.5"), mpmath.mpf(3)):
+            direct = mpmath.quad(lambda cc, xv=xv: (1 - mpmath.exp(-xv / cc)) / 2, [0, 1])
+            assert abs(direct - (1 - mpmath.expint(2, xv)) / 2) < mpmath.mpf(10) ** -25
+            assert abs(sp.N(kept.subs(x, sp.Float(str(xv), 30)), 30) - direct) < mpmath.mpf(10) ** -25
+    # and the plane's integral of k_l is that share, from both faces: one depth, one line, 30 digits
+    with mpmath.workdps(30):
+        mu, T, z = mpmath.mpf("0.004"), mpmath.mpf(73), mpmath.mpf(20)
+
+        def k(r):
+            return mu / (4 * mpmath.pi * r) * mpmath.quad(lambda p: mpmath.exp(-mu * r / mpmath.cos(p)),
+                                                          [-mpmath.atan(z / r), 0, mpmath.atan((T - z) / r)])  # fmt: skip
+
+        plane = mpmath.quad(lambda r: 2 * mpmath.pi * r * k(r), [0, 1, 100, 1000, mpmath.inf])
+        share = 1 - (mpmath.expint(2, mu * z) + mpmath.expint(2, mu * (T - z))) / 2
+        assert abs(plane / share - 1) < mpmath.mpf(10) ** -20
+
+
+def test_line_weights_code():
+    """line_weights against det-halo's weights, exactly: an integrating detector's lines by yield times energy, a
+    counter's by yield where the line reaches the threshold (det-threshold), and only lines whose edge is below the
+    photon. CdTe at 54.25 keV with the threshold at half: Te's lines counted, Cd's not (the table of det-threshold)."""
+    from anri.fwd.response import line_weights
+
+    cdte = {"energy": (23.17, 26.09, 27.47, 31.00), "yield": (0.5, 0.25, 0.5, 0.125), "absorption": (119.0, 163.0, 62.0, 85.0),
+            "edge": (26.711, 26.711, 31.814, 31.814)}  # fmt: skip
+    assert line_weights(cdte, 54.25) == ((0.5 * 23.17, 119.0), (0.25 * 26.09, 163.0), (0.5 * 27.47, 62.0),
+                                         (0.125 * 31.00, 85.0))  # fmt: skip
+    assert line_weights(cdte, 54.25, 54.25 / 2) == ((0.5, 62.0), (0.125, 85.0))
+    assert line_weights(cdte, 43.5, 43.5 / 2) == ((0.5, 119.0), (0.25, 163.0), (0.5, 62.0), (0.125, 85.0))
+    assert line_weights(cdte, 72.0, 36.0) == ()
+    assert line_weights(cdte, 30.0) == ((0.5 * 23.17, 119.0), (0.25 * 26.09, 163.0))  # below Te's edge
+
+
+def test_psf_mixture_code():
+    """psf_mixture against det-halo-psf and det-psf: the halo's Gaussians convolved with the core add their variances,
+    shares f a_m after the core's 1 - f; a wing as det-psf-mix. Each value a few operations: 4 ulps."""
+    from anri.fwd.response import psf_mixture
+
+    with float64():
+        share, sd = (np.asarray(x) for x in psf_mixture(0.7, 0.3, halo=([0.25, 0.75], [0.4, 3.2])))
+        w_share, w_sd = (np.asarray(x) for x in psf_mixture(0.2, 0.28, wing=1.3))
+        c_share, c_sd = (np.asarray(x) for x in psf_mixture(0.2, 0.0))
+    np.testing.assert_allclose(share, [0.7, 0.3 * 0.25, 0.3 * 0.75], rtol=4 * EPS, atol=0)
+    np.testing.assert_allclose(sd, [0.7, np.sqrt(0.49 + 0.16), np.sqrt(0.49 + 10.24)], rtol=4 * EPS, atol=0)
+    np.testing.assert_allclose(w_share, [0.72, 0.28], rtol=4 * EPS, atol=0)
+    np.testing.assert_array_equal(w_sd, [0.2, 1.3])
+    np.testing.assert_array_equal(c_share, [1.0])
+    np.testing.assert_array_equal(c_sd, [0.2])
+
+
+
+def test_taper_mixture():
+    """det-taper: a Gaussian of sd s convolved with one of sd w is the Gaussian of sd sqrt(s^2 + w^2) (each axis of an
+    isotropic 2-d Gaussian alike), and the kernel's shares sum to one: (1 - sum_j tau_j) a_i plus tau_j a_i over i
+    and j is sum_i a_i."""
+    x, y = sp.symbols("x y", real=True)
+    s, w = sp.symbols("s w", positive=True)
+
+    def g(u, sd):
+        return sp.exp(-(u**2) / (2 * sd**2)) / (sp.sqrt(2 * sp.pi) * sd)
+
+    conv = sp.integrate(g(x - y, s) * g(y, w), (y, -sp.oo, sp.oo))
+    assert is_zero(sp.simplify(conv / g(x, sp.sqrt(s**2 + w**2))) - 1)
+    a = sp.symbols("a0:3", nonnegative=True)
+    t = sp.symbols("t0:2", nonnegative=True)
+    total = sum((1 - sum(t)) * ai for ai in a) + sum(tj * ai for tj in t for ai in a)
+    assert is_zero(total - sum(a))
+
+
+def test_taper_code():
+    """taper_shares and taper_mixture against det-taper: tau_j = alpha_j + beta_j rho^2 + gamma_j rho^4, rho^2 exact
+    (rationals), shares (1 - sum tau) a_i then tau_j a_i, sds s_i then sqrt(s_i^2 + w_j^2). Each value a few
+    operations on terms of at most its own size: 8 ulps."""
+    from anri.fwd.response import taper_mixture, taper_shares
+
+    taper = {"centre": (1000, 1030), "radius": 1000, "widths": (1.0, 8.0), "alpha": (0.0, 0.0676),
+             "beta": (0.17, 0.0139), "gamma": (0.0215, 0.0291)}  # fmt: skip
+    pos = [(1000, 1030), (1500, 400), (100, 1900)]
+    alpha, beta, gamma = ([sp.Rational(str(x)) for x in taper[k]] for k in ("alpha", "beta", "gamma"))
+    rho2 = [sp.Rational((p[0] - 1000) ** 2 + (p[1] - 1030) ** 2, 1000**2) for p in pos]
+    tau = np.array([[float(a + b * r + g * r**2) for a, b, g in zip(alpha, beta, gamma)] for r in rho2])
+    agree(tau, taper_shares, taper, np.array(pos, float), rtol=8 * EPS, atol=0)
+    a, sd, w = [sp.Rational(1, 4), sp.Rational(3, 4)], [sp.Rational(7, 10), sp.Rational(16, 5)], [1, 8]
+    with float64():
+        got_share, got_sd = (np.asarray(v) for v in taper_mixture([0.25, 0.75], [0.7, 3.2], tau, [1.0, 8.0]))
+    for n in range(len(pos)):
+        t = [sp.Rational(tau[n, j]) for j in range(2)]  # the float tau the code was given, exactly
+        want = [(1 - sum(t)) * ai for ai in a] + [tj * ai for tj in t for ai in a]
+        np.testing.assert_allclose(got_share[n], [float(v) for v in want], rtol=8 * EPS, atol=0)
+    want_sd = sd + [sp.sqrt(si**2 + wj**2) for wj in w for si in sd]
+    np.testing.assert_allclose(got_sd, [float(v) for v in want_sd], rtol=8 * EPS, atol=0)
+
+def _halo_reference(r: float, T: float, primary: float, lines: tuple) -> float:
+    """The halo h(r) of det-halo in 30 digits, from the depth integral in z' (not the angle form the code uses)."""
+    with mpmath.workdps(30):
+        r, T, mu = mpmath.mpf(r), mpmath.mpf(T), 1 / mpmath.mpf(primary)
+        norm = 1 - mpmath.exp(-mu * T)
+        num = den = mpmath.mpf(0)
+        for w, ell in lines:
+            ml = 1 / mpmath.mpf(ell)
+
+            def p(z):
+                return mu * mpmath.exp(-mu * z) / norm
+
+            def k(z, ml=ml):
+                def R(zp):
+                    return mpmath.sqrt(r**2 + (zp - z) ** 2)
+
+                return mpmath.quad(lambda zp: ml * mpmath.exp(-ml * R(zp)) / (4 * mpmath.pi * R(zp) ** 2), [0, z, T])
+
+            num += w * mpmath.quad(lambda z: p(z) * k(z), [0, T])
+            den += w * mpmath.quad(lambda z, ml=ml: p(z) * (1 - (mpmath.expint(2, ml * z) + mpmath.expint(2, ml * (T - z))) / 2),
+                                   [0, T])  # fmt: skip
+        return float(num / den)
+
+
+def test_halo_code():
+    """halo_kernel (Gauss-Legendre in z and phi) against det-halo's double integral, for two lines. Its tolerance is
+    the quadrature's measured bound on the page (4e-8 relative at 0.01 to 20 pixels), not rounding."""
+    from anri.fwd.response import halo_kernel
+
+    T, primary, lines = 73.0, 117.9, ((0.7450 * 42.9, 310.0), (0.1484 * 48.6, 431.0))  # the Frelon's P43, um
+    for r in (0.5, 46.2, 400.0):
+        assert abs(halo_kernel(r, T, primary, lines)[0] / _halo_reference(r, T, primary, lines) - 1) < 1e-7
+
+
 # ---------------------------------------------------------------------------------------------- det-count
 
 
@@ -621,3 +856,483 @@ def test_sensor_length():
     var = sp.integrate((s - mean) ** 2 * dens, (s, 0, sp.oo)) * sp.sin(tt) ** 2
     assert is_zero(box - t**2 * sp.tan(tt) ** 2 / 12)
     assert is_zero(var / box - 12 * ell**2 * sp.cos(tt) ** 2 / t**2)
+
+
+# ---------------------------------------------------------------------------------------------- det-held
+
+
+def test_held_shift():
+    """det-held: minimising the quadratic (theta - hat)^T Sigma^-1 (theta - hat) over the fitted block f, the held block
+    h at hat_h + delta, moves f by -Lambda_ff^-1 Lambda_fh delta = Sigma_fh Sigma_hh^-1 delta (two fitted, two held, a
+    general symmetric Sigma)."""
+    n, nf = 4, 2
+    S = sp.Matrix(n, n, lambda i, j: sp.Symbol(f"s{min(i, j)}{max(i, j)}"))
+    L = S.inv()
+    df = sp.Matrix(sp.symbols("f0:2"))
+    delta = sp.Matrix(sp.symbols("d0:2"))
+    x = sp.Matrix.vstack(df, delta)
+    q = (x.T * L * x)[0]
+    sol = sp.solve([sp.diff(q, v) for v in df], list(df), dict=True)[0]
+    got = sp.Matrix([sol[v] for v in df])
+    want = S[:nf, nf:] * S[nf:, nf:].inv() * delta
+    assert is_zero(got - want)
+    assert is_zero(-L[:nf, :nf].inv() * L[:nf, nf:] * delta - want)
+
+
+# ---------------------------------------------------------------------------------------------- det-adu, det-adu-flat
+
+
+def test_compound_poisson():
+    """det-adu: a Poisson number N (mean nu) of independent marks (X, Z) has E sum X = nu E X and
+    Cov(sum X, sum Z) = nu E[XZ] (Poisson moments summed exactly; the laws of total expectation and covariance).
+    det-adu-flat: with lambda constant over the light's spread, Var = (E[G^2] / g) kappa mu + sigma_r^2, kappa the
+    kernel's squared integral over the pixel's area; and a dark level D only moves the intercept, to sigma_r^2 - a D."""
+    nu = sp.Symbol("nu", positive=True)
+    n = sp.Symbol("n", integer=True, nonnegative=True)
+    pois = sp.exp(-nu) * nu**n / sp.factorial(n)
+    EN = sp.simplify(sp.summation(n * pois, (n, 0, sp.oo)))
+    ENN1 = sp.simplify(sp.summation(n * (n - 1) * pois, (n, 0, sp.oo)))  # E[N(N - 1)]
+    assert is_zero(EN - nu) and is_zero(ENN1 - nu**2)
+    mx, mz, mxz = sp.symbols("m_x m_z m_xz")  # E X, E Z, E[XZ] of one mark
+    # given N: E[sum X sum Z] = N E[XZ] + N (N - 1) E X E Z (each mark with itself, and with the others)
+    E_prod = EN * mxz + ENN1 * mx * mz
+    assert is_zero(E_prod - (EN * mx) * (EN * mz) - nu * mxz)
+    # one pixel's light: the mark G k_c(x) over a small area of density lambda, the areas independent and summed
+    lam, g, EG2, s2, sr2, D = sp.symbols("lambda g E_G2 s_2 sigma_r2 D", positive=True)
+    s1 = sp.Symbol("s", positive=True)  # the pixel's area: the kernel's integral (sum_c k_c = 1)
+    mu = g * lam * s1  # E y_c, lambda constant
+    var = EG2 * lam * s2 + sr2  # s_2 = the kernel's squared integral
+    kappa = s2 / s1
+    a = kappa * EG2 / g
+    assert is_zero(var - (a * mu + sr2))
+    # a dark level D: the mean moves, the variance does not
+    assert is_zero(var - (a * (mu + D) + (sr2 - a * D)))
+
+
+# ---------------------------------------------------------------------------------------------- det-quasi
+
+
+def test_quasi_poisson():
+    """det-quasi: Q(mu; y) = int_y^mu (y - t) / (a t + b) dt has dQ/dmu = (y - mu) / V(mu), and so does the Poisson
+    form y~ log mu~ - mu~ of the photon-equivalent counts (their difference is free of mu); the informations agree:
+    (d mu~ / d mu)^2 / mu~ = 1 / V(mu)."""
+    y, mu, t = sp.symbols("y mu t", real=True)
+    a, b = sp.symbols("a b", positive=True)
+    V = a * mu + b
+    Q = sp.integrate((y - t) / (a * t + b), (t, y, mu))
+    assert is_zero(sp.diff(Q, mu) - (y - mu) / V)
+    yt, mt = y / a + b / a**2, mu / a + b / a**2
+    assert is_zero(mt - V / a**2)
+    poisson = yt * sp.log(mt) - mt
+    assert is_zero(sp.diff(poisson, mu) - (y - mu) / V)
+    assert is_zero(sp.diff(mt, mu) ** 2 / mt - 1 / V)
+
+
+def test_quasi_code():
+    """quasi_counts and adu against det-quasi's y~ = y / a + b / a^2 and its inverse, at a few points in float64:
+    each is three operations on terms of the result's size (y / a and b / a^2; a mu~ and b / a)."""
+    from anri.calib.detector import adu, quasi_counts
+
+    y, a, b = sp.symbols("y a b")
+    pts = [(1234.5, 37.0, 25.0), (-8.0, 120.0, -3000.0), (65000.0, 0.8, 4.0)]
+    for yv, av, bv in pts:
+        vals = {y: sp.Rational(str(yv)), a: sp.Rational(str(av)), b: sp.Rational(str(bv))}
+        want = evaluate(y / a + b / a**2, vals)
+        scale = abs(yv / av) + abs(bv / av**2)
+        agree(want, quasi_counts, yv, av, bv, **tol(scale, 4))
+        back = evaluate(a * (y / a + b / a**2) - b / a, vals)  # = y
+        agree(back, adu, float(want), av, bv, **tol(abs(av) * scale + abs(bv / av), 8))
+
+
+# ---------------------------------------------------------------------------------------------- det-sandwich
+
+
+def _arrow(n_shared: int, n_own: int, n_spots: int, name: str = "F") -> tuple:
+    """Symbolic per-spot information blocks (A_j shared, B_j own x shared, D_j own) and the whole arrow matrix."""
+    blocks = []
+    for j in range(n_spots):
+        A = sp.Matrix(n_shared, n_shared, lambda i, k, j=j: sp.Symbol(f"A{j}_{min(i, k)}{max(i, k)}"))
+        B = sp.Matrix(n_own, n_shared, lambda i, k, j=j: sp.Symbol(f"B{j}_{i}{k}"))
+        D = sp.Matrix(n_own, n_own, lambda i, k, j=j: sp.Symbol(f"D{j}_{min(i, k)}{max(i, k)}"))
+        blocks.append((A, B, D))
+    n = n_shared + n_own * n_spots
+    H = sp.zeros(n, n)
+    for j, (A, B, D) in enumerate(blocks):
+        k = n_shared + n_own * j
+        H[:n_shared, :n_shared] += A
+        H[k : k + n_own, :n_shared] = B
+        H[:n_shared, k : k + n_own] = B.T
+        H[k : k + n_own, k : k + n_own] = D
+    return blocks, H
+
+
+def test_sandwich_rows():
+    """det-sandwich: the arrow-shaped information's inverse has the shared rows S^-1 [I, -B_j^T D_j^-1] (two spots,
+    two shared parameters, one own each), so the shared block of H^-1 M H^-1, M the spots' score outer products
+    placed in their rows, is S^-1 (sum_j u~_j u~_j^T) S^-1."""
+    ns, no, nsp = 2, 1, 2
+    blocks, H = _arrow(ns, no, nsp)
+    S = sp.zeros(ns, ns)
+    rows = [sp.eye(ns)]
+    for A, B, D in blocks:
+        S += A - B.T * D.inv() * B
+        rows.append(-B.T * D.inv())
+    want = S.inv() * sp.Matrix.hstack(*rows)
+    got = H.inv()[:ns, :]
+    assert is_zero(got - want)
+    # the sandwich: each spot's score in its own rows of the whole score vector
+    us = [(vec(f"ut{j}")[:ns, :], sp.Matrix([sp.Symbol(f"us{j}")])) for j in range(nsp)]
+    U = []
+    for j, (ut, uo) in enumerate(us):
+        full = sp.zeros(H.shape[0], 1)
+        full[:ns, 0] = ut
+        full[ns + no * j : ns + no * (j + 1), 0] = uo
+        U.append(full)
+    M = sum((u * u.T for u in U), sp.zeros(*H.shape))
+    whole = (want * M * want.T)
+    tilde = [ut - B.T * D.inv() * uo for (ut, uo), (_, B, D) in zip(us, blocks)]
+    short = S.inv() * sum((t * t.T for t in tilde), sp.zeros(ns, ns)) * S.inv()
+    assert is_zero(whole - short)
+
+
+def test_sandwich_code():
+    """sandwich against det-sandwich's H^-1 M H^-1 (shared block), the whole arrow matrix inverted exactly over the
+    rationals: three spots, three shared parameters and two own each, small integer information and scores. The code
+    inverts S and each D_j in float64: its error is a few ulps times their condition numbers times the result."""
+    from anri.calib.detector import sandwich
+
+    r = np.random.default_rng(3)
+    ns, no, nsp = 3, 2, 3
+    F = np.zeros((nsp, ns + no, ns + no))
+    for j in range(nsp):
+        m = r.integers(-3, 4, size=(ns + no, ns + no))
+        F[j] = m @ m.T + 3 * np.eye(ns + no)
+    g = r.integers(-5, 6, size=(nsp, ns + no)).astype(float)
+    n = ns + no * nsp
+    H = sp.zeros(n, n)
+    U = []
+    for j in range(nsp):
+        k = ns + no * j
+        Fj = sp.Matrix(F[j].astype(int))
+        H[:ns, :ns] += Fj[:ns, :ns]
+        H[k : k + no, :ns] = Fj[ns:, :ns]
+        H[:ns, k : k + no] = Fj[:ns, ns:]
+        H[k : k + no, k : k + no] = Fj[ns:, ns:]
+        u = sp.zeros(n, 1)
+        u[:ns, 0] = sp.Matrix(g[j, :ns].astype(int))
+        u[k : k + no, 0] = sp.Matrix(g[j, ns:].astype(int))
+        U.append(u)
+    Hi = H.inv()
+    M = sum((u * u.T for u in U), sp.zeros(n, n))
+    want = np.array((Hi * M * Hi)[:ns, :ns].tolist(), dtype=np.float64)
+    # rounding: each D_j^-1 errs by ~cond(D_j) eps, carried into S and the scores; S^-1 by ~cond(S) eps, used twice
+    Ds = F[:, ns:, ns:]
+    S = F[:, :ns, :ns].sum(0) - np.einsum("jki,jkl->il", F[:, ns:, :ns], np.linalg.inv(Ds) @ F[:, ns:, :ns])
+    cond = np.linalg.cond(S) * max(np.linalg.cond(d) for d in Ds)
+    agree(want, sandwich, g, F, ns, **tol(float(np.abs(want).max()) * cond, 16))
+
+
+def test_deviance():
+    """det-stop: the half deviance's two forms are equal, and the Newton decrement is the quadratic model's gain at its
+    maximum and half the step's squared length in the Fisher metric."""
+    lam, n = sp.symbols("lambda n", positive=True)
+    x = (lam - n) / n
+    assert is_zero(sp.expand_log(lam - n + n * sp.log(n / lam) - n * (x - sp.log(1 + x)), force=True))
+    g = vec("g")
+    a, b, c = sp.symbols("a b c", real=True)
+    F = sp.Matrix([[a, b, 0], [b, c, b], [0, b, a + c]])  # symmetric, generic
+    step = F.inv() * g
+    q = (g.T * step - step.T * F * step / 2)[0]  # the log-likelihood's quadratic model's gain at its maximum
+    assert is_zero(q - (g.T * F.inv() * g)[0] / 2)
+    assert is_zero((step.T * F * step)[0] / 2 - (g.T * F.inv() * g)[0] / 2)
+    assert is_zero(F * step - g)  # the step is the model's maximum: its gradient g - F step vanishes
+    # the split: the first parameter shared, the last two a spot's own; the whole = the spot's alone, the shared held,
+    # plus the shared one's with the spot's profiled out (the Schur complement S, the score g~)
+    A, B, D = F[:1, :1], F[1:, :1], F[1:, 1:]
+    gt, gs = g[:1, :], g[1:, :]
+    S = A - B.T * D.inv() * B
+    g_tilde = gt - B.T * D.inv() * gs
+    assert is_zero((g.T * F.inv() * g)[0] - (gs.T * D.inv() * gs)[0] - (g_tilde.T * S.inv() * g_tilde)[0])
+
+
+def _deviance_exact(lam: float, n: float) -> mpmath.mpf:
+    """det-stop's term at 30 digits; for n <= 0 the saturated term is 0."""
+    with mpmath.workdps(30):
+        L, N = mpmath.mpf(lam), mpmath.mpf(n)
+        return L - N + (N * mpmath.log(N / L) if N > 0 else -N * mpmath.log(L))
+
+
+def test_deviance_code():
+    """det-stop's term: the code against mpmath, in float64 to ulps of its scale s = |lam - n| + d (+ |n log lam| for
+    n <= 0), and in float32, the code's own precision, within the page's measured 1.3 eps32 s (the old form
+    lam - n + n log n - n log lam errs by orders of magnitude more)."""
+    from anri.calib.detector import _deviance
+
+    ns = np.r_[10.0 ** np.arange(-2, 6.5, 0.25), -50.0, -3.0, 0.0]
+    near = 10.0 ** -np.arange(1.0, 6.5, 0.5)
+    ratios = np.r_[10.0 ** np.arange(-3, 3.01, 0.125), 1 + near, 1 - near]  # and close to the minimum, where it cancels
+    n = np.repeat(ns, ratios.size)
+    lam = np.where(n > 0, n, 20.0) * np.tile(ratios, ns.size)
+    exact = np.array([float(_deviance_exact(a, b)) for a, b in zip(lam, n)])
+    s = np.abs(lam - n) + np.abs(exact) + np.where(n > 0, 0.0, np.abs(n * np.log(lam)))
+    with float64():
+        got = np.asarray(_deviance(jnp.asarray(lam), jnp.asarray(n)), dtype=np.float64)
+    assert np.all(np.abs(got - exact) <= 16 * EPS * s)
+    l32, n32 = lam.astype(np.float32), n.astype(np.float32)  # the inputs as the code sees them
+    exact32 = np.array([float(_deviance_exact(float(a), float(b))) for a, b in zip(l32, n32)])
+    s32 = np.abs(l32.astype(np.float64) - n32) + np.abs(exact32) + np.where(n32 > 0, 0.0, np.abs(n32 * np.log(l32.astype(np.float64))))
+    got32 = np.asarray(_deviance(jnp.asarray(l32), jnp.asarray(n32)), dtype=np.float64)
+    eps32 = float(np.finfo(np.float32).eps)
+    worst = np.max(np.abs(got32 - exact32)[s32 > 0] / (eps32 * s32[s32 > 0]))  # s = 0: lam = n, both exactly 0
+    assert np.all(got32[s32 == 0] == 0)
+    old = np.asarray(l32 - n32 + n32 * np.log(np.maximum(n32, 1e-30)) - n32 * np.log(l32), dtype=np.float64)
+    pos = (n32 > 0) & (l32 != n32)
+    old_worst = np.max(np.abs(old[pos] - exact32[pos]) / (eps32 * np.maximum(np.abs(l32 - n32)[pos], 1e-30)))
+    print(f"float32: worst {worst:.3g} eps32 s; old form {old_worst:.3g} eps32 |lam - n|")
+    assert worst <= 1.3
+    assert old_worst > 1e5
+
+
+def test_box_moments():
+    """det-box: the box crystal's covariance Q diag(a)^2 Q^T / 12 and fourth cumulant -sum a_i^4 (q_i . d)^4 / 120,
+    from the uniform density on [-1/2, 1/2]^3; on a detector normal to the beam, M M^T = (I + t t^T) / p^2; and 4
+    Gauss-Legendre points per edge integrate every power up to 7 exactly."""
+    u = sp.Symbol("u", real=True)
+    m = [sp.integrate(u**k, (u, -sp.Rational(1, 2), sp.Rational(1, 2))) for k in range(9)]  # the uniform's moments
+    a = sp.symbols("a1:4", positive=True)
+    r = vec("r")
+    Q = sp.eye(3) + 2 / (1 + (r.T * r)[0]) * (skew(r) + r * r.T - (r.T * r)[0] * sp.eye(3))  # any rotation (rod_to_mat)
+    E = Q * sp.diag(*a)
+    cov = E * sp.diag(m[2], m[2], m[2]) * E.T  # independent edges' coordinates, mean m[1] = 0
+    assert m[1] == 0 and m[2] == sp.Rational(1, 12)
+    assert is_zero(cov - Q * sp.diag(*[x**2 for x in a]) * Q.T / 12)
+    # the fourth cumulant: from the cumulant generating function log E exp(s c u) of each edge's term, which add
+    s, c = sp.symbols("s c", real=True)
+    K = sp.series(sp.log(sp.sinh(s * c / 2) / (s * c / 2)), s, 0, 6).removeO()
+    assert is_zero(K.coeff(s, 4) * sp.factorial(4) + c**4 / 120)
+    assert is_zero(m[4] - 3 * m[2] ** 2 + sp.Rational(1, 120))  # the same from the moments
+    # M M^T: m(d) of det-spot-move with A = p [y, z], n = x, k = (kx, ky, kz)
+    p, kx, ky, kz = sp.symbols("p k_x k_y k_z", positive=True)
+    A = p * sp.Matrix([[0, 0], [1, 0], [0, 1]])
+    n, k = sp.Matrix([1, 0, 0]), sp.Matrix([kx, ky, kz])
+    Ap = (A.T * A).inv() * A.T
+    M = sp.Matrix.hstack(*[Ap * (d - k * (n.T * d)[0] / (n.T * k)[0]) for d in sp.eye(3).columnspace()])
+    t = sp.Matrix([ky / kx, kz / kx])
+    assert is_zero(M * M.T - (sp.eye(2) + t * t.T) / p**2)
+    # Gauss-Legendre, 4 points on [-1/2, 1/2]: exact to degree 7, not 8
+    x = sp.Symbol("x")
+    nodes = sp.solve(sp.legendre(4, x), x)
+    w = [2 / ((1 - z**2) * sp.diff(sp.legendre(4, x), x).subs(x, z) ** 2) for z in nodes]
+    for kk in range(9):
+        quad = sum(wi / 2 * (zi / 2) ** kk for wi, zi in zip(w, nodes))
+        assert is_zero(quad - m[kk]) == (kk <= 7)
+
+
+def test_box_degenerate():
+    """det-box-degenerate: a cube's covariance (a^2/12) I through M (det-spot-move, detector normal to the beam, the
+    ray at 2theta in the x-y plane): tangential a^2/12p^2, radial a^2/(12 p^2 cos^2 2theta); the bandwidth's radial
+    variance from r = D tan 2theta and Bragg's law; and the ratio's series in theta."""
+    p, a, D, sig = sp.symbols("p a D sigma", positive=True)
+    th = sp.Symbol("theta", positive=True)
+    A = p * sp.Matrix([[0, 0], [1, 0], [0, 1]])
+    n = sp.Matrix([1, 0, 0])
+    k = sp.Matrix([sp.cos(2 * th), sp.sin(2 * th), 0])
+    Ap = (A.T * A).inv() * A.T
+    M = sp.Matrix.hstack(*[Ap * (d - k * (n.T * d)[0] / (n.T * k)[0]) for d in sp.eye(3).columnspace()])
+    S = M * (a**2 / 12 * sp.eye(3)) * M.T  # the spot moves along y with 2theta: y radial, z tangential
+    St, Sr = a**2 / (12 * p**2), a**2 / (12 * p**2 * sp.cos(2 * th) ** 2)
+    assert is_zero(S[1, 1] - St) and is_zero(S[0, 0] - Sr) and is_zero(S[0, 1])
+    # the cube's orientation drops out: any rotation Q leaves (a^2/12) Q Q^T = (a^2/12) I
+    r = vec("r")
+    Q = sp.eye(3) + 2 / (1 + (r.T * r)[0]) * (skew(r) + r * r.T - (r.T * r)[0] * sp.eye(3))
+    assert is_zero(Q * Q.T - sp.eye(3))
+    # the bandwidth: sin theta = lam / 2d, so d theta / d ln lam = tan theta; r = D tan 2theta on the detector
+    lam, dd = sp.symbols("lambda d", positive=True)
+    t_of = sp.asin(lam / (2 * dd))
+    assert is_zero(sp.diff(t_of, lam) * lam - sp.tan(t_of))
+    Srl = (D * sp.diff(sp.tan(2 * th), th) * sp.tan(th) * sig / p) ** 2
+    assert is_zero(Srl - 4 * D**2 * sig**2 * sp.tan(th) ** 2 / (p**2 * sp.cos(2 * th) ** 4))
+    ratio = (Sr - St) / Srl
+    series = sp.series(ratio * 12 * D**2 * sig**2 / a**2, th, 0, 6).removeO()
+    assert is_zero(sp.expand(series - (1 - 6 * th**2 + 15 * th**4)))
+
+
+def test_omega_zero():
+    """det-omega-zero: rotations about one axis compose by adding their angles, so R_z(w + d) U = R_z(w) (R_z(d) U)
+    for every orientation U, and a fixed tilt G outside R_z leaves it so."""
+    w, d = sp.symbols("omega delta", real=True)
+
+    def Rz(x):
+        return sp.Matrix([[sp.cos(x), -sp.sin(x), 0], [sp.sin(x), sp.cos(x), 0], [0, 0, 1]])
+
+    assert is_zero(sp.simplify(Rz(w + d) - Rz(w) * Rz(d)))
+    U = sp.Matrix(3, 3, sp.symbols("u0:9", real=True))
+    G = sp.Matrix(3, 3, sp.symbols("g0:9", real=True))
+    assert is_zero(sp.simplify(G * Rz(w + d) * U - G * Rz(w) * (Rz(d) * U)))
+
+
+def _box_sigma(t: sp.Matrix, w: sp.Expr, par: tuple) -> sp.Matrix:
+    """det-box-determines' spot covariance, rows (z, y), p = 1, with the point spread's variances (ss, sf) added."""
+    ss, sf, czz, h, u1, u2, u3, u4 = par
+    C = sp.Matrix([[h + u1, u2, u3], [u2, h - u1, u4], [u3, u4, czz]])
+    R = sp.Matrix([[sp.cos(w), -sp.sin(w), 0], [sp.sin(w), sp.cos(w), 0], [0, 0, 1]])
+    M0 = sp.Matrix([[-t[0], 0, 1], [-t[1], 1, 0]])
+    return sp.diag(ss, sf) + M0 * R * C * R.T * M0.T
+
+
+def test_box_determines():
+    """det-box-determines: M_0 is det-spot-move's M times p on a detector normal to the beam (rows z, y); the
+    derivatives of Sigma in C_zz and in h; over a rotation the Jacobian of (Sigma_zz, Sigma_yy, Sigma_zy) in
+    (ss, sf, C_zz, h, u1..u4) has rank 6 at t = 0, null along (ss, C_zz) and (sf, h); rank 7 when t varies, the
+    vertical null exact; and without C_zz and h the six numbers' Jacobian has rank 6."""
+    p, kx, ky, kz = sp.symbols("p k_x k_y k_z", positive=True)
+    A = p * sp.Matrix([[0, 0], [0, 1], [1, 0]])  # pixel axes along z (rows) and y
+    n, k = sp.Matrix([1, 0, 0]), sp.Matrix([kx, ky, kz])
+    Ap = (A.T * A).inv() * A.T
+    M = sp.Matrix.hstack(*[Ap * (d - k * (n.T * d)[0] / (n.T * k)[0]) for d in sp.eye(3).columnspace()])
+    t = sp.Matrix([kz / kx, ky / kx])
+    M0 = sp.Matrix([[-t[0], 0, 1], [-t[1], 1, 0]])
+    assert is_zero(M * p - M0)
+    # the derivatives, any omega
+    w = sp.Symbol("omega", real=True)
+    par = sp.symbols("ss sf czz h u1:5", real=True)
+    S = _box_sigma(t, w, par)
+    assert is_zero(sp.simplify(sp.diff(S, par[2]) - sp.Matrix([[1, 0], [0, 0]])))
+    assert is_zero(sp.simplify(sp.diff(S, par[3]) - (sp.Matrix([[0, 0], [0, 1]]) + t * t.T)))
+
+    def jac(ts: list, cols: list) -> sp.Matrix:
+        rows = []
+        for tt in ts:
+            for kk in range(6):
+                Sk = _box_sigma(sp.Matrix(tt), sp.pi * kk / 5, par)
+                for e in (Sk[0, 0], Sk[1, 1], Sk[0, 1]):
+                    rows.append([sp.diff(e, par[c]) for c in cols])
+        return sp.Matrix(rows).applyfunc(sp.nsimplify)
+
+    J0 = jac([(0, 0)], list(range(8)))
+    assert J0.rank() == 6
+    null = sp.Matrix.hstack(*J0.nullspace())
+    want = sp.Matrix([[-1, 0, 1, 0, 0, 0, 0, 0], [0, -1, 0, 1, 0, 0, 0, 0]]).T
+    assert sp.Matrix.hstack(null, want).rank() == 2
+    Jt = jac([(sp.Rational(1, 10), 0), (0, sp.Rational(1, 7)), (sp.Rational(1, 9), sp.Rational(1, 11))], list(range(8)))
+    assert Jt.rank() == 7
+    assert is_zero(Jt * want[:, 0])
+    assert jac([(0, 0)], [0, 1, 4, 5, 6, 7]).rank() == 6
+
+
+def test_box_cov():
+    """det-box-cov: the covariance of an affine image J x + b of sources of covariance C is J C J^T (exact: the ray's
+    direction is fixed, so the spot moves linearly with its source, det-spot-move); and the vertical variance and the
+    horizontal mean of C are the cube's a^2/12 for every u."""
+    J = sp.Matrix(3, 3, sp.symbols("j0:9", real=True))
+    x, m, b = vec("x"), vec("m"), vec("b")
+    # y - E y = J (x - m) for y = J x + b, so (y - Ey)(y - Ey)^T = J (x - m)(x - m)^T J^T: its expectation J C J^T
+    assert is_zero(((J * x + b) - (J * m + b)) - J * (x - m))
+    assert is_zero((J * (x - m)) * (J * (x - m)).T - J * ((x - m) * (x - m).T) * J.T)
+    a = sp.Symbol("a", positive=True)
+    u1, u2, u3, u4 = sp.symbols("u1:5", real=True)
+    C = a**2 / 12 * sp.Matrix([[1 + u1, u2, u3], [u2, 1 - u1, u4], [u3, u4, 1]])
+    assert is_zero(C - C.T)
+    assert is_zero(C[2, 2] - a**2 / 12) and is_zero((C[0, 0] + C[1, 1]) / 2 - a**2 / 12)
+
+
+def test_box_cov_code():
+    """det-box-cov's code: box_cov is (a^2/12) [[1 + u1, u2, u3], [u2, 1 - u1, u4], [u3, u4, 1]], and _peak_cov with
+    pos_cov adds J C J^T, J = [M R; 0] from det-spot-move (M) and the sample-to-lab map at the spot's omega (R), in
+    float64."""
+    from anri.calib.detector import box_cov
+    from anri.fwd.render import _peak_cov
+    from anri.geom.gonio import scan_to_lab
+
+    shape, a = np.array([0.3, -0.2, 0.15, -0.1]), 100.0
+    with float64():
+        C = np.asarray(box_cov(jnp.asarray(np.log(a)), jnp.asarray(shape)), np.float64)
+    C_ref = a**2 / 12 * np.array([[1.3, -0.2, 0.15], [-0.2, 0.7, -0.1], [0.15, -0.1, 1.0]])
+    # exp(2 log a) / 12 times a sum of two numbers: a few ulps of the largest entry
+    np.testing.assert_allclose(C, C_ref, **tol(a**2 / 12 * 1.3, 8))
+
+    ubi = np.linalg.qr(np.random.default_rng(4).normal(size=(3, 3)))[0] * 3.0
+    pos, hkl = np.array([3.0, -7.0, 2.0]), np.array([1.0, 1.0, 0.0])
+    with float64():
+        geom = _geom()
+        args = (jnp.asarray(ubi), jnp.asarray(pos), jnp.asarray(hkl), 1.0, 0.0, geom)
+        a0 = np.asarray(_peak_cov(*args), np.float64)
+        a1 = np.asarray(_peak_cov(*args, None, jnp.asarray(C)), np.float64)
+        mu, _, _ = _peak_shape(jnp.asarray(ubi), jnp.asarray(pos), jnp.asarray(hkl), 1.0, None, {"dty_mid": 0.0}, geom)
+        mu = np.asarray(mu, np.float64)
+        x0 = np.asarray(scan_to_lab(jnp.asarray(pos), geom["frame"], mu[2], 0.0), np.float64)
+        R = np.stack([np.asarray(scan_to_lab(jnp.asarray(pos + e), geom["frame"], mu[2], 0.0), np.float64) - x0
+                      for e in np.eye(3)], 1)  # fmt: skip  # the frame's map is affine: its columns are R's
+    s_step, f_step = np.asarray(geom["s_step_lab"]), np.asarray(geom["f_step_lab"])
+    P = np.asarray(geom["det_origin_lab"]) + mu[0] * s_step + mu[1] * f_step  # the spot on the detector, lab
+    k = (P - x0) / np.linalg.norm(P - x0)
+    A = np.stack([s_step, f_step], 1)
+    nv = np.cross(s_step, f_step)
+    M = np.linalg.pinv(A) @ (np.eye(3) - np.outer(k, nv) / (nv @ k))
+    J = np.vstack([M @ R, np.zeros(3)])
+    full = J @ C @ J.T
+    want = np.array([full[0, 0], full[1, 1], full[2, 2], full[0, 1], full[0, 2], full[1, 2]])
+    # each side rounds to a few ulps of the largest covariance on its path (the bandwidth's, in a0 and a1; J C J^T's
+    # 3 x 3 products): tol's 64 ulps of the largest of them
+    scale = max(np.abs(a0).max(), np.abs(a1).max(), np.abs(want).max())
+    np.testing.assert_allclose(a1 - a0, want, **tol(scale, 64))
+
+
+def test_pencil_determines():
+    """det-pencil-determines: one Si crystal on the axis in a pencil beam, 30 spots over a rotation (40 digits,
+    tests/theory/peak_model.py). Each spot's (sc, fc, omega) moves with the log wavelength, the beam's direction
+    (by, bz) and the source's place along the beam (xs) as u = -(dF/dc)^-1 dF/dtheta (the implicit function theorem;
+    dF/dc invertible at every spot); the spots' second moments, linear in (core_s^2, core_f^2, sigma_lambda^2,
+    sigma_y^2, sigma_z^2, chord^2 / 12) with columns diag(1, 0, 0), diag(0, 1, 0) and u u^T, have rank 6, and 5 with
+    one core (diag(1, 1, 0))."""
+    import mpmath as mp
+
+    from tests.theory import peak_model as pm
+
+    with mp.workdps(pm.DPS):
+        ubi, q, r = pm.start(3, [0, 0, 0])
+        ent = [(0, 0), (1, 1), (2, 2), (0, 1), (0, 2), (1, 2)]
+        rows = []
+        for d in pm.peaks(q, ubi, r, 30):
+            Fc = mp.matrix(3, 3)
+            for j in range(3):
+
+                def f(x: object, j: int = j, d: tuple = d) -> object:
+                    dd = list(d)
+                    dd[j] = x
+                    return pm.residual(q, tuple(dd), ubi)
+
+                col = pm.cstep(f, d[j])
+                for i in range(3):
+                    Fc[i, j] = col[i]
+            assert abs(mp.det(Fc)) > mp.mpf("1e-12")
+            Ft = pm.jacobian(q, d, ubi, ["lam", "by", "bz", "xs"])
+            for i in range(3):
+                Ft[i, 0] *= q["lam"]  # d / d log lambda
+            u = -(mp.inverse(Fc) * Ft)
+            for i, j in ent:
+                rows.append([1 if i == j == 0 else 0, 1 if i == j == 1 else 0, *[u[i, k] * u[j, k] for k in range(4)]])
+        J = mp.matrix(rows)
+        assert pm.singular(J)[0] > mp.mpf("1e-4")
+        J1 = mp.matrix([[x[0] + x[1], *x[2:]] for x in rows])
+        assert pm.singular(J1)[0] > mp.mpf("1e-4")
+
+
+def test_mixture_determines():
+    """det-mix-determines: a point spread f N(0, w^2) + (1 - f) N(0, c^2) along any axis has variance
+    m2 = c^2 + f D (D = w^2 - c^2), fourth cumulant 3 f (1 - f) D^2 and sixth 15 f (1 - f) (1 - 2 f) D^3; a Gaussian of
+    any variance convolved with it adds to m2 only; and the Jacobian of (m2, k4, k6) in (c^2, D, f) has determinant
+    -45 f (1 - f) D^4."""
+    t = sp.Symbol("t", real=True)
+    c2, D, f, b = sp.symbols("c2 D f b", positive=True)
+    w2 = c2 + D
+    mgf = f * sp.exp(w2 * t**2 / 2) + (1 - f) * sp.exp(c2 * t**2 / 2)  # a scale mixture of Gaussians
+    K = sp.series(sp.log(mgf), t, 0, 8).removeO()
+    k = {n: sp.simplify(K.coeff(t, n) * sp.factorial(n)) for n in (2, 4, 6)}
+    assert is_zero(k[2] - (c2 + f * D))
+    assert is_zero(k[4] - 3 * f * (1 - f) * D**2)
+    assert is_zero(k[6] - 15 * f * (1 - f) * (1 - 2 * f) * D**3)
+    Kb = sp.series(sp.log(mgf * sp.exp(b * t**2 / 2)), t, 0, 8).removeO()  # convolved with N(0, b)
+    assert is_zero(Kb - K - b * t**2 / 2)
+    Jm = sp.Matrix([[sp.diff(k[n], v) for v in (c2, D, f)] for n in (2, 4, 6)])
+    assert is_zero(sp.factor(Jm.det()) + 45 * f * (1 - f) * D**4)

@@ -25,18 +25,65 @@ from anri.io.provenance import (
     read_attrs,
     read_gonio,
     read_provenance,
+    read_tables,
     recorder,
+    refuse_old,
     stage_path,
     upstream,
     write_gonio,
     write_log,
     write_provenance,
     write_results,
+    write_tables,
 )
 
 FREE = ("distance", "y_center", "z_center", "tilt_x", "tilt_y", "tilt_z", "wavelength")
 COMPONENTS = ("xx", "yy", "zz", "yz", "xz", "xy")  # the strain's six components, as (i, j) in IJ
 IJ = ((0, 0), (1, 1), (2, 2), (1, 2), (0, 2), (0, 1))
+
+
+
+def _write_eigen(ds: h5py.Dataset, res: dict) -> None:
+    """Attach a fit's least-determined combination (:func:`anri.calib.fit.determined`) to its covariance's dataset."""
+    ds.attrs["eigen"], ds.attrs["determined"], ds.attrs["weak"] = res["eigen"], res["determined"], res["weak"]
+    ds.attrs["eigen_names"] = list(res["eigen_vector"])
+    ds.attrs["eigen_vector"] = np.array(list(res["eigen_vector"].values()), float)
+
+
+def write_geometry(h: h5py.File, pars: dict, detector: str, shape: tuple | None, lattice_scale: float) -> None:
+    """Store a fit's geometry in a stage file: the group ``geometry``, and the dataset ``lattice_scale``.
+
+    The geometry is the tables of an anri parameter file (:func:`anri.io.provenance.write_tables`): ``beam`` (the
+    wavelength) and ``detector/<name>`` (:func:`anri.io.params.detector_table`: its pose, pixel size and
+    orientation), in anri's lab. The rotation axis's tilt is the goniometer's (``gonio``), not the detector's. The
+    translation is not stored: it is where the calibrant sat, not the instrument's.
+    """
+    from anri.io import params
+
+    tables = {"beam": {"wavelength": params.quantity(float(pars["wavelength"]), "angstrom", "fitted")},
+              "detector": {detector: params.detector_table(pars, shape, "fitted")}}  # fmt: skip
+    write_tables(h.create_group("geometry", track_order=True), tables)
+    h["lattice_scale"] = float(lattice_scale)
+
+
+def read_geometry(path: str) -> dict:
+    """Read the geometry :func:`write_geometry` stored in a rings, scan or rotation calibration.
+
+    Returns
+    -------
+    dict
+        "tables" (``beam`` and ``detector``), "detector" (its name), "pars" (the detector's parameters and the
+        wavelength in the lab, :func:`anri.io.params.lab_pars`) and "lattice_scale"
+    """
+    from anri.io import params
+
+    with h5py.File(path, "r") as h:
+        if "geometry" not in h or "beam" not in h["geometry"] or "lattice_scale" not in h:
+            refuse_old(path, read_provenance(path)["stage"], "its geometry as ImageD11's parameters")
+        tables = read_tables(h["geometry"])
+        scale = float(h["lattice_scale"][()])
+    name, pars = params.lab_pars(tables)
+    return {"tables": tables, "detector": name, "pars": pars, "lattice_scale": scale}
 
 
 def select_occupancy(f: np.ndarray, min_occ: float) -> np.ndarray:
@@ -64,7 +111,8 @@ def load_inputs(fit_file: str, peaks: str | None = None, min_occ: float = 0.01) 
         "peaks" (:func:`anri.io.imaged11.read_peaks`) and "peaks_file"; the map as :func:`anri.calib.fit.match` takes
         it: "ubi" [G, 3, 3], "grid_o", "grid_w" (occupancies below min_occ x the largest left out) and "step" (the
         voxel size); "lattice" (the reference: the indexed phase's, from its CIF) and its "B"; "pars" (the starting
-        parameters, :func:`anri.calib.fit.base_pars`, with the histogram stage's goniometer, "gonio"); "histogram" and "fit" (the resolved provenance of those stages)
+        parameters, :func:`anri.calib.fit.base_pars`, with the histogram stage's goniometer, "gonio"); "detector" and
+        "shape" (the parameter file's detector); "histogram" and "fit" (the resolved provenance of those stages)
     """
     import anri.io.imaged11 as io
     from anri.crystal.lattice import lpars_to_B
@@ -85,7 +133,8 @@ def load_inputs(fit_file: str, peaks: str | None = None, min_occ: float = 0.01) 
     ds = io.read_dataset(hr["dataset_file"])  # the scan; its distortion is the histogram's parameter file's
     from anri.io import params as io_params
 
-    spatial = io_params.detector_files(io_params.load_geometry(hr["parfile"]))["spatial"]
+    start = io_params.load_geometry(hr["parfile"])
+    spatial = io_params.detector_files(start)["spatial"]
     pks_file = peaks or ds["pksfile"]
     if not pks_file:
         msg = f"{hr['dataset_file']} names no peaks table: give it with peaks"
@@ -112,6 +161,8 @@ def load_inputs(fit_file: str, peaks: str | None = None, min_occ: float = 0.01) 
         "B": B,
         "pars": fit.base_pars(geometry, gonio, float(fr["y0"])),
         "gonio": gonio,
+        "detector": start["detector"],
+        "shape": start["shape"],
         "histogram": hr,
         "fit": fr,
     }
@@ -168,11 +219,9 @@ def stage_fit(
     Returns
     -------
     str
-        The file written: the fitted geometry ("geometry", attributes as in an ImageD11 ``.par``), the covariance of
+        The file written: the fitted geometry ("geometry" and "lattice_scale": :func:`write_geometry`), the covariance of
         the free parameters, each orientation's UBI and the strain left with its lattice free, and the matched peaks
     """
-    import anri.io.imaged11 as io
-
     from . import fit
 
     log, lines = recorder(log)
@@ -219,14 +268,11 @@ def stage_fit(
     m = res["matched"]
     with h5py.File(out, "w") as h:
         write_provenance(h, "calib", fit_file, options, resolved, command)
-        g = h.create_group("geometry")
-        wedge = io.axis_wedge(res["pars"]["frame"]["R_L"][:, 2])  # the axis's tilt, chi 0: in the detector's tilt_x
-        for k, v in fit.imaged11_pars(res["pars"], wedge, 0.0).items():
-            g.attrs[k] = v
-        g.attrs["lattice_scale"] = res["pars"]["lattice"]
+        write_geometry(h, res["pars"], d["detector"], d["shape"], res["pars"]["lattice"])
         write_gonio(h, d["gonio"])
         h["free"] = np.array(free, dtype="S")
         h["cov"], h["sig"], h["ubi"] = res["cov"], res["sig"], res["ubi"]
+        _write_eigen(h["cov"], res)
         h["strain"], h["n_peaks"] = E, st["n_peaks"]
         for k, v in m.items():
             h.create_dataset(
@@ -237,7 +283,8 @@ def stage_fit(
     results = {**{k: res["pars"][k] for k in free}, **{f"{k}_err": float(e) for k, e in zip(free, err)},
                "peaks_matched": len(m["index"]), "sigma_sc_px": float(res["sig"][0]),
                "sigma_fc_px": float(res["sig"][1]), "sigma_omega_deg": float(res["sig"][2]),
-               "last_round_moved_sigma": float(res["moved"].max())}  # fmt: skip
+               "last_round_moved_sigma": float(res["moved"].max()), "eigen": res["eigen"],
+               "determined": res["determined"]}  # fmt: skip
     if ok.any():
         results["strain_left_hydrostatic"] = parts["mean_hydrostatic"]
         results["strain_left_deviatoric_max"] = float(np.abs(parts["mean_deviatoric"]).max())
@@ -263,7 +310,9 @@ def stage_rotation(
     the strongest of each ring (``ImageD11.peakselect.select_ring_peaks_by_intensity``) by ``ImageD11.indexing.do_index``
     (needs ImageD11). Each grain, at the reference lattice, then has its rotation and centre fitted with the geometry
     (:func:`anri.calib.fit.calibrate_grains`), and its lattice freed with the geometry fixed for the strain left.
-    Wedge and chi stay the parameter file's.
+    The goniometer (the rotation axis's tilt) stays the parameter file's unless ``free`` holds "offsets"; y0 too, or,
+    where it gives none, the scan's dty reading (:eq:`cal-rot-y0`: the axis on the beam, a gauge that moves only the beam
+    centre).
 
     Parameters
     ----------
@@ -284,7 +333,10 @@ def stage_rotation(
         A ``.npy`` of ImageD11 2D peak indices (rows of the table's ``pks2d``) whose merged peaks are left out, e.g.
         those with a saturated pixel
     free
-        Free parameters (:data:`anri.calib.fit.GEOMETRY`): a calibrant frees "wavelength", any other sample "lattice"
+        Free parameters (:data:`anri.calib.fit.GEOMETRY`): a calibrant frees "wavelength", any other sample "lattice".
+        "offsets" adds the goniometer's stage offsets the data determine (:eq:`cal-offsets-select`: a single rotation
+        determines the wedge; the others are held, each logged with what it trades with), fitted as
+        ``gonio.offsets.<stage>`` and written in the file's goniometer
     heights
         Free the grains' heights, their mean at the beam's (a box beam); False holds each at 0 (one crystal in a beam
         narrower than it, e.g. a silicon cube in a focused beam)
@@ -388,11 +440,24 @@ def stage_rotation(
     ubi = np.linalg.inv(U @ B)
     log(f"indexed {len(found)} grains from {strong.nrows} strong peaks")
 
-    pars0 = fit.base_pars(g["pars"], g["gonio"], 0.0)
+    dty_read = np.unique(np.asarray(ds["dty"], float))
+    if g["y0"] is not None:
+        y0, why = float(g["y0"]), f"the parameter file's ({dty} offset)"
+    elif len(dty_read) == 1:  # a gauge (cal-rot-y0): the axis on the beam at the scan's dty
+        y0, why = float(dty_read[0]), f"the scan's {dty} reading: the axis taken on the beam"
+    else:
+        msg = f"{source} reads {len(dty_read)} values of {dty} and {parfile} gives no y0: give its {dty} offset"
+        raise ValueError(msg)
+    log(f"y0 {y0:.6g} um, {why}")
+    pars0 = fit.base_pars(g["pars"], g["gonio"], y0)
     t0 = np.zeros((len(ubi), 3))
+    stages = tuple(st["name"] for st in g["gonio"]["instrument"]["stages"]) if "offsets" in free else ()
+    free = tuple(k for k in free if k != "offsets")
     log("start (" + parfile + "): " + ", ".join(f"{k} {pars0[k]:.7g}" for k in free))
-    res = fit.calibrate_grains(pk, ubi, t0, pars0, tuple(free), tuple(tols), n_iter, clip, extra_rounds, heights,
+    res = fit.calibrate_grains(pk, ubi, t0, pars0, free, tuple(tols), n_iter, clip, extra_rounds, heights, stages,
                                log=log)  # fmt: skip
+    free = res["free"]
+    fitted_offsets = {k[len(fit.OFFSET) :]: res["pars"][k] for k in free if k.startswith(fit.OFFSET)}
     st = fit.strain_left(pk, res["matched"], res["ubi"], B, res["pars"], res["sig"], min_peaks, n_iter, log=log)
     E = st["strain"]
     parts = fit.split_strain(E, st["n_peaks"])
@@ -411,19 +476,18 @@ def stage_rotation(
 
     resolved = {"dataset_file": os.path.abspath(source), "peaks_file": pks_file, "parfile": parfile,
                 "phase": phase, "phase_file": loaded[phase]["file"], "space_group": sg, "lattice": lpars.tolist(),
-                "instrument": instrument, "omega": omega, "dty": dty, "n_grains": len(ubi),
-                "n_strong": int(strong.nrows), **{f"start_{k}": pars0[k] for k in fit.GEOMETRY}}  # fmt: skip
+                "instrument": instrument, "omega": omega, "dty": dty, "y0": y0, "n_grains": len(ubi),
+                "n_strong": int(strong.nrows), **{f"start_{k}": pars0[k] for k in fit.GEOMETRY},
+                **{f"start_{fit.OFFSET}{k}": float(g["gonio"]["offsets"].get(k, 0.0)) for k in fitted_offsets}}  # fmt: skip
     m = res["matched"]
     with h5py.File(out, "w") as h:
         write_provenance(h, "rotation", None, options, resolved, command)
-        gg = h.create_group("geometry")
-        wedge = io.axis_wedge(res["pars"]["frame"]["R_L"][:, 2])  # the axis's tilt, chi 0: in the detector's tilt_x
-        for k, v in fit.imaged11_pars(res["pars"], wedge, 0.0).items():
-            gg.attrs[k] = v
-        gg.attrs["lattice_scale"] = res["pars"]["lattice"]
-        write_gonio(h, g["gonio"])
+        write_geometry(h, res["pars"], g["detector"], g["shape"], res["pars"]["lattice"])
+        # the y0 used, as dty's offset, and the offsets fitted
+        write_gonio(h, {**g["gonio"], "offsets": {**g["gonio"]["offsets"], dty: -y0, **fitted_offsets}})
         h["free"] = np.array(free, dtype="S")
         h["cov"], h["sig"], h["ubi"], h["t"] = res["cov"], res["sig"], res["ubi"], res["t"]
+        _write_eigen(h["cov"], res)
         h["strain"], h["n_peaks"] = E, st["n_peaks"]
         for k, v in m.items():
             h.create_dataset(f"matched/{k}", data=np.asarray(v), compression="lzf" if np.asarray(v).size > 1000 else None)
@@ -432,7 +496,8 @@ def stage_rotation(
     results = {**{k: res["pars"][k] for k in free}, **{f"{k}_err": float(e) for k, e in zip(free, err)},
                "grains": len(ubi), "peaks_matched": len(m["index"]), "sigma_sc_px": float(res["sig"][0]),
                "sigma_fc_px": float(res["sig"][1]), "sigma_omega_deg": float(res["sig"][2]),
-               "last_round_moved_sigma": float(res["moved"].max())}  # fmt: skip
+               "last_round_moved_sigma": float(res["moved"].max()), "eigen": res["eigen"],
+               "determined": res["determined"]}  # fmt: skip
     if ok.any():
         results["strain_left_hydrostatic"] = parts["mean_hydrostatic"]
         results["strain_left_deviatoric_max"] = float(np.abs(parts["mean_deviatoric"]).max())
@@ -548,7 +613,7 @@ def stage_rings(
     out = out or default_out
     parfile = os.path.abspath(parfile)
     g = io_params.load_geometry(parfile, log=log)
-    geo = g["pars"]
+    geo, det_name, det_shape = g["pars"], g["detector"], g["shape"]
     table = table if table is not None else io_phases.parse(g["phases"])
     if table is None:
         msg = f"no phases: name each phase's CIF in {parfile}'s [phases], or give phases"
@@ -603,12 +668,10 @@ def stage_rings(
     with h5py.File(out, "w") as h:
         write_provenance(h, "rings", None, options, resolved, command)
         io_phases.write(h, loaded)
-        g = h.create_group("geometry")
-        for k, v in fit.imaged11_pars(res["pars"], geo.get("wedge", 0.0), geo.get("chi", 0.0)).items():
-            g.attrs[k] = v
-        g.attrs["lattice_scale"] = 1.0
+        write_geometry(h, res["pars"], det_name, det_shape, 1.0)
         h["free"] = np.array(free, dtype="S")
         h["cov"] = res["cov"]
+        _write_eigen(h["cov"], res)
         h["tth"], h["used"] = end["tth"], end["used"]
         h["offset_start"], h["offset"], h["intensity"] = start, end["offset"], end["intensity"]
         h["offset"].attrs["eta_edges_deg"] = np.linspace(-180.0, 180.0, n_eta + 1)
@@ -622,17 +685,30 @@ def stage_rings(
                 c["centres"], c["sharpness"] = lv["centres"], lv["sharpness"]
             g["distance"], g["score"] = dist["distance"], dist["score"]
     write_results(out, {**{k: res["pars"][k] for k in free}, **{f"{k}_err": float(e) for k, e in zip(free, err)},
-                        "rms_deg": res["rms"], "n_sectors": res["n_sectors"]})  # fmt: skip
+                        "rms_deg": res["rms"], "n_sectors": res["n_sectors"], "eigen": res["eigen"],
+                        "determined": res["determined"]})  # fmt: skip
     log(f"-> {out}")
     write_log(out, lines)
     return out
 
 
+def _axial(sc: np.ndarray, fc: np.ndarray, pars: dict, etacut: float) -> np.ndarray:
+    """Which peaks (corrected pixels sc, fc; ImageD11's geometry ``pars``) have ``|sin eta|`` at or below ``etacut``."""
+    import jax.numpy as jnp
+
+    from . import fit, rings
+
+    _, eta = rings.pixel_tth_eta(jnp.asarray(sc, float), jnp.asarray(fc, float), fit.base_pars(pars))
+    return np.abs(np.sin(np.radians(np.asarray(eta)))) <= etacut
+
+
 def stage_detector(
     source: str, out: str | None = None, *, parfile: str | None = None, size: float | None = None,
-    knots: int = 25, max_rate: float | None = None, frames: int = 9, slow_frames: int = 25, pixels: int = 15,
+    knots: int = 25, likelihood: str = "poisson", max_rate: float | None = None, max_value: float | None = None,
+    variance: tuple | None = None, frames: int = 9, slow_frames: int = 25, pixels: int = 15,
     slow_pixels: int = 21, max_spots: int = 600, max_iter: int = 100, one_convergence: bool = False,
-    hold: str | None = None, seed: int = 0, command: str | None = None, log: Callable = print,
+    hold: str | None = None, etacut: float | None = None, edge: float | None = None, seed: int = 0,
+    command: str | None = None, log: Callable = print,
 ) -> str:  # fmt: skip
     """Fit the beam's spreads and the detector's point spread to a calibrated crystal's spots in raw frames.
 
@@ -641,10 +717,20 @@ def stage_detector(
     window of raw frames and pixels and rendered there (:func:`anri.fwd.render.render_peaks`), and all are fitted
     together (:func:`anri.calib.detector.fit_spots`): the bandwidth, both convergences, the point spread (a core, a
     wing and its fraction) and the crystal's path length along the beam at each omega (any shape: the sd of the
-    sources along the beam, at ``knots`` omegas). The sensor's kernel is given (the detector's
+    sources along the beam, at ``knots`` omegas). In a box beam (the parameter file's ``[beam] profile = "box"``, with
+    its ``size``) the whole crystal is lit: it is one source with a covariance instead (theory page, detector:
+    :eq:`det-box-cov`), of which the spots determine the four numbers that turn with omega (fitted) and not its
+    vertical variance or horizontal mean, which trade exactly with the point spread's slow and fast cores
+    (:eq:`det-box-determines`): those are held at a cube's of edge ``size``, and the cores fitted are conditional on
+    them. The convergence is held (the source's angular size, which moves no spot measurably), and the stage checks that
+    the box of the fitted covariance stays inside the beam's flat top. The sensor's kernel is given (the detector's
     ``sensor``), the crystal's orientation spread taken as zero. The spots are fitted twice: all of them, then those
     whose predicted instantaneous peak rate (:func:`anri.calib.detector.peak_rate`) is inside the counter's linear
-    range (``max_rate``); the second is the result. :func:`write_params` writes it into the parameter file.
+    range (``max_rate``), or, for an integrating detector, whose predicted brightest cell is below ``max_value``; the
+    second is the result. :func:`write_params` writes it into the parameter file. Both covariances are reported: the
+    model-based one and the sandwich over spots (:func:`anri.calib.detector.sandwich`), robust to correlated pixels;
+    and the correlation matrix's smallest eigenvalue, below :data:`anri.maths.utils.EIGEN_ZERO` a combination the
+    data do not determine, below :data:`anri.maths.utils.EIGEN_MIN` one they determine weakly (:func:`anri.maths.utils.least_determined`).
 
     Parameters
     ----------
@@ -654,16 +740,30 @@ def stage_detector(
         Output file (default: the source's name, ``_rotation.h5`` replaced by ``_detector.h5``, in the working
         directory)
     parfile
-        An anri parameter file (``.toml``): the detector's distortion, mask, sensor and ``max_rate``, and the start
-        of the beam's spreads and point spread. Required
+        An anri parameter file (``.toml``) written from the rotation (``python -m anri.calib params``): the geometry
+        (the pose and wavelength the rotation fitted, refused otherwise, on the rotation's goniometer), the detector's
+        distortion, mask, sensor and ``max_rate``, and the start of the beam's spreads and point spread. Required
     size
-        The crystal's rough size along the beam, um: the start of its path length (fitted). Required
+        The crystal's rough size along the beam, um: the start of its path length (fitted), or in a box beam its
+        size, the edge of the cube of its volume, held (the cores fitted are conditional on it). Required
     knots
-        Omegas, evenly over the scan, at which the path length is fitted (linear in its log between them)
+        Omegas, evenly over the scan, at which the path length is fitted (linear in its log between them); not in a
+        box beam
+    likelihood
+        The pixels' noise: "poisson", a photon counter's counts; "quasi", an integrating detector's ADU (e.g. a
+        Frelon), by the quasi-likelihood of a variance linear in the mean (theory page, detector: "An integrating
+        detector")
     max_rate
-        The counter's linear range, counts / s per pixel (default: the detector's ``max_rate``; one is needed). The
-        detector's is a continuous beam's: where the ring's filling mode is not quasi-continuous, or not recorded
-        (:func:`anri.calib.detector.quasi_continuous`), the stage refuses unless this is given
+        A photon counter's linear range, counts / s per pixel (default: the detector's ``max_rate``; one is needed
+        with "poisson"). The detector's is a continuous beam's: where the ring's filling mode is not quasi-continuous,
+        or not recorded (:func:`anri.calib.detector.quasi_continuous`), the stage refuses unless this is given
+    max_value
+        An integrating detector's linear range, ADU per pixel and frame (default: the detector's ``max_value``; one
+        is needed with "quasi"): cells at or above it are censored, and the result fits the spots predicted below it
+    variance
+        With "quasi": the detector's variance, slope (ADU) and intercept (ADU^2), V = a mu + b, measured from data
+        (flat fields and darks, or the background between spots) and held (theory page, detector: "An integrating
+        detector"): a variance refitted to a model's residuals takes up the model's misfit. Required with "quasi"
     frames, pixels
         The window of a spot crossing in a frame or so: frames, and pixels a side (odd)
     slow_frames, slow_pixels
@@ -681,8 +781,19 @@ def stage_detector(
         Shared values held, comma-separated, of "bandwidth", "convergence" and "psf" (e.g. "psf,bandwidth"), at the
         parameter file's: fitted on another rotation and shared, such as a second lens's at the same energy (theory
         page, parameters: the worked example), which :func:`write_params` records as held, with the fits they came
-        from; and "length", the crystal's path length at every knot held at ``size`` (theory page, detector: "The
-        detector stage"), where the free length stops in a worse optimum
+        from; "length", the crystal's path length at every knot held at ``size`` (theory page, detector: "The
+        detector stage"), where the free length stops in a worse optimum; and in a box beam "shape", the crystal's
+        covariance held at a cube's
+    etacut
+        Spots with ``|sin eta|`` at or below it are not fitted, as the indexer's ``etacut``: near the rotation axis a
+        spot's predicted omega errs by the geometry's error over ``|tan eta|`` (ten times at ``|sin eta|`` = 0.1), and
+        a spot predicted a frame from its light cannot be fitted (theory page, detector: "The detector stage"). None:
+        every spot
+    edge
+        Degrees: spots crossing in one frame whose predicted omega lies within it of an edge of a frame's exposed
+        range, or in a gap between ranges (an interlaced scan's, widened by a shutter's delay), are not fitted: only
+        the far tail of their omega profile is recorded, which the model does not describe (theory page, detector:
+        "The detector stage"). None: every spot
     command, log
         The command line, if run from one (recorded), and progress messages
 
@@ -690,8 +801,10 @@ def stage_detector(
     -------
     str
         The file written: the fits ("fit" the result, "fit_all" every spot: attributes of :data:`anri.calib.detector.SHARED`,
-        their standard errors and the likelihood; "correlation" datasets), each spot ("spots": hkl, branch, omega,
-        group, rate, use, the fit's parameters) and the windows ("windows/<group>": counts, good, lam)
+        their standard errors, model-based and robust, the likelihood, the correlation matrix's smallest eigenvalue
+        ("eigen", "eigen_vector", "eigen_names", "determined", "weak") and, with "quasi", the variance given; "correlation" and "correlation_robust" datasets), each spot ("spots": hkl, branch, omega, group,
+        "rate" (counts / s) or "peak" (ADU), the prediction against the linear range, use, the fit's parameters, in
+        the frames' units) and the windows ("windows/<group>": counts, good, lam, in the frames' units)
     """
     import anri.io.imaged11 as io
     import anri.io.params as io_params
@@ -701,10 +814,11 @@ def stage_detector(
     from . import detector
 
     log, lines = recorder(log)
-    options = {"source": source, "parfile": parfile, "size": size, "knots": knots, "max_rate": max_rate,
+    options = {"source": source, "parfile": parfile, "size": size, "knots": knots, "likelihood": likelihood,
+               "max_rate": max_rate, "max_value": max_value, "variance": None if variance is None else list(variance),
                "frames": frames, "slow_frames": slow_frames, "pixels": pixels, "slow_pixels": slow_pixels,
                "max_spots": max_spots, "max_iter": max_iter, "one_convergence": one_convergence, "hold": hold,
-               "seed": seed}  # fmt: skip
+               "etacut": etacut, "edge": edge, "seed": seed}  # fmt: skip
     prov = read_provenance(source)
     if prov["stage"] != "rotation":
         msg = f"{source} is a {prov['stage']} file: give a single rotation's calibration (python -m anri.calib rotation)"
@@ -713,53 +827,102 @@ def stage_detector(
         msg = "give parfile (the detector's distortion, mask, sensor and max_rate) and size (the crystal's along the beam, um)"
         raise ValueError(msg)
     parfile = os.path.abspath(parfile)
-    ds = io.read_dataset(prov["resolved"]["dataset_file"])
+    rr = prov["resolved"]
+    ds = io.read_dataset(rr["dataset_file"])
     out = out or os.path.basename(source).replace("_rotation.h5", "") + "_detector.h5"
     check_out(out, [source, ds["masterfile"], parfile])
-    g = io_params.load_geometry(parfile, log=log)
+    # the geometry: the parameter file's, written from the rotation (its fitted pose and wavelength), on its goniometer
+    g = io_params.load_geometry(parfile, rr["instrument"], rr["omega"], rr["dty"], log=log)
+    _check_rotation_geometry(io_params.load(parfile)["tables"], source, parfile, g["detector"])
+    gonio, rot_gonio = g["gonio"], read_gonio(source)
+
+    def turns(gn: dict) -> tuple:  # the instrument and its offsets, but dty's: y0 is set below
+        return gn["instrument"]["text"], {k: float(v) for k, v in gn["offsets"].items() if k != gn["dty"]}
+
+    if turns(gonio) != turns(rot_gonio):
+        msg = f"{parfile}'s goniometer is not the rotation {source}'s: give the parameter file written from that rotation"
+        raise ValueError(msg)
     resp = g["response"]
     if resp.get("sensor") is None:
         msg = "the detector's sensor (absorption length, thickness) is needed: the fit cannot tell it from the crystal's length"
         raise ValueError(msg)
     rate_given = max_rate is not None
-    max_rate = io_params.given("max_rate", max_rate, resp, log)
+    quasi = likelihood == "quasi"
+    if likelihood not in ("poisson", "quasi"):
+        msg = f"likelihood {likelihood!r}: 'poisson' (a photon counter) or 'quasi' (an integrating detector's ADU)"
+        raise ValueError(msg)
+    if quasi and (variance is None or len(variance) != 2 or variance[0] <= 0):
+        msg = "give variance: the detector's ADU variance, slope (> 0, ADU) and intercept (ADU^2), V = a mu + b, measured"
+        raise ValueError(msg)
+    limit = io_params.given("max_value" if quasi else "max_rate", max_value if quasi else max_rate, resp, log)
+    ab = (float(variance[0]), float(variance[1])) if quasi and variance is not None else (1.0, 0.0)  # "poisson": as they are
     held = tuple(x.strip() for x in (hold or "").split(",") if x.strip())
     if set(held) - set(detector.HOLD) or (one_convergence and "convergence" in held):
         msg = (f"hold {hold!r}: comma-separated, of {sorted(detector.HOLD)}" if set(held) - set(detector.HOLD) else
                "one_convergence fits the convergence: it cannot be held too")  # fmt: skip
         raise ValueError(msg)
-    for h, key in (("bandwidth", "bandwidth"), ("convergence", "convergence"), ("psf", "psf"), ("psf", "psf_wing")):
+    halo = resp.get("fluorescence") is not None  # the sensor's K-fluorescence halo in place of the wing (det-halo)
+    blur = resp.get("psf_blur") is not None  # a phosphor's light spread by depth (det-blur), fitted from its start
+    aniso = resp.get("psf_core_slow") is not None  # a core wider along the slow axis (det-psf-slow), fitted from its start
+    for h, key in (("bandwidth", "bandwidth"), ("convergence", "convergence"), ("psf", "psf"),
+                   ("psf", "psf_halo" if halo else "psf_wing")):  # fmt: skip
         if h in held and resp.get(key) is None:
             msg = f"hold {h}: the parameter file has no {key} to hold"
             raise ValueError(msg)
+    # a box beam lights the whole crystal: a box of fitted edges, not a chord (det-box); its convergence, the source's
+    # angular size, moves no spot measurably, so it is held (the optics table's, else detector.BOX_CONVERGENCE)
+    box = resp.get("profile") == "box"
+    if box and one_convergence:
+        msg = "a box beam holds the convergence (det-box): one_convergence does not apply"
+        raise ValueError(msg)
+    if "shape" in held and not box:
+        msg = "hold shape: a box crystal's covariance ([beam] profile = \"box\"); a chord along the beam is fitted"
+        raise ValueError(msg)
+    if "length" in held and box:
+        msg = "hold length: a chord's; a box crystal's size is always held at size (det-box-cov)"
+        raise ValueError(msg)
+    if box and resp.get("size") is None:
+        msg = "a box beam needs its size ([beam] size, (h, v) um): the stage checks the crystal is wholly inside it"
+        raise ValueError(msg)
+    if box and "convergence" not in held:
+        held = (*held, "convergence")
+        log("a box beam: the crystal one source with its covariance (det-box-cov), the convergence held at "
+            + (f"the optics table's {resp['convergence']}" if resp.get("convergence") else
+               f"{detector.BOX_CONVERGENCE:g} rad, the source's angular size"))  # fmt: skip
     files = io_params.detector_files(g)
     with h5py.File(source, "r") as h:
-        pars = {k: float(v) for k, v in h["geometry"].attrs.items() if k != "lattice_scale"}
         if len(h["ubi"]) != 1:
             msg = f"{source} holds {len(h['ubi'])} grains: the detector stage takes one crystal"
             raise ValueError(msg)
         ubi, centre = h["ubi"][0], h["t"][0]
         m = {k: h[f"matched/{k}"][()] for k in ("hkl", "branch", "sc", "fc", "omega", "dty")}
-    gonio = read_gonio(source)
     dty = float(np.median(m["dty"]))
     ell, thick = resp["sensor"]
-    geom = io.geom_from_pars(pars, gonio, 0.0, 0.0, 0.0, 0.0, 1e4, 1.0, sensor=(1 / ell, thick))
+    # y0: the parameter file's (params writes the rotation's there; another moves the pose with the beam,
+    # par-beam-move), else the rotation's (cal-rot-y0)
+    y0 = float(g["y0"]) if g["y0"] is not None else float(prov["resolved"].get("y0", 0.0))
+    geom = io.geom_from_pars(g["pars"], gonio, y0, 0.0, 0.0, 0.0, 1e4, 1.0, sensor=(1 / ell, thick))
     if files["spatial"] is not None:
         geom["spatial"] = files["spatial"]
     scan = ds["scans"][0]
     omega = np.asarray(ds["omega"][0], float)
-    if not np.all(np.diff(omega) > 0):
-        msg = "the rotation's frames must turn omega one way, increasing"
-        raise ValueError(msg)
-    step = float(np.median(np.diff(omega)))
-    row = make_row(omega, np.full_like(omega, dty))
+    # each frame's own range where recorded (a CCD's readout, interlaced scans), moved on by a shutter's delay
+    ranges = io.read_omega_ranges(ds, delay=resp.get("shutter_delay"))
+    if resp.get("shutter_delay"):
+        log(f"frames' ranges moved on by the shutter's delay, {resp['shutter_delay'] * 1e3:.3g} ms (ps-shutter)")
+    row = make_row(omega, np.full_like(omega, dty), omega_range=None if ranges is None else ranges[0])
+    om_sorted, order = np.asarray(row["omega_sorted"]), np.asarray(row["order"])
+    step = float(np.median(np.diff(np.asarray(row["omega_edges"]))))  # the cells' width, for slow spots
+    swept = float(np.median(np.asarray(row["omega_hi"]) - np.asarray(row["omega_lo"])))  # omega a frame exposed
     with h5py.File(ds["masterfile"], "r") as h:
         det_name = ds["detector"] or "eiger"
-        exposure = float(h[f"{scan.partition('::[')[0]}/instrument/{det_name}/acq_parameters/acq_expo_time"][()])
+        exposure = None if quasi else float(  # the rate's time: a photon counter's only
+            h[f"{scan.partition('::[')[0]}/instrument/{det_name}/acq_parameters/acq_expo_time"][()])
         det_shape = tuple(h[f"{scan.partition('::[')[0]}/measurement/{det_name}"].shape[1:])
-    # the detector's max_rate is a continuous beam's: a pixel counts at most once per bunch in a pulsed fill mode
+    # the detector's max_rate is a continuous beam's: a pixel counts at most once per bunch in a pulsed fill mode (a
+    # photon counter's; an integrating detector's max_value is per frame, whatever the fill)
     fill = bliss.filling_mode(ds["masterfile"], scan)
-    if detector.quasi_continuous(fill) is not True:
+    if not quasi and detector.quasi_continuous(fill) is not True:
         what = (f"the ring's filling mode {fill!r} is not quasi-continuous" if detector.quasi_continuous(fill) is False
                 else f"the ring's filling mode ({fill!r}) is not known to be quasi-continuous")  # fmt: skip
         if not rate_given:
@@ -768,12 +931,48 @@ def stage_detector(
             raise ValueError(msg)
         log(f"{what}: max_rate {max_rate:.3g} counts/s as given")
     good_px = io.read_mask(files["mask"]) if files["mask"] else np.ones(det_shape, bool)
-    # starts: the parameter file's values where it has them
-    conv = resp.get("convergence") or (6e-5, 6e-5)
+    # starts: the parameter file's values where it has them, else a photon counter's (the Eiger's); an integrating
+    # detector's light spreads over ~1 pixel or more (its phosphor), from which a start of 0.15 pixel stalls
+    if quasi and not resp.get("psf"):
+        msg = (f"give the point spread's start in the parameter file ([detector.{g['detector']}.psf] core, wing, "
+               "fraction): an integrating detector's light spread is its phosphor's, not a photon counter's 0.15 pixel")
+        raise ValueError(msg)
+    for key, default in (("bandwidth", "1e-3 FWHM"), ("convergence", "(6e-5, 6e-5) rad"), ("psf", "0.15 px"),
+                         ("psf_halo", "0.3") if halo else ("psf_wing", "(0.1, 1.3 px)")):  # fmt: skip
+        if not resp.get(key) and not (box and key == "convergence"):  # a box beam's: logged above
+            log(f"start: no {key} in the parameter file, {default}")
+    conv = resp.get("convergence") or ((detector.BOX_CONVERGENCE,) * 2 if box else (6e-5, 6e-5))
     psf_w = resp.get("psf_wing") or (0.1, 1.3)
     start = {"bandwidth": (resp.get("bandwidth") or 1e-3) / 2.3548, "ky": conv[0], "kz": conv[1],
              "core": resp.get("psf") or 0.15, "wing": psf_w[1], "fraction": psf_w[0],
-             "length": float(size)}  # fmt: skip
+             "length": float(size), "blur": resp.get("psf_blur") or 1.0,
+             **({"core_slow": resp["psf_core_slow"]} if aniso else {})}  # fmt: skip
+    halo_mix, halo_resolved = None, {}
+    if halo:  # the halo's kernel from the sensor (det-halo), as Gaussians the renderer draws (det-psf-mix)
+        if not quasi and resp.get("threshold") is None:
+            msg = "a photon counter's halo needs its lower threshold (the detector's threshold): it decides what counts"
+            raise ValueError(msg)
+        from anri.fwd import response
+
+        hal = response.sensor_halo(resp, io_params.HC / g["pars"]["wavelength"], (g["pars"]["y_size"], g["pars"]["z_size"]),
+                                   None if quasi else resp["threshold"])  # fmt: skip
+        if hal is None:  # halo is set by the sensor's fluorescence lines, so sensor_halo has them
+            msg = "the sensor's fluorescence lines are needed for its halo"
+            raise ValueError(msg)
+        a_h, s_h, err_h = hal["shares"], hal["sds"], hal["error"]
+        halo_mix = (a_h, s_h)
+        halo_resolved = {"halo_lines": [list(x) for x in hal["lines"]], "halo_error": err_h}
+        start["fraction"] = resp.get("psf_halo") or 0.3
+        log(f"the sensor's K-fluorescence halo (det-halo): {len(hal['lines'])} lines in {thick:g} um, primary "
+            f"absorption length {ell:g} um, " + ("by their energy" if quasi else f"counted above {resp['threshold']:g} keV")
+            + f"; as {len(a_h)} Gaussians of sd {np.round(s_h, 2).tolist()} px holding {np.round(a_h, 3).tolist()} "
+            f"(encircled energy within {err_h:.2g}), each convolved with the core")  # fmt: skip
+    if box:
+        log(f"the crystal's size held at {float(size):g} um (the edge of the cube of its volume), its covariance's "
+            "shape " + ("held: a cube's" if "shape" in held else "fitted where it turns with omega") + "; its vertical "
+            "variance and horizontal mean are held at a cube's (det-box-determines), so the cores fitted are conditional"
+            f": a crystal of horizontal size a_h moves the core's variance by ({float(size):g}^2 - a_h^2) / 12 p^2, one "
+            "of vertical size a_v the slow core's by as much in a_v (det-box-cov)")
     # the spots: raw pixel and frame of each matched peak, slow or fast by its predicted omega spread
     import jax
     import jax.numpy as jnp
@@ -785,7 +984,7 @@ def stage_detector(
         raw = np.asarray(undistort(jnp.asarray(np.stack([m["sc"], m["fc"]], 1)), *map(jnp.asarray, geom["spatial"])))
     else:
         raw = np.stack([m["sc"], m["fc"]], 1)
-    fr = np.clip(np.searchsorted(omega, m["omega"]), 0, len(omega) - 1)
+    fr = np.clip(np.searchsorted(om_sorted, m["omega"]), 0, len(omega) - 1)  # in omega order
     sig_om = detector.omega_spread(ubi, centre, m["hkl"], m["branch"], geom, dty, start["bandwidth"], start["ky"],
                                    start["kz"])  # fmt: skip
     slow = sig_om > step / 2
@@ -795,11 +994,33 @@ def stage_detector(
         dfr = np.abs(fr - fr[k]) <= np.where(slow, slow_frames, frames) // 2 + np.where(slow[k], slow_frames, frames) // 2
         dpx = np.max(np.abs(raw - raw[k]), 1) <= half + half[k]
         near[k] = np.sum(dfr & dpx) > 1
+    axial = np.zeros(len(fr), bool)  # near the rotation axis: |sin eta| at or below etacut, not fitted
+    if etacut is not None:
+        axial = _axial(m["sc"], m["fc"], g["pars"], etacut)
+        log(f"etacut {etacut:g}: {int(np.sum(axial))} matched peaks with |sin eta| at or below it not fitted")
+    at_edge = np.zeros(len(fr), bool)
+    if edge is not None:  # crossing at a frame's edge or in a gap: only its omega profile's tail recorded, not fitted
+        om_pred = detector.omega_centre(ubi, centre, m["hkl"], m["branch"], geom, dty)
+        d_edge = detector.edge_distance(om_pred, np.asarray(row["omega_lo"]), np.asarray(row["omega_hi"]))
+        at_edge = ~slow & (d_edge < edge)
+        off = np.median(np.abs((om_pred - m["omega"] + 180.0) % 360.0 - 180.0))  # the prediction is the frames' omega
+        log(f"edge {edge:g} deg: {int(np.sum(at_edge))} matched peaks crossing within it of a frame's exposed edge "
+            f"({int(np.sum(~slow & (d_edge < 0)))} in a gap between frames) not fitted; predicted omega within "
+            f"{off:.2g} deg of the matched peaks' (median)")
     rng = np.random.default_rng(seed)
-    pick_slow = np.flatnonzero(slow & ~near)
-    fast = np.flatnonzero(~slow & ~near)
+    pick_slow = np.flatnonzero(slow & ~near & ~axial)
+    fast = np.flatnonzero(~slow & ~near & ~axial & ~at_edge)
     pick_fast = np.sort(rng.permutation(fast)[: max(max_spots - len(pick_slow), 0)])
     log(f"{len(m['hkl'])} matched peaks: {np.sum(near)} not isolated; fitting {len(pick_slow)} slow and {len(pick_fast)} fast")
+    taper = resp.get("taper")  # a fibre-optic taper's spread across the field (det-taper), held: each spot's shares
+    tapered = np.zeros((len(raw), 0))
+    if taper:
+        from anri.fwd import response
+
+        tapered = response.taper_shares(taper, raw)  # at each matched peak's raw pixel
+        picked = tapered[np.r_[pick_fast, pick_slow]].sum(1)
+        log(f"a taper's spread (det-taper): Gaussians of sd {list(taper['widths'])} px about (slow, fast) "
+            f"{list(taper['centre'])}, the fitted spots' summed shares {picked.min():.3f} to {picked.max():.3f}")
     groups, names = [], []
     for name, ix, F, S in (("fast", pick_fast, frames, pixels), ("slow", pick_slow, slow_frames, slow_pixels)):
         if len(ix) == 0:
@@ -807,77 +1028,128 @@ def stage_detector(
         first = fr[ix] - F // 2
         r0 = np.round(raw[ix, 0]).astype(int) - S // 2
         c0 = np.round(raw[ix, 1]).astype(int) - S // 2
-        cnt = io.read_raw_windows(ds["masterfile"], scan, first, r0, c0, (F, S, S), det_name)
-        good = cnt >= 0
+        cnt = io.read_raw_windows(ds["masterfile"], scan, first, r0, c0, (F, S, S), det_name, order=order)
+        good = np.isfinite(cnt) & (np.nan_to_num(cnt) < limit) if quasi else np.isfinite(cnt)  # a ceiling: censored
         for k in range(len(ix)):
             rs = np.clip(np.arange(r0[k], r0[k] + S), 0, det_shape[0] - 1)
             cs = np.clip(np.arange(c0[k], c0[k] + S), 0, det_shape[1] - 1)
             good[k] &= good_px[np.ix_(rs, cs)][None]
-        # the origins in the row's sorted order (omega increasing: the file's)
-        groups.append({"counts": np.clip(cnt, 0, None).astype(float), "good": good, "hkl": m["hkl"][ix],
+        # the origins in the row's sorted order (omega increasing), the frames read through "order"
+        groups.append({"counts": np.nan_to_num(cnt), "good": good, "hkl": m["hkl"][ix],
                        "branch": m["branch"][ix], "omega": m["omega"][ix],
                        "origin": (first, np.repeat(r0[:, None], F, 1), np.repeat(c0[:, None], F, 1)),
-                       "index": ix})  # fmt: skip
+                       "index": ix, **({"taper": tapered[ix]} if taper else {})})  # fmt: skip
         names.append(name)
         log(f"{name}: {len(ix)} windows of {F} frames x {S} x {S} pixels read")
     crystal = {"ubi": ubi, "centre": centre, "dty": dty}
 
-    def fit(use: list | None, label: str) -> dict:
-        gr = [{**x, "use": None if use is None else u} for x, u in zip(groups, use or [None] * len(groups))]
-        log(label)
-        return detector.fit_spots(gr, crystal, geom, row, det_shape, start, knots, max_iter, one_convergence, held,
-                                  log)  # fmt: skip
+    def fit(use: list | None, label: str, ab: tuple) -> dict:
+        """Fit (in photon-equivalent counts with "quasi", the variance held: det-quasi)."""
+        gr = [{**x, "use": None if use is None else u, "counts": detector.quasi_counts(x["counts"], *ab)}
+              for x, u in zip(groups, use or [None] * len(groups))]  # fmt: skip
+        log(label + (f" (variance {ab[0]:.4g} mu + {ab[1]:.4g} ADU^2)" if quasi else ""))
+        r = detector.fit_spots(gr, crystal, geom, row, det_shape, start, knots, max_iter, one_convergence, held, log,
+                               box=box, halo=halo_mix, blur=blur, slow=aniso,
+                               taper=None if not taper else np.asarray(taper["widths"]))  # fmt: skip
+        r["variance"] = ab
+        if quasi:  # back to ADU: the model, each spot's intensity (per unit of the rendered shape) and background
+            for x in r["groups"]:
+                x["lam"] = detector.adu(x["lam"], *ab)
+                x["spots"][:, 0] *= ab[0]
+                x["spots"][:, 1] = detector.adu(x["spots"][:, 1], *ab)
+        return r
 
-    all_fit = fit(None, "every spot")
+    all_fit = fit(None, "every spot", ab)
     rates = []
     for gr, res in zip(groups, all_fit["groups"]):
+        if quasi:  # each spot's predicted brightest cell (ADU), background included
+            rates.append(np.nanmax(res["lam"].reshape(len(res["lam"]), -1), 1))
+            continue
         s_om = detector.omega_spread(ubi, centre, gr["hkl"], gr["branch"], geom, dty, all_fit["bandwidth"],
                                      all_fit["ky"], all_fit["kz"])  # fmt: skip
-        rates.append(detector.peak_rate(res["lam"], res["spots"][:, 1], s_om, exposure, step))
-    cut = [detector.below_rate(r, max_rate) for r in rates]
+        rates.append(detector.peak_rate(res["lam"], res["spots"][:, 1], s_om, float(exposure or 0.0), swept))
+    cut = [detector.below_rate(r, limit) for r in rates]
     use = [u for u, _ in cut]
     no_rate = sum(int(n.sum()) for _, n in cut)
     # each spot the model leaves dark, on its own: its intensity is free to run away (the rendered shape misses its
-    # window: the start's path length, or an omega offset), and its data may be among the brightest
+    # window: a matched peak far from its prediction, or a start's path length), and its data may be among the brightest
     for name, gr, res_g, (_, none) in zip(names, groups, all_fit["groups"], cut):
         for k in np.flatnonzero(none):
             data_px = np.max(np.where(gr["good"][k], gr["counts"][k], 0.0))
             model_px = np.nanmax(res_g["lam"][k] - res_g["spots"][k, 1])
             log(f"{name} spot {int(gr['index'][k])} hkl {tuple(int(x) for x in gr['hkl'][k])} at omega "
-                f"{float(gr['omega'][k]):.2f}: no rate prediction, the model's brightest cell {model_px:.3g} above its "
-                f"background, intensity {res_g['spots'][k, 0]:.3g}; brightest data pixel {data_px:.0f} counts in a "
-                "frame")  # fmt: skip
-    log(f"predicted peak rates: {sum(int(u.sum()) for u in use)} of {sum(len(u) for u in use)} spots below "
-        f"{max_rate:.3g} counts/s; {no_rate} left out with no prediction (their model leaves the window dark)")  # fmt: skip
-    res = fit(use, "below max_rate")
+                f"{float(gr['omega'][k]):.2f}: no {'brightest-cell' if quasi else 'rate'} prediction, the model's "
+                f"brightest cell {model_px:.3g} above its background, intensity {res_g['spots'][k, 0]:.3g}; brightest "
+                f"data pixel {data_px:.0f} {'ADU' if quasi else 'counts'} in a frame")  # fmt: skip
+    log(f"predicted {'brightest cells' if quasi else 'peak rates'}: {sum(int(u.sum()) for u in use)} of "
+        f"{sum(len(u) for u in use)} spots below {limit:.3g} {'ADU' if quasi else 'counts/s'}; {no_rate} left out "
+        "with no prediction (their model leaves the window dark)")  # fmt: skip
+    res = fit(use, "below max_value" if quasi else "below max_rate", ab)
+    box_resolved = {}
+    if box:  # the model holds while the beam's flat top holds the whole crystal at every spot's omega (det-box)
+        om_all = np.concatenate([np.asarray(x["omega"]) for x in groups])
+        reach = detector.box_reach(centre, res["edges"], om_all, geom["frame"], dty).max(0)
+        top = (np.asarray(resp["size"]) - (resp.get("fwhm") or 0.0)) / 2
+        log(f"the crystal reaches {reach[0]:.1f} um across the beam horizontally and {reach[1]:.1f} um vertically, "
+            f"the beam's flat top {top[0]:.1f} and {top[1]:.1f} um"
+            + ("" if np.all(reach <= top) else ": WARNING: beyond it, the model (a crystal wholly lit) does not hold"))
+        box_resolved = {"box_reach": [float(x) for x in reach], "beam_size": list(resp["size"])}
     resolved = {"dataset_file": prov["resolved"]["dataset_file"], "masterfile": ds["masterfile"], "scan": scan,
                 "parfile": parfile, "detector": g["detector"], "detector_mask": files["mask"],
-                "spatial_correction": files["spatial_source"], "sensor": list(resp["sensor"]), "max_rate": max_rate,
-                "exposure": exposure, "step": step, "dty": dty, "start": start, "hold": list(held), "filling_mode": fill,
-                "optics": resp.get("optics")}  # fmt: skip
+                "spatial_correction": files["spatial_source"], "sensor": list(resp["sensor"]),
+                ("max_value" if quasi else "max_rate"): limit,
+                "exposure": exposure, "step": step, "swept": swept, "frame_ranges": ranges is not None, "dty": dty,
+                "shutter_delay": resp.get("shutter_delay"), "axial_left_out": int(np.sum(axial)),
+                "edge_left_out": int(np.sum(at_edge)),
+                "start": start, "hold": list(held), "filling_mode": fill, "optics": resp.get("optics"), "box": box,
+                **box_resolved,
+                **halo_resolved, **{f"taper_{k}": v for k, v in (taper or {}).items()}}  # fmt: skip
+    shared = ("bandwidth", "ky", "kz", *detector.psf_names(halo, blur, aniso), *(("shape",) if box else ("length",)))
     with h5py.File(out, "w") as hf:
         write_provenance(hf, "detector", source, options, resolved, command)
         for name, r in (("fit", res), ("fit_all", all_fit)):
             gg = hf.create_group(name)
-            for k in detector.SHARED:
-                gg.attrs[k], gg.attrs[k + "_se"] = r[k], r[k + "_se"]
-            gg.attrs["knots"] = r["knots"]
+            for k in shared:
+                gg.attrs[k], gg.attrs[k + "_se"], gg.attrs[k + "_se_robust"] = r[k], r[k + "_se"], r[k + "_se_robust"]
+            gg.attrs["names"] = detector.shared_names(box, halo, 1 if box else len(r["knots"]), blur, aniso)  # correlation's order
+            if box:
+                gg.attrs["size"], gg.attrs["cov"], gg.attrs["edges"] = r["size"], r["cov"], r["edges"]
+            else:
+                gg.attrs["knots"] = r["knots"]
+            if halo:
+                gg.attrs["halo_share"], gg.attrs["halo_sd"] = r["halo"]
+            if quasi:
+                gg.attrs["variance"] = r["variance"]  # given, held
             gg.attrs["nll"], gg.attrs["n_spots"], gg.attrs["converged"] = r["nll"], r["n_spots"], r["converged"]
-            gg["correlation"] = r["correlation"]
+            gg.attrs["stop"], gg.attrs["decrement"], gg.attrs["rounding"] = r["stop"], r["decrement"], r["rounding"]
+            gg.attrs["decrement_all"] = r["decrement_all"]
+            gg.attrs["step_left"] = np.array(list(r["step_left"].values()))  # standard errors, in the order of names
+            gg.attrs["eigen"], gg.attrs["determined"], gg.attrs["weak"] = r["eigen"], r["determined"], r["weak"]
+            gg.attrs["eigen_names"] = list(r["eigen_vector"])  # the fitted parameters
+            gg.attrs["eigen_vector"] = np.array(list(r["eigen_vector"].values()))
+            gg["correlation"], gg["correlation_robust"] = r["correlation"], r["correlation_robust"]
         for name, gr, a, b, rate, u in zip(names, groups, all_fit["groups"], res["groups"], rates, use):
             sg = hf.create_group(f"spots/{name}")
             for k in ("hkl", "branch", "omega", "index"):
                 sg[k] = gr[k]
-            sg["rate"], sg["use"], sg["params"], sg["params_all"] = rate, u, b["spots"], a["spots"]
+            sg["peak" if quasi else "rate"], sg["use"], sg["params"], sg["params_all"] = rate, u, b["spots"], a["spots"]
+            if taper:
+                sg["taper"] = gr["taper"]  # each spot's shares on the taper's Gaussians (det-taper)
             wg = hf.create_group(f"windows/{name}")
             wg["counts"] = gr["counts"].astype(np.float32)
             wg["good"] = gr["good"]
             wg["lam"] = np.where(np.isfinite(b["lam"]), b["lam"], a["lam"]).astype(np.float32)
-    write_results(out, {**{k: res[k] for k in detector.SHARED}, **{f"{k}_se": res[f"{k}_se"] for k in detector.SHARED},
+    write_results(out, {**{k: res[k] for k in shared}, **{f"{k}_se": res[f"{k}_se"] for k in shared},
+                        **{f"{k}_se_robust": res[f"{k}_se_robust"] for k in shared},
                         "bandwidth_fwhm": 2.3548 * res["bandwidth"], "n_spots": res["n_spots"],
-                        "n_spots_all": all_fit["n_spots"], "n_no_rate": no_rate})  # fmt: skip
+                        "n_spots_all": all_fit["n_spots"], "n_no_rate": no_rate,
+                        "eigen": res["eigen"], "determined": res["determined"],
+                        **({"variance": list(res["variance"])} if quasi else {})})  # fmt: skip
     log(f"bandwidth {2.3548 * res['bandwidth']:.3g} FWHM; convergence ({res['ky']:.3g}, {res['kz']:.3g}) rad; point "
-        f"spread core {res['core']:.3f} px, wing {res['wing']:.3f} px holding {res['fraction']:.3f} -> {out}")  # fmt: skip
+        f"spread core {res['core']:.3f} px, " + (f"slow {res['core_slow']:.3f} px, " if aniso else "")
+        + (f"blur {res['blur']:.3f} px, " if blur else "") + (f"halo holding {res['fraction']:.3f}" if halo else
+                                                    f"wing {res['wing']:.3f} px holding {res['fraction']:.3f}")
+        + f" -> {out}")  # fmt: skip
     write_log(out, lines)
     return out
 
@@ -887,16 +1159,28 @@ def write_pars(calib_file: str, folder: str) -> str:
 
     ImageD11's ``geometry.par``, ``<phase>.par`` and ``pars.json``, and, where the phase came from a CIF, the CIF to
     index with next, ``<phase>.cif``: the phase's structure (from the CIF's text recorded in the provenance) with its
-    lattice scaled by the fitted lattice scale, if it was free (:func:`anri.io.phases.write_cif`). ``pars.json``
-    names the calibration file, so that the indexer's histogram stage, given it, records the calibration as its
-    source (:func:`anri.io.imaged11.write_pars`). Returns the path of ``pars.json``.
+    lattice scaled by the fitted lattice scale, if it was free (:func:`anri.io.phases.write_cif`). The geometry is
+    converted by :func:`anri.io.imaged11.export_pars` (lengths in micrometres), with the wedge of the calibration's
+    rotation axis (its goniometer's; none for a ring fit). ``pars.json`` names the calibration file, so that the
+    indexer's histogram stage, given it, records the calibration as its source (:func:`anri.io.imaged11.write_pars`).
+    Returns the path of ``pars.json``.
     """
     import anri.io.imaged11 as io
+    from anri.geom.instrument import gonio_frame
+    from anri.io import params
+    from anri.maths.utils import float64
 
     r = read_provenance(calib_file)["resolved"]
+    geo = read_geometry(calib_file)
+    tables = geo["tables"]
     with h5py.File(calib_file, "r") as h:
-        geometry = {k: (v.item() if hasattr(v, "item") else v) for k, v in h["geometry"].attrs.items()}
-    scale = float(geometry.pop("lattice_scale"))
+        turns = "gonio" in h
+    if turns:  # the axis in anri's lab: ImageD11's wedge
+        with float64():
+            direction = np.asarray(gonio_frame(read_gonio(calib_file))["R_L"], np.float64)[:, 2]
+        tables = {**tables, "gonio": {"axis": {"direction": params.quantity(direction, "1")}}}
+    geometry = io.export_pars(tables, geo["detector"], "um")
+    scale = geo["lattice_scale"]
     a = np.asarray(r["lattice"], float) * np.r_[scale, scale, scale, 1.0, 1.0, 1.0]
     name = r["phase"]
     path = io.write_pars(folder, geometry, {name: io.cell_from_lattice(a, int(r["space_group"]))}, source=calib_file)
@@ -947,12 +1231,13 @@ def write_params(calib_file: str, path: str, detector: str | None = None, optics
     group before (or, for a group new to it, the last of its files with a quantity of that tier), named after it and
     the calibration, next to it; or, with no such file, ``<path>_<tier>.toml``. Each group records its partners (the
     fit's other groups) and what the fit held, with the fit (or the value) each came from in the calibration's
-    parameter file. ``path`` is based on that file and the variants, to use at once; started from ImageD11's files it
-    holds their whole geometry but the groups. A free lattice scale is written as a CIF beside it (:func:`write_pars`),
-    named in ``[phases]``.
+    parameter file. ``path`` is based on that file and the variants, to use at once. A free lattice scale is written as
+    a CIF beside it (:func:`write_pars`), named in ``[phases]``.
 
     - A ring, scan or rotation fit (:func:`stage_rings`, :func:`stage_fit`, :func:`stage_rotation`): the detector's
       pose (whole, if any of it was free) to the setup, the wavelength (if free) to the beam.
+    - An index fit (:func:`anri.index.stages.stage_fit`) whose y0 was measured: minus it, as the ``dty`` stage's offset,
+      to the block (:ref:`theory_indexing`, "The rotation axis and the sample's drift"); a y0 given or read is refused.
     - A detector fit (:func:`stage_detector`): the bandwidth to the beam, the convergence to the optics, the ``psf`` to
       the detector at the energy, each unless held. Its geometry is its rotation's, which must be in its parameter file
       (written from that rotation by this function): refused otherwise.
@@ -964,7 +1249,7 @@ def write_params(calib_file: str, path: str, detector: str | None = None, optics
     path
         The parameter file to write (``.toml``); refused if it, or a variant, exists
     detector
-        The detector's name: by default the start's (an anri parameter file's), needed for ImageD11's
+        The detector's name: by default the start's
     optics
         The optics table's name, for a detector fit's convergence: by default the start's only one
 
@@ -977,27 +1262,35 @@ def write_params(calib_file: str, path: str, detector: str | None = None, optics
 
     prov = read_provenance(calib_file)
     r = prov["resolved"]
-    start = str(r["parfile"])
-    anri_start = start.endswith(".toml")
-    loaded = params.load(start) if anri_start else {"tables": {}, "origins": {}, "files": []}
+    hist = upstream(calib_file, "histogram") if prov["stage"] == "fit" else None  # an index fit: its histogram's file
+    start = str(read_provenance(hist)["resolved"]["parfile"] if hist else r["parfile"])
+    if not start.endswith(".toml"):  # every stage reads anri parameter files now
+        refuse_old(calib_file, prov["stage"], f"started from ImageD11's {start}")
+    loaded = params.load(start)
     if prov["stage"] == "detector":
         groups, held, own_tables = _response_groups(calib_file, prov, loaded["tables"], detector, optics)
+    elif hist is not None:
+        groups, held, own_tables = _axis_groups(calib_file, prov, hist)
     else:
         groups, held, own_tables = _geometry_groups(calib_file, prov, loaded["tables"], detector,
                                                      os.path.dirname(os.path.abspath(path)))  # fmt: skip
     if not groups:
         msg = f"{calib_file} freed nothing: no group to write"
         raise ValueError(msg)
-    look = loaded["tables"] if anri_start else own_tables  # where the held values came from
+    look = loaded["tables"]  # where the held values came from
     fid = prov["id"]
     names = {g["name"]: [f"{g['name']}.{q}" for q in g["quantities"]] for g in groups}
     own = {q: fid for qs in names.values() for q in qs}
     record_held = {}
     for q in held:
-        ref = params.held_record(look, q, own)
+        ref = params.held_record(own_tables, q, own)  # the file written first: it overrides the start
+        ref = params.held_record(look, q, own) if ref is None else ref
         if ref is None:
             msg = f"{calib_file} held {q}, which {start} does not have"
             raise ValueError(msg)
+        if q.startswith("gonio.offsets.") and isinstance(ref, str):  # a fit's or measured offset: its value is the
+            got = params.value_of(own_tables, q) or params.value_of(look, q)  # pose's reference (par-beam-move)
+            ref = {k: v for k, v in got.items() if k in ("value", "unit", "source")}
         record_held[q] = ref
     # each group's tier, and the file of that tier it replaces
     order = [f for f, _ in loaded["files"]]
@@ -1037,7 +1330,8 @@ def write_params(calib_file: str, path: str, detector: str | None = None, optics
             partners = [q for n, qs in names.items() if n != g["name"] for q in qs]
             # a number of a partner's list is the partner's to record: its group holds it
             mine = {q: ref for q, ref in record_held.items() if q.split("[")[0] not in partners}
-            body = {"group": {**record, "partners": partners, "held": mine}, **g["quantities"]}
+            body = {"group": {**record, "quantities": list(g["quantities"]), "partners": partners, "held": mine},
+                    **g["quantities"]}  # fmt: skip
             if g.get("correlation") is not None:
                 body["correlation"] = g["correlation"]
             node = tables
@@ -1051,7 +1345,7 @@ def write_params(calib_file: str, path: str, detector: str | None = None, optics
         with open(p["out"], "w", encoding="utf-8") as f:
             f.write(params.dumps_tables(params.relative(tables, folder), head))
     folder = os.path.dirname(os.path.abspath(path))
-    bases = ([start] if anri_start else []) + [p["out"] for p in plans]
+    bases = [start] + [p["out"] for p in plans]
     head = (f"# written by anri from the calibration {os.path.abspath(calib_file)}: its groups in their tiers' files"
             "\nbase = [" + ", ".join(_toml_str(os.path.relpath(b, folder)) for b in bases) + "]")  # fmt: skip
     with open(path, "w", encoding="utf-8") as f:
@@ -1069,48 +1363,34 @@ def _toml_str(s: str) -> str:
 def _geometry_groups(calib_file: str, prov: dict, start: dict, detector: str | None, folder: str) -> tuple:
     """Return a ring, scan or rotation fit's groups, what it held, and the tables ``path`` holds itself (:func:`write_params`).
 
-    A free lattice scale's CIF is written in folder.
+    The fitted pose and wavelength are the calibration's tables (:func:`read_geometry`). A free lattice scale's CIF is
+    written in folder.
     """
-    import anri.io.imaged11 as io
-    from anri.geom import instrument as instrument_mod
     from anri.io import params
 
     r = prov["resolved"]
+    geo = read_geometry(calib_file)
     with h5py.File(calib_file, "r") as h:
-        geometry = {k: (v.item() if hasattr(v, "item") else v) for k, v in h["geometry"].attrs.items()}
         free = [x.decode() for x in h["free"][()]]
         cov = np.asarray(h["cov"][()], np.float64)
-    parfile = str(r["parfile"])
-    anri_start = parfile.endswith(".toml")
-    if anri_start:
-        detector = detector or params.detector(start)[0]
-    if detector is None:
-        msg = f"the calibration started from ImageD11's {parfile}: give the detector's name"
-        raise ValueError(msg)
-    # the detector in anri's lab: a ring fit keeps ImageD11's chi (in its tilt_x here), a scan's fit has none
-    imported = io.import_pars(geometry, "um", detector)
-    det = imported["detector"][detector]
+    detector = detector or params.detector(start)[0]
+    det = geo["tables"]["detector"][geo["detector"]]
     own: dict = {}
-    if not anri_start:  # ImageD11's: the whole geometry, but the groups (below)
-        own = {"beam": dict(imported["beam"]), "detector": {detector: {k: v for k, v in det.items() if k != "pose"}}}
-        if prov["stage"] == "calib":  # the scan's goniometer, from its histogram stage
-            hist = next(f for f in chain(calib_file) if read_provenance(f)["stage"] == "histogram")
-            o = read_provenance(hist)["options"]
-            gonio = read_gonio(calib_file)
-            inst = gonio["instrument"]
-            offsets = {k: params.quantity(v, "deg" if inst["stages"][instrument_mod.index(inst, k)]["kind"] == "rotation"
-                                          else "um", "imported") for k, v in gonio["offsets"].items()}  # fmt: skip
-            offsets[gonio["dty"]] = params.quantity(-float(r["y0"]), "um", "imported")
-            name = o["instrument"] if o["instrument"] in instrument_mod.INSTRUMENTS else os.path.abspath(o["instrument"])
-            own["gonio"] = {"instrument": name, "omega": gonio["omega"], "dty": gonio["dty"], "offsets": offsets}
     sig = np.sqrt(np.diag(cov))
     pose_name = f"detector.{detector}.pose"
     full = {k: ("beam.wavelength" if t == "beam" else f"{pose_name}.{q}") + ("" if i is None else f"[{i}]")
             for k, (t, q, i) in _FREE_AT.items()}  # fmt: skip
     held = [full[k] for k in _FREE_AT if k not in free]
+    if r.get("y0") is not None and prov["stage"] in ("calib", "rotation"):  # the pose fitted at y0: held with it
+        q = f"gonio.offsets.{read_gonio(calib_file)['dty']}"
+        held.append(q)
+        given = params.held_record(start, q)
+        if not (isinstance(given, dict) and float(params.value_in(given, "um")) == -float(r["y0"])):  # not in the chain
+            offsets = own.setdefault("gonio", {}).setdefault("offsets", {})
+            offsets.setdefault(q.rsplit(".", 1)[1], params.quantity(-float(r["y0"]), "um", "set"))
     groups = []
     for t, name, qs in (("pose", pose_name, det["pose"]),
-                        ("beam", "beam", {"wavelength": params.quantity(float(geometry["wavelength"]), "angstrom")})):  # fmt: skip
+                        ("beam", "beam", {"wavelength": geo["tables"]["beam"]["wavelength"]})):  # fmt: skip
         if not any(k in free for k, at in _FREE_AT.items() if at[0] == t):
             continue
         qs = {k: {**q, "source": "fitted"} for k, q in qs.items()}
@@ -1124,17 +1404,67 @@ def _geometry_groups(calib_file: str, prov: dict, start: dict, detector: str | N
         idx = [free.index(k) for k in order]
         groups.append({"name": name, "quantities": qs,
                        "correlation": params.correlation(cov[np.ix_(idx, idx)])[1].tolist()})  # fmt: skip
-        if not anri_start and t == "beam":
-            own["beam"].pop("wavelength", None)
-    if not own.get("beam", True):
-        own.pop("beam")
+    offsets = [k for k in free if k.startswith("gonio.offsets.")]  # fitted stage offsets (cal-offsets-select)
+    if offsets:
+        from anri.geom import instrument as instrument_mod
+
+        gonio = read_gonio(calib_file)
+        inst = gonio["instrument"]
+        qs = {}
+        for k in offsets:
+            stage = k.rsplit(".", 1)[1]
+            unit = "deg" if inst["stages"][instrument_mod.index(inst, stage)]["kind"] == "rotation" else "um"
+            qs[stage] = params.quantity(float(gonio["offsets"][stage]), unit, "fitted", float(sig[free.index(k)]))
+        idx = [free.index(k) for k in offsets]
+        groups.append({"name": "gonio.offsets", "quantities": qs,
+                       "correlation": params.correlation(cov[np.ix_(idx, idx)])[1].tolist()})  # fmt: skip
     if "lattice" in free:
-        scale = float(geometry["lattice_scale"])
+        scale = geo["lattice_scale"]
         a = np.asarray(r["lattice"], float) * np.r_[scale, scale, scale, 1.0, 1.0, 1.0]
         cif = _write_cif(calib_file, r["phase"], a, folder)
         if cif is not None:
             own["phases"] = {r["phase"]: cif}
     return groups, held, own
+
+
+def _axis_groups(fit_file: str, prov: dict, hist: str) -> tuple:
+    """Return an index fit's measured y0 as the group ``gonio.offsets`` (the dty stage's offset), nothing held, no tables.
+
+    (:func:`write_params`.) Refused unless the fit measured it (:func:`anri.index.axis.resolve`).
+    """
+    from anri.io import params
+
+    r = prov["resolved"]
+    if r.get("y0_source") != "measured":
+        msg = f"{fit_file}'s y0 was {r.get('y0_source', 'given')}, not measured: nothing to write"
+        raise ValueError(msg)
+    dty = read_gonio(hist)["dty"]
+    su = r.get("y0_measured_err")
+    q = params.quantity(-float(r["y0"]), "um", "measured", None if su is None else float(su))
+    return [{"name": "gonio.offsets", "quantities": {dty: q}}], [], {}
+
+
+def _check_rotation_geometry(tables: dict, rotation: str, parfile: str, detector: str) -> None:
+    """Refuse a parameter file whose geometry is not the rotation's: each group the rotation fitted, from that fit.
+
+    The detector stage renders the rotation's crystal with the parameter file's geometry: the pose and wavelength must be
+    those the rotation fitted (written by :func:`write_params`), not those it started from.
+    """
+    from anri.io import params
+
+    rp = read_provenance(rotation)
+    with h5py.File(rotation, "r") as h:
+        free = [x.decode() for x in h["free"][()]]
+    det = f"detector.{detector}"
+    fitted = (["beam.wavelength"] if "wavelength" in free else []) + (
+        [f"{det}.pose.distance", f"{det}.pose.centre", f"{det}.pose.tilts"]
+        if any(_FREE_AT[k][0] == "pose" for k in free if k in _FREE_AT) else [])  # fmt: skip
+    for q in fitted:
+        got = params.held_record(tables, q)
+        if got != rp["id"]:
+            msg = (f"the rotation {rotation} fitted {q}; {parfile} has it from {got!r}: give the parameter file "
+                   "written from that rotation (python -m anri.calib params)")  # fmt: skip
+            raise ValueError(msg)
 
 
 def _response_groups(detector_file: str, prov: dict, start: dict, detector: str | None, optics: str | None) -> tuple:
@@ -1147,7 +1477,7 @@ def _response_groups(detector_file: str, prov: dict, start: dict, detector: str 
     """
     from anri.io import params
 
-    from .detector import SHARED
+    from .detector import SHARED, psf_names
 
     r = prov["resolved"]
     detector = detector or r.get("detector")
@@ -1161,8 +1491,9 @@ def _response_groups(detector_file: str, prov: dict, start: dict, detector: str 
         raise ValueError(msg)
     with h5py.File(detector_file, "r") as h:
         a = dict(h["fit"].attrs)
-        corr = np.asarray(h["fit/correlation"]) if "correlation" in h["fit"] else np.eye(len(SHARED))
-    order = list(SHARED)
+        order = [str(x) for x in a["names"]] if "names" in a else list(SHARED)  # a file from before names: no halo
+        corr = np.asarray(h["fit/correlation"]) if "correlation" in h["fit"] else np.eye(len(order))
+    halo, blur, aniso = "wing" not in order, "blur" in order, "core_slow" in order
 
     def sub(names: list) -> list | None:
         i = [order.index(n) for n in names]
@@ -1176,27 +1507,22 @@ def _response_groups(detector_file: str, prov: dict, start: dict, detector: str 
                                                             fw * float(a["bandwidth_se"]))}, ["bandwidth"]),
         "convergence": (f"optics.{optics}", {"convergence": params.quantity(
             [float(a["ky"]), float(a["kz"])], "rad", "fitted", [float(a["ky_se"]), float(a["kz_se"])])}, ["ky", "kz"]),
-        "psf": (f"{det}.psf", {k: params.quantity(float(a[k]), u, "fitted", float(a[k + "_se"]))
-                               for k, u in (("core", "px"), ("wing", "px"), ("fraction", "1"))},
-                ["core", "wing", "fraction"]),
+        "psf": (f"{det}.psf", {key: params.quantity(float(a[k]), u, "fitted", float(a[k + "_se"]))
+                               for key, k, u in (("core", "core", "px"),
+                                                 *((("core_slow", "core_slow", "px"),) if aniso else ()),
+                                                 *((("blur", "blur", "px"),) if blur else ()),
+                                                 *((("halo", "fraction", "1"),) if halo else
+                                                   (("wing", "wing", "px"), ("fraction", "fraction", "1"))))},
+                list(psf_names(halo, blur, aniso))),
     }  # fmt: skip
+    hold = [f for f in hold if f in families]  # "shape" or "length" held the crystal, not the instrument
     groups = [{"name": t, "quantities": qs, "correlation": sub(c)} for f, (t, qs, c) in families.items() if f not in hold]
-    held = [f"{families[f][0]}.{q}" for f in hold for q in families[f][1]]
+    # a box beam without optics held its convergence at a constant (detector.BOX_CONVERGENCE), not a file's value
+    held = [f"{families[f][0]}.{q}" for f in hold for q in families[f][1] if not (f == "convergence" and optics is None)]
     held += [f"{det}.sensor.absorption", f"{det}.sensor.thickness"]
     # the rotation's geometry, which the fit used: in the parameter file, from that rotation
-    rotation = prov["source"]
-    rp = read_provenance(rotation)
-    with h5py.File(rotation, "r") as h:
-        free = [x.decode() for x in h["free"][()]]
+    _check_rotation_geometry(start, prov["source"], r["parfile"], detector)
     geometry = ["beam.wavelength", f"{det}.pose.distance", f"{det}.pose.centre", f"{det}.pose.tilts"]
-    fitted_by_rotation = (["beam.wavelength"] if "wavelength" in free else []) + (
-        geometry[1:] if any(_FREE_AT[k][0] == "pose" for k in free if k in _FREE_AT) else [])
-    for q in fitted_by_rotation:
-        got = params.held_record(start, q)
-        if got != rp["id"]:
-            msg = (f"the detector fit used the rotation {rotation}'s geometry, which fitted {q}; {r['parfile']} has "
-                   f"it from {got!r}: give the parameter file written from that rotation (python -m anri.calib params)")
-            raise ValueError(msg)
     return groups, held + geometry, {}
 
 

@@ -31,7 +31,7 @@ def _crystal(t: tuple = (0.0, 0.0)) -> tuple:
     pars = fit.base_pars(TRUE, nscope_gonio(), 0.0)
     origin = jnp.asarray(np.tile([t[0], t[1], 0.0], (len(h), 1)))
     c, ok = fit._predict(jnp.asarray(np.repeat(ubi[None], len(h), 0)), origin, jnp.asarray(h),
-                         jnp.zeros(len(h)), jax.tree_util.tree_map(jnp.float64, pars))  # fmt: skip
+                         jnp.zeros(len(h)), fit._jax_pars(pars))  # fmt: skip
     c = np.asarray(c).reshape(-1, 3)[np.repeat(np.asarray(ok), 2)]
     c = c[(c[:, 0] > 0) & (c[:, 0] < 2000) & (c[:, 1] > 0) & (c[:, 1] < 2000)]
     rng = np.random.default_rng(4)
@@ -40,19 +40,20 @@ def _crystal(t: tuple = (0.0, 0.0)) -> tuple:
     return B, U, ubi, peaks, pars
 
 
-def _grains(t: np.ndarray, seed: int = 5) -> tuple:
-    """Silicon-like grains at random orientations and centres t [G, 3] (sample frame), their peaks in one rotation."""
+def _grains(t: np.ndarray, seed: int = 5, wedge: float = 0.0) -> tuple:
+    """Silicon-like grains at random orientations and centres t [G, 3] (sample frame), their peaks in one rotation
+    (NSCOPE's tilt_y at ``wedge``, degrees)."""
     B = np.asarray(lpars_to_B(np.array([5.43, 5.43, 5.43, 90.0, 90.0, 90.0])))
     U = random_rotations(len(t), np.random.default_rng(seed))
     ubi = np.linalg.inv(U @ B)
     h = np.stack(np.meshgrid(*[np.arange(-5, 6)] * 3, indexing="ij"), -1).reshape(-1, 3)
     h = h[np.all(h % 2 == h[:, :1] % 2, 1) & np.any(h != 0, 1)].astype(float)
-    pars = fit.base_pars(TRUE, nscope_gonio(), 0.0)
+    pars = fit.base_pars(TRUE, nscope_gonio(wedge), 0.0)
     cs = []
     for g in range(len(t)):
         hg = h[np.linalg.norm(h @ np.linalg.inv(ubi[g]).T, axis=1) < 1.0]
         c, ok = fit._predict(jnp.asarray(np.repeat(ubi[g][None], len(hg), 0)), jnp.asarray(np.tile(t[g], (len(hg), 1))),
-                             jnp.asarray(hg), jnp.zeros(len(hg)), jax.tree_util.tree_map(jnp.float64, pars))  # fmt: skip
+                             jnp.asarray(hg), jnp.zeros(len(hg)), fit._jax_pars(pars))  # fmt: skip
         c = np.asarray(c).reshape(-1, 3)[np.repeat(np.asarray(ok), 2)]
         cs.append(c[(c[:, 0] > 0) & (c[:, 0] < 2000) & (c[:, 1] > 0) & (c[:, 1] < 2000)])
     c = np.concatenate(cs)
@@ -84,6 +85,7 @@ class TestCalibrateGrains(unittest.TestCase):
         # the convention: the last height is minus the others' sum, so the mean is zero to the sum's rounding
         self.assertLessEqual(abs(float(res["t"][:, 2].mean())), len(t_true) * EPS * np.abs(res["t"][:, 2]).max())
         self.assertGreater(len(res["matched"]["index"]), 0.9 * len(peaks["sc"]))
+        self.assertTrue(res["determined"])  # cal-rot-determines
 
     def test_one_crystal_held_height(self):
         """One crystal in a narrow beam (the silicon cube): its height held at 0, its place across the axis fitted."""
@@ -96,6 +98,33 @@ class TestCalibrateGrains(unittest.TestCase):
             self.assertLess(abs(res["pars"][k] - true[k]), 5 * e, k)
         np.testing.assert_allclose(res["t"][0, :2], t_true[0, :2], atol=_centre_tol(res["matched"]["orient"], 1))
         self.assertEqual(float(res["t"][0, 2]), 0.0)
+        self.assertTrue(res["determined"])  # cal-rot-determines: one crystal, its height held
+
+    def test_offsets(self):
+        """Every stage offset offered (cal-offsets-select): the wedge (NSCOPE's tilt_y) is freed and recovered; tilt_x
+        (ImageD11's chi, a gauge with the detector's tilt_x), rot (omega's offset), dty and the stages above are held."""
+        t_true = np.array([[7.0, 4.0, 0.0]])
+        ubi, peaks, true = _grains(t_true, seed=8, wedge=0.01)
+        start = fit.base_pars(TRUE, nscope_gonio(), 0.0)  # the wedge at 0
+        stages = tuple(s["name"] for s in nscope()["stages"])
+        lines = []
+        res = fit.calibrate_grains(peaks, ubi, np.zeros_like(t_true), start, FREE, heights=False, offsets=stages,
+                                   log=lines.append)  # fmt: skip
+        self.assertEqual(res["free"], (*FREE, fit.OFFSET + "tilt_y"))
+        err = dict(zip(res["free"], np.sqrt(np.diag(res["cov"]))))
+        self.assertLess(abs(res["pars"][fit.OFFSET + "tilt_y"] - 0.01), 5 * err[fit.OFFSET + "tilt_y"])
+        for k in FREE:
+            self.assertLess(abs(res["pars"][k] - true[k]), 5 * err[k], k)
+        np.testing.assert_array_equal(res["pars"]["stage_offsets"], true["stage_offsets"] * 0
+                                      + np.where(np.array(stages) == "tilt_y", res["pars"][fit.OFFSET + "tilt_y"], 0.0))  # fmt: skip
+        np.testing.assert_allclose(res["pars"]["frame"]["R_L"], true["frame"]["R_L"],
+                                   atol=5 * np.radians(err[fit.OFFSET + "tilt_y"]))  # fmt: skip
+        held = [ln for ln in lines if ln.startswith("offset of tilt_x: held")]
+        self.assertEqual(len(held), 1)
+        self.assertIn("trades with tilt_x", held[0])  # the detector's tilt_x
+        for k in ("dty", "rot", "px", "py", "pz"):
+            self.assertEqual(sum(ln.startswith(f"offset of {k}: held") for ln in lines), 1, k)
+        self.assertTrue(res["determined"])
 
 
 class TestCalibrate(unittest.TestCase):
@@ -116,6 +145,7 @@ class TestCalibrate(unittest.TestCase):
         err = np.sqrt(np.diag(res["cov"]))
         for k, e in zip(FREE, err):  # the wavelength among them
             self.assertLess(abs(res["pars"][k] - true[k]), 5 * e, k)
+        self.assertTrue(res["determined"])
 
         st = fit.strain_left(peaks, res["matched"], res["ubi"], B, res["pars"], res["sig"], log=lambda _: None)
         # a peak measures strain along its g to d(2theta) / (2 tan theta), with d(2theta) = NOISE x pixel / distance;
@@ -140,11 +170,35 @@ class TestCalibrate(unittest.TestCase):
             self.assertLess(abs(res["pars"][k] - truth[k]), 5 * e, k)
         self.assertLess(5 * max(err[-2:]), min(abs(t[0]), abs(t[1])))  # determined: the offset is beyond 5 sigma
 
-    def test_translation_not_written(self):
-        """The calibrant's translation is not instrument geometry: imaged11_pars leaves it out."""
-        out = fit.imaged11_pars(dict(fit.base_pars(TRUE), t_x=6.0, t_y=-4.0), 0.0, 0.0)
-        self.assertNotIn("t_x", out)
-        self.assertNotIn("t_y", out)
+    def test_geometry_stored_as_tables(self):
+        """A stage file's geometry is a parameter file's tables, read back as written; the calibrant's translation is
+        not instrument geometry and is left out."""
+        import os
+        import tempfile
+
+        import h5py
+
+        from anri.calib.stages import read_geometry, write_geometry
+        from anri.io import params
+        from anri.io.provenance import write_provenance
+
+        pars = dict(fit.base_pars(TRUE), t_x=6.0, t_y=-4.0, lattice=1.001)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "x_rings.h5")
+            with h5py.File(path, "w") as h:
+                write_provenance(h, "rings", None, {}, {})
+                write_geometry(h, pars, "eiger", (2162, 2068), pars["lattice"])
+            geo = read_geometry(path)
+            with h5py.File(path, "w") as h:  # an older file: ImageD11's parameters as attributes
+                write_provenance(h, "rings", None, {}, {})
+                h.create_group("geometry").attrs.update(TRUE)
+            with self.assertRaisesRegex(ValueError, "older rings stage"):
+                read_geometry(path)
+        self.assertEqual(sorted(geo["tables"]), ["beam", "detector"])
+        self.assertEqual(geo["tables"]["detector"], {"eiger": params.detector_table(pars, (2162, 2068), "fitted")})
+        self.assertEqual((geo["detector"], geo["lattice_scale"]), ("eiger", 1.001))
+        self.assertEqual({k: geo["pars"][k] for k in TRUE}, {**TRUE, "wedge": 0.0, "chi": 0.0})
+        self.assertEqual((geo["pars"]["t_x"], geo["pars"]["t_y"]), (0.0, 0.0))
 
     def test_lattice_and_wavelength_not_both(self):
         _, _, ubi, peaks, true = _crystal()
@@ -277,7 +331,7 @@ class TestChain(unittest.TestCase):
         import anri.calib.__main__ as calib_cli
         import anri.index.__main__ as index_cli
         import anri.io.imaged11 as io
-        from anri.calib.stages import commands, write_pars
+        from anri.calib.stages import commands, write_geometry, write_pars
         from anri.index.stages import STAGES, _pars_source
         from anri.io.provenance import chain, read_provenance, write_provenance
 
@@ -291,10 +345,7 @@ class TestChain(unittest.TestCase):
                 write_provenance(h, "rings", None, {"source": "x.h5", "tols": [0.2, 0.1], "span": [0.7, 1.4]},
                                  {"dataset_file": "/d/si_x_dataset.h5", "image": "", "parfile": start, "phase": "Si",
                                   "space_group": 227, "lattice": [5.43] * 3 + [90.0] * 3})  # fmt: skip
-                g = h.create_group("geometry")
-                for k, v in TRUE.items():
-                    g.attrs[k] = v
-                g.attrs["lattice_scale"] = 1.0
+                write_geometry(h, TRUE, "eiger", None, 1.0)
             parfile = write_pars(rings_file, os.path.join(tmp, "rings_pars"))
             self.assertFalse(os.path.exists(os.path.join(tmp, "rings_pars", "Si.cif")))  # read from a .par: no CIF
             self.assertEqual(io.read_pars_source(parfile)["file"], os.path.abspath(rings_file))
@@ -362,7 +413,7 @@ class TestWriteCif(unittest.TestCase):
         import h5py
 
         import anri.io.imaged11 as io
-        from anri.calib.stages import write_pars
+        from anri.calib.stages import write_geometry, write_pars
         from anri.io import phases
         from anri.io.provenance import write_provenance
 
@@ -375,10 +426,7 @@ class TestWriteCif(unittest.TestCase):
             with h5py.File(calib_file, "w") as h:
                 write_provenance(h, "rings", None, {}, {"phase": "Si", "space_group": 227, "lattice": list(lp)})
                 phases.write(h, loaded)
-                g = h.create_group("geometry")
-                for k, v in TRUE.items():
-                    g.attrs[k] = v
-                g.attrs["lattice_scale"] = 1.001
+                write_geometry(h, TRUE, "eiger", None, 1.001)
             parfile = write_pars(calib_file, os.path.join(tmp, "pars"))
             back = phases.load({"Si": os.path.join(tmp, "pars", "Si.cif")})["Si"]
             cell = io.read_par(os.path.join(tmp, "pars", "Si.par"))
@@ -390,8 +438,8 @@ class TestWriteCif(unittest.TestCase):
 
     def test_write_params(self):
         """Calibrations written by tier (stand-in calibration files, nothing fitted): each group in a new variant of its
-        tier's file, with its su, correlation, partners and held values (their fits); from ImageD11's start the whole
-        geometry; a detector fit's bandwidth, convergence and psf to the beam, optics and detector at the energy, and
+        tier's file, with its su, correlation, partners and held values (their fits); a start from ImageD11's files
+        refused; a detector fit's bandwidth, convergence and psf to the beam, optics and detector at the energy, and
         with hold only the rest, holding the first's; read back, its geometry."""
         import os
         import tempfile
@@ -399,7 +447,7 @@ class TestWriteCif(unittest.TestCase):
         import h5py
 
         import anri.io.imaged11 as io
-        from anri.calib.stages import write_params
+        from anri.calib.stages import write_geometry, write_params
         from anri.io import params
         from anri.io.provenance import read_provenance, write_provenance
 
@@ -407,18 +455,22 @@ class TestWriteCif(unittest.TestCase):
         cov = np.diag([4.0, 1e-4, 4e-4, 1e-10])
         cov[0, 3] = cov[3, 0] = 1.6e-5  # distance with wavelength: not written (two tiers)
         cov[1, 2] = cov[2, 1] = 1e-4 * 0.5 * 2  # y and z centres, correlation 0.5
-        pars = {**TRUE, "chi": 0.03}  # a ring fit keeps ImageD11's chi: anri's lab turns it into the tilt_x
         with tempfile.TemporaryDirectory() as tmp:
-            start = io.write_pars(os.path.join(tmp, "start"), TRUE, {})
+            # the start: the detector and the beam, each in its tier's file
+            t = io.import_pars(TRUE, "um", "eiger")
+            for name, tables in (("s_setup", {"detector": t["detector"]}), ("s_beam", {"beam": t["beam"]})):
+                with open(os.path.join(tmp, f"{name}.toml"), "w") as f:
+                    f.write(params.dumps_tables(tables))
+            start = os.path.join(tmp, "s.toml")
+            with open(start, "w") as f:
+                f.write('base = ["s_setup.toml", "s_beam.toml"]\n')
 
             def calib_file(name: str, parfile: str, stage: str = "rings", fit_free: list = free) -> str:
                 path = os.path.join(tmp, name)
                 with h5py.File(path, "w") as h:
                     write_provenance(h, stage, None, {}, {"parfile": parfile, "phase": "Si", "space_group": 227,
                                                           "lattice": [5.43] * 3 + [90.0] * 3})  # fmt: skip
-                    g = h.create_group("geometry")
-                    for k, v in {**pars, "lattice_scale": 1.0}.items():
-                        g.attrs[k] = v
+                    write_geometry(h, TRUE, "eiger", None, 1.0)
                     h["free"] = np.array(fit_free, dtype="S")
                     idx = [free.index(k) for k in fit_free]
                     h["cov"] = cov[np.ix_(idx, idx)]
@@ -427,15 +479,16 @@ class TestWriteCif(unittest.TestCase):
             def path(name: str) -> str:
                 return os.path.join(tmp, name)
 
+            old = calib_file("o_rings.h5", io.write_pars(path("imaged11"), TRUE, {}))
+            with self.assertRaisesRegex(ValueError, "older rings stage"):
+                write_params(old, path("x.toml"))  # started from ImageD11's files: an older stage's
             first = calib_file("a_rings.h5", start)
-            with self.assertRaises(ValueError):
-                write_params(first, path("x.toml"))  # ImageD11's start: the detector is named
-            whole = write_params(first, path("a.toml"), "eiger")
+            whole = write_params(first, path("a.toml"))
             fid = read_provenance(first)["id"]
-            # no tier files to start from: one per tier beside it, and a.toml the rest of ImageD11's geometry on them
-            self.assertEqual(sorted(_toml(path("a_setup.toml"))), ["detector"])
-            self.assertEqual(sorted(_toml(path("a_beam.toml"))), ["beam"])
-            self.assertEqual(_toml(whole)["base"], ["a_setup.toml", "a_beam.toml"])
+            # each group a variant of the start's file of its tier, based on it; a.toml on the start and the variants
+            self.assertEqual(sorted(_toml(path("s_setup_a_rings.toml"))), ["base", "detector"])
+            self.assertEqual(_toml(path("s_beam_a_rings.toml"))["base"], ["s_beam.toml"])
+            self.assertEqual(_toml(whole)["base"], ["s.toml", "s_setup_a_rings.toml", "s_beam_a_rings.toml"])
             tables = params.load(whole)["tables"]
             pose = tables["detector"]["eiger"]["pose"]
             self.assertEqual((pose["group"]["fitted"], pose["group"]["id"]), (os.path.abspath(first), fid))
@@ -452,19 +505,18 @@ class TestWriteCif(unittest.TestCase):
             np.testing.assert_array_equal(corr, corr.T)
             np.testing.assert_array_equal(np.diag(corr), 1.0)
             self.assertEqual(tables["beam"]["wavelength"]["su"], 1e-5)
-            got = params.load_geometry(whole)["pars"]
-            _, want = io.gonio_from_pars(pars, nscope(), "rot", "dty")  # chi turned into the tilt_x
-            self.assertEqual({k: got[k] for k in TRUE if k not in ("wedge",)}, {k: want[k] for k in TRUE if k != "wedge"})
+            got = params.load_geometry(whole)["pars"]  # the fitted geometry, as the calibration stored it
+            self.assertEqual({k: got[k] for k in TRUE}, TRUE)
 
             # from that file: each group a variant of its tier's file, based on it; b.toml on a.toml and the variants
             second = calib_file("b_rings.h5", whole)
             on_top = write_params(second, path("b.toml"))
             self.assertEqual(_toml(on_top)["base"],
-                             ["a.toml", "a_setup_b_rings.toml", "a_beam_b_rings.toml"])  # fmt: skip
-            self.assertEqual(_toml(path("a_setup_b_rings.toml"))["base"], ["a_setup.toml"])
+                             ["a.toml", "s_setup_a_rings_b_rings.toml", "s_beam_a_rings_b_rings.toml"])  # fmt: skip
+            self.assertEqual(_toml(path("s_setup_a_rings_b_rings.toml"))["base"], ["s_setup_a_rings.toml"])
             loaded = params.load(on_top)
             self.assertEqual(loaded["tables"]["detector"]["eiger"]["pose"]["group"]["fitted"], os.path.abspath(second))
-            self.assertEqual(len(loaded["files"]), 6)  # a_setup.toml and a_beam.toml read once
+            self.assertEqual(len(loaded["files"]), 9)  # each read once: b, a, s and their tiers' files
             with self.assertRaises(FileExistsError):
                 write_params(second, path("b2.toml"))  # its variants exist: never overwritten
             from anri.index.stages import _pars_source
@@ -472,11 +524,11 @@ class TestWriteCif(unittest.TestCase):
             self.assertEqual(_pars_source(on_top, print), os.path.abspath(second))  # the histogram's source
             # the first fit's pose with the second's wavelength: partners from two fits, refused unless accepted
             with open(path("mixed.toml"), "w") as f:
-                f.write('base = ["a.toml", "a_beam_b_rings.toml"]\n')
+                f.write('base = ["a.toml", "s_beam_a_rings_b_rings.toml"]\n')
             with self.assertRaisesRegex(ValueError, "detector.eiger.pose.distance was fitted with beam.wavelength"):
                 params.load(path("mixed.toml"))
             with open(path("accepted.toml"), "w") as f:
-                f.write('base = ["a.toml", "a_beam_b_rings.toml"]\naccept = ["detector.eiger.pose.distance", '
+                f.write('base = ["a.toml", "s_beam_a_rings_b_rings.toml"]\naccept = ["detector.eiger.pose.distance", '
                         '"beam.wavelength"]\n')  # fmt: skip
             self.assertEqual(len(params.load(path("accepted.toml"))["accepted"]), 2)
 
@@ -516,7 +568,7 @@ class TestWriteCif(unittest.TestCase):
             det_toml = write_params(det, path("d.toml"))
             did = read_provenance(det)["id"]
             self.assertEqual(_toml(det_toml)["base"],
-                             ["c.toml", "a_beam_b_rings_d_detector.toml", "al_crl_d_detector.toml",
+                             ["c.toml", "s_beam_a_rings_b_rings_d_detector.toml", "al_crl_d_detector.toml",
                               "eiger_72keV_d_detector.toml"])  # fmt: skip
             loaded = params.load(det_toml)["tables"]
             r = params.response(loaded)
@@ -554,5 +606,21 @@ class TestWriteCif(unittest.TestCase):
             self.assertFalse([q for q in conv["group"]["held"] if q.endswith(".length")])
             self.assertIn("beam.bandwidth", conv["group"]["held"])
 
+
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestDetectorEtacut(unittest.TestCase):
+    def test_axial(self):
+        """The detector stage's etacut leaves out the peaks near the rotation axis: straight above the beam centre
+        (|sin eta| 0), and 40 px aside 500 px up (~0.08), not one level with it (1), nor any without a cut above 0."""
+        from anri.calib.stages import _axial
+
+        pars = {"y_size": 50.0, "z_size": 50.0, "o11": 1.0, "o12": 0.0, "o21": 0.0, "o22": -1.0,
+                "distance": 2.0e5, "y_center": 1024.0, "z_center": 1024.0, "tilt_x": 0.0, "tilt_y": 0.0,
+                "tilt_z": 0.0, "wavelength": 0.23}  # fmt: skip
+        sc = np.array([1524.0, 1024.0, 1524.0])
+        fc = np.array([1024.0, 1524.0, 1064.0])
+        np.testing.assert_array_equal(_axial(sc, fc, pars, 0.1), [True, False, True])
+        np.testing.assert_array_equal(_axial(sc, fc, pars, 0.05), [True, False, False])

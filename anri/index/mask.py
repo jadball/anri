@@ -142,7 +142,9 @@ def reconstruct(H: ArrayLike, n_rings: int, n_e: int, n_o: int, scan: dict, b_o:
     if "exposure" in scan:  # bins with fewer or more frames than a full one: scaled to one
         ex = np.asarray(scan["exposure"]).T  # [omega, row]
         H4 = H4 / np.where(ex > 0, ex, 1.0)
-    sino = np.log1p(H4).sum((0, 1))  # [omega, row]
+    # raw data: H holds net counts (the background subtracted), a little below 0 where there is no light; log1p of
+    # anything below -1 is NaN, which the ramp filter spreads over the whole image: no light is 0
+    sino = np.log1p(np.maximum(H4, 0.0)).sum((0, 1))  # [omega, row]
     om = scan["om0"] + (np.arange(n_o) + 0.5) * b_o
     dty0, ddty = scan["dty0"], scan.get("ddty")
     if n_o * b_o >= 360.0 - 1e-6:  # a full turn: one projection per direction, both halves joined

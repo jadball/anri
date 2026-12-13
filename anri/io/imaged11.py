@@ -715,15 +715,99 @@ def read_monitor(sparsefile: str, groups: list, name: str, masterfile: str | Non
     return out
 
 
-# the detectors ImageD11 knows in a pyFAI detector file, by the start of the DataSet's "detector"
+def read_omega_ranges(ds: dict, tol: float = 1e-3, delay: float | None = None) -> np.ndarray | None:
+    """Read each frame's omega range, where the scans record it: [scans, frames, 2] (start, stop) in degrees.
+
+    A fly scan records, per frame, the omega at its start (``<omega motor>_trig``) and how far omega moved while it
+    was exposed (``<omega motor>_delta``, negative where omega turned back, as on an interlaced scan's second pass) in
+    the master file's ``<scan>/measurement``. A frame recorded omega over that range only (theory page, peak shape:
+    ps-frame-range), not the whole step between frame centres. A shutter that opens and closes ``delay`` seconds after
+    the detector's gate moves each range on in the direction of motion by ``delay`` times the frame's speed, its sweep
+    over the detector's exposure time (``<scan>/instrument/<detector>/acq_parameters/acq_expo_time``) (ps-shutter).
+
+    Parameters
+    ----------
+    ds
+        :func:`read_dataset`'s dict: its "masterfile", "scans", "omegamotor" and "omega"
+    tol
+        Largest difference allowed between a range's middle and the DataSet's omega for the frame, as a share of the
+        frame's range
+    delay
+        The shutter's delay after the gate, s (the parameter file's ``[detector.<name>] shutter_delay``); None or 0:
+        the light reaches the sample while the gate is open
+
+    Returns
+    -------
+    np.ndarray or None
+        [scans, frames, 2], NaN past a scan's last frame; None where the master file is missing or any scan lacks
+        either channel (then the frames are taken to tile the scan, ps-edges)
+    """
+    if ds["scans"] is None or ds["omega"] is None or not ds["masterfile"] or not os.path.exists(ds["masterfile"]):
+        return None
+    motor = ds["omegamotor"]
+    omega = np.asarray(ds["omega"], float)
+    out = np.full(omega.shape + (2,), np.nan)
+    moved = np.zeros(omega.shape)  # each range's shift by the shutter: the record's middles are checked
+    with h5py.File(ds["masterfile"], "r") as h:
+        for i, sc in enumerate(ds["scans"]):
+            name, _, rest = str(sc).partition("::[")
+            meas = h.get(f"{name}/measurement")
+            if meas is None or f"{motor}_trig" not in meas or f"{motor}_delta" not in meas:
+                return None
+            a, b = (int(x) if x else None for x in rest.rstrip("]").split(":")) if rest else (0, None)
+            start = np.asarray(meas[f"{motor}_trig"][a:b], float)
+            delta = np.asarray(meas[f"{motor}_delta"][a:b], float)
+            n = min(len(start), omega.shape[1])
+            shift = 0.0
+            if delay:
+                det = ds.get("detector") or ""
+                expo = h.get(f"{name}/instrument/{det}/acq_parameters/acq_expo_time")
+                if expo is None:
+                    msg = (f"{ds['masterfile']}: scan {sc} has no {det!r} acq_expo_time: a shutter's delay "
+                           f"({delay} s) needs the frame's speed")  # fmt: skip
+                    raise ValueError(msg)
+                shift = delay * delta[:n] / float(expo[()])  # ps-shutter
+            moved[i, :n] = shift
+            out[i, :n, 0], out[i, :n, 1] = start[:n] + shift, start[:n] + delta[:n] + shift
+    mid, width = out.mean(2), np.abs(out[..., 1] - out[..., 0])
+    have = np.isfinite(mid) & np.isfinite(omega)
+    bad = have & (np.abs(mid - moved - omega) > tol * width)
+    if np.any(bad):
+        i, j = (int(x[0]) for x in np.nonzero(bad))
+        msg = (f"{ds['masterfile']}: {motor}_trig and {motor}_delta put frame {j} of scan {ds['scans'][i]} at "
+               f"{mid[i, j] - moved[i, j]:.6g} deg, the DataSet at {omega[i, j]:.6g}: not the same frames")
+        raise ValueError(msg)
+    return out
+
+
+_PYFAI_ENTRY = "entry_0000/pyFAI"  # where ImageD11 reads a detector file
+# the detectors ImageD11 knows in a pyFAI detector file, by a part of the DataSet's "detector": these choose a group
+# where the entry holds several
 _PYFAI_DETECTORS = {"pilatus": "Pilatus_CdTe_2M", "p3": "Pilatus_CdTe_2M", "eiger": "Eiger2_CdTe_4M"}
+
+
+def _detectorh5_group(path: str, detector: str) -> str:
+    """Return the detector's group in a pyFAI file, in ImageD11's entry: the one with pixel corners, else the one named."""
+    with h5py.File(path, "r") as h:
+        top = h.get(_PYFAI_ENTRY)
+        groups = top.values() if isinstance(top, h5py.Group) else []
+        found = [g.name.rsplit("/", 1)[1] for g in groups if isinstance(g, h5py.Group) and "pixel_corners" in g]
+    if len(found) > 1:
+        det = detector.lower()
+        found = [v for k, v in _PYFAI_DETECTORS.items() if k in det and v in found][:1] or found
+    if len(found) != 1:
+        msg = f"{path}: expected one group with pixel_corners in {_PYFAI_ENTRY} for detector {detector!r}, found {found}"
+        raise ValueError(msg)
+    return f"{_PYFAI_ENTRY}/{found[0]}"
 
 
 def read_spatial(ds: dict) -> tuple[np.ndarray, np.ndarray] | None:
     """Read a DataSet's detector distortion maps, as ImageD11 corrects its peaks with them (:eq:`par-spatial`).
 
     ImageD11's order: a pyFAI detector file ("detectorh5"), else EDF maps ("e2dxfile", "e2dyfile"), else a Fit2D
-    spline ("splinefile"), each read by :func:`anri.io.spatial.read`. ImageD11 reads every corner file with its pixel
+    spline ("splinefile"), each read by :func:`anri.io.spatial.read`. A detector file is read in ImageD11's entry,
+    ``entry_0000/pyFAI``, from its one group with pixel corners, whatever its name (pyFAI's ``Detector`` for the
+    Frelon); ImageD11 knows only its Eiger's and Pilatus's names, which choose among several groups. ImageD11 reads every corner file with its pixel
     centres at the integers (``centre_offset`` 0: ID11's files; half a pixel large for a file in pyFAI's convention,
     with which a centre fitted in ImageD11 is consistent), so this does too, without the cross-check. A spline is
     read as Fit2D and pyFAI read it, at the pixels' centres, not half a pixel off as ImageD11 does. A pixel at (row,
@@ -742,12 +826,8 @@ def read_spatial(ds: dict) -> tuple[np.ndarray, np.ndarray] | None:
     from anri.io import spatial
 
     if ds.get("detectorh5"):
-        det = str(ds.get("detector", "")).lower()
-        key = next((v for k, v in _PYFAI_DETECTORS.items() if k in det), None)
-        if key is None:
-            msg = f"{ds['detectorh5']}: unknown detector {ds.get('detector')!r} (known: {list(_PYFAI_DETECTORS)})"
-            raise ValueError(msg)
-        table = {"kind": "nexus", "file": ds["detectorh5"], "centre_offset": 0.0, "group": f"entry_0000/pyFAI/{key}"}
+        table = {"kind": "nexus", "file": ds["detectorh5"], "centre_offset": 0.0,
+                 "group": _detectorh5_group(ds["detectorh5"], str(ds.get("detector", "")))}  # fmt: skip
         return spatial.read(table, check=False)
     if ds.get("e2dxfile") and ds.get("e2dyfile"):
         return spatial.read({"kind": "edf", "file": [ds["e2dxfile"], ds["e2dyfile"]]})
@@ -909,7 +989,7 @@ def read_raw_frames(masterfile: str, scan: str, frames: range, detector: str = "
 
 
 def read_raw_windows(masterfile: str, scan: str, first: np.ndarray, rows: np.ndarray, cols: np.ndarray,
-                     window: tuple, detector: str = "eiger") -> np.ndarray:  # fmt: skip
+                     window: tuple, detector: str = "eiger", order: np.ndarray | None = None) -> np.ndarray:  # fmt: skip
     """Read windows of raw frames around spots: each frame read once, with every window it holds.
 
     Parameters
@@ -920,17 +1000,22 @@ def read_raw_windows(masterfile: str, scan: str, first: np.ndarray, rows: np.nda
         [n] each window's first frame (of the scan, numbered from its first), first slow and first fast pixel
     window
         (n_frames, n_slow, n_fast)
+    order
+        [n_frames] optional: the scan's frame (numbered from its first) at each position of ``first``'s numbering,
+        e.g. :func:`anri.fwd.render.make_row`'s "order", where windows are numbered in omega order and the scan did
+        not record omega increasing (an interlaced scan). Default: the scan's own order
 
     Returns
     -------
     np.ndarray
-        [n, n_frames, n_slow, n_fast] int32 counts; -1 outside the detector or the scan, and where a pixel holds its
-        integer type's largest value (dead pixels, module gaps)
+        [n, n_frames, n_slow, n_fast] float64 values as stored (counts, or ADU: an integrating detector's, which may be
+        negative once its dark is subtracted); NaN outside the detector or the scan, where a pixel holds an integer
+        type's largest value (dead pixels, module gaps), and where a float value is not finite
     """
     F, S, W = window
     name, _, rest = scan.partition("::[")
     offset = int(rest.rstrip("]").split(":")[0]) if rest else 0
-    out = np.full((len(first), F, S, W), -1, np.int32)
+    out = np.full((len(first), F, S, W), np.nan)
     need: dict = {}
     for k, f0 in enumerate(np.asarray(first, int)):
         for j in range(F):
@@ -940,15 +1025,19 @@ def read_raw_windows(masterfile: str, scan: str, first: np.ndarray, rows: np.nda
         n_frames, ny, nx = d.shape
         bad = np.iinfo(d.dtype).max if np.issubdtype(d.dtype, np.integer) else None
         for fr in sorted(need):
-            if not 0 <= offset + fr < n_frames:
+            if order is not None and not 0 <= fr < len(order):
                 continue
-            img = d[offset + fr]
+            src = fr if order is None else int(order[fr])
+            if not 0 <= offset + src < n_frames:
+                continue
+            img = d[offset + src]
             for k, j in need[fr]:
                 r0, c0 = int(rows[k]), int(cols[k])
                 rs, cs = slice(max(r0, 0), min(r0 + S, ny)), slice(max(c0, 0), min(c0 + W, nx))
-                part = img[rs, cs].astype(np.int64)
+                part = img[rs, cs].astype(np.float64)
                 if bad is not None:
-                    part = np.where(part == bad, -1, part)
+                    part = np.where(img[rs, cs] == bad, np.nan, part)
+                part[~np.isfinite(part)] = np.nan
                 out[k, j, rs.start - r0 : rs.stop - r0, cs.start - c0 : cs.stop - c0] = part
     return out
 
