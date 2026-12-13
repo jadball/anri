@@ -64,6 +64,13 @@ def setup(n_cpu: int = 4, preallocate: bool = False, cache_dir: str | None = Non
     dozen parameters under ``jax.jacfwd``), and many: the detector stage's likelihood holds ~400 of them. XLA:GPU
     compiles each as its own Triton kernel, trying several configurations; cuBLAS needs no compile per product.
     The flag is ignored on CPU.
+
+    With 0.4.32 <= jaxlib < 0.5, it also sends XLA:CPU back to its older runtime (``--xla_cpu_use_thunk_runtime=false``),
+    unless ``XLA_FLAGS`` already sets that flag. jaxlib 0.4.32 made the "thunk" runtime the default, and in jaxlib
+    0.4.34 (ESRF's ``jupyter-slurm`` module) its sort crashed when several CPU devices ran a program at once: a
+    segmentation fault in ``xla::cpu::SortThunk``, calling a null comparator (every run of
+    ``tests/unit/index/test_raw.py``; none with the flag). jaxlib 0.8.2 does not crash; versions between were not
+    tried. Older jaxlib may not have the flag.
     """
     from jax._src import xla_bridge
     from jaxlib.version import __version__ as jaxlib_version
@@ -73,8 +80,10 @@ def setup(n_cpu: int = 4, preallocate: bool = False, cache_dir: str | None = Non
         raise RuntimeError(msg)
     flags = re.sub(r"--xla_force_host_platform_device_count=\d+", "", os.environ.get("XLA_FLAGS", ""))
     flags = f"{flags} --xla_force_host_platform_device_count={n_cpu}"
-    major_minor = tuple(int(x) for x in jaxlib_version.split(".")[:2])
-    if major_minor >= (0, 11) and "--xla_cpu_experimental_ynn_fusion_type" not in flags:
+    version = tuple(int(x) for x in re.findall(r"\d+", jaxlib_version)[:3])
+    if (0, 4, 32) <= version < (0, 5) and "--xla_cpu_use_thunk_runtime" not in flags:
+        flags += " --xla_cpu_use_thunk_runtime=false"
+    if version >= (0, 11) and "--xla_cpu_experimental_ynn_fusion_type" not in flags:
         flags += " --xla_cpu_experimental_ynn_fusion_type="
     if "--xla_gpu_enable_triton_gemm" not in flags:
         flags += " --xla_gpu_enable_triton_gemm=false"
