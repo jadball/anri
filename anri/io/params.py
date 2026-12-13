@@ -712,7 +712,7 @@ def offset_reference(name: str, held: object) -> bool:
     Such a value is not checked against the chain (:func:`check_groups`): :func:`load_geometry` moves the pose with
     the beam to the chain's offsets instead.
     """
-    return name.startswith("gonio.offsets.") and _is_quantity(held) and _kind(str(held.get("unit"))) == "length"
+    return name.startswith("gonio.offsets.") and isinstance(held, dict) and "value" in held and _kind(str(held.get("unit"))) == "length"
 
 
 def held_record(tables: dict, name: str, own: dict | None = None) -> object:

@@ -15,6 +15,7 @@ from __future__ import annotations
 import time
 from collections.abc import Callable
 from functools import partial
+from multiprocessing.connection import Connection
 
 import jax
 import jax.numpy as jnp
@@ -171,7 +172,7 @@ def _reduce(task: tuple) -> tuple:
     return start, reduce_raw_frames(_WORKER["masterfile"], group, a, b, _WORKER["tables"], **_WORKER["kw"])
 
 
-def _serve(conn: object, masterfile: str, tables: list, kw: dict) -> None:
+def _serve(conn: Connection, masterfile: str, tables: list, kw: dict) -> None:
     """Reduce each task received on ``conn`` (a reading process) and send back (True, outputs) or (False, traceback)."""
     import traceback
 

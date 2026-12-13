@@ -1290,6 +1290,9 @@ def write_params(calib_file: str, path: str, detector: str | None = None, optics
             raise ValueError(msg)
         if q.startswith("gonio.offsets.") and isinstance(ref, str):  # a fit's or measured offset: its value is the
             got = params.value_of(own_tables, q) or params.value_of(look, q)  # pose's reference (par-beam-move)
+            if got is None:
+                msg = f"{calib_file} held {q} from {ref}, which has no value for it"
+                raise ValueError(msg)
             ref = {k: v for k, v in got.items() if k in ("value", "unit", "source")}
         record_held[q] = ref
     # each group's tier, and the file of that tier it replaces
