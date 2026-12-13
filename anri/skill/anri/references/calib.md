@@ -88,8 +88,14 @@ replaces and based on it, and `<out.toml>` on the calibration's parameter file a
 Point the blocks at the variants by hand. Each group records its partners (the same fit's groups in other tiers) and
 what it held, with the fit each came from: a chain whose groups were not fitted together, or with a value held from
 a fit it no longer has, is refused, naming both. Accept a mismatch only after asking the human, with `accept =
-["<quantity>"]` in the block (logged and recorded). `python -m anri.calib show <file.toml>` prints the fits behind a
-chain and what each held. A rotation's or scan fit's pose holds the `dty` offset (-y0) it was fitted at, and
+["<quantity>"]` in the block (logged and recorded). A stage that fits the pose (`rings`, `rotation`, `fit`), and the
+wavelength when free, does not check those against the chain (theory page "Parameters", "A stage checks what it
+holds"): a second lens's start, the motors' pose with the first lens's fitted wavelength, loads for them without
+`accept`, and is refused as a block. The `detector` fit holds its rotation's wavelength, not its pose, so another
+setup at that energy holds its bandwidth and point spread with its own pose. Keep each tier in its own file (the
+beam's wavelength apart from the pose): a variant is based on the whole file its group came from, so a start holding
+several tiers brings them all into every chain that names the variant (another station's goniometer, a nominal
+pose). `python -m anri.calib show <file.toml>` prints the fits behind a chain and what each held. A rotation's or scan fit's pose holds the `dty` offset (-y0) it was fitted at, and
 `<out.toml>` gets that offset when the calibration's parameter file had none. It is the pose's reference, not a
 check: a block with another y0 (the lenses moved the beam; the goniometer and detector did not) loads with the pose
 moved with the beam, every pixel by the change of the offsets below the scanned rotation along their axes (theory
@@ -107,7 +113,8 @@ Two lenses at one energy (one Si cube rotated behind each), in order:
 1. Before the data: the station, the detector, the detector at the energy (threshold, sensor), the beam (nominal
    wavelength) and both optics files.
 2. The better lens's rotation (`rotation`, then `params`): the wavelength to the beam, the pose to its setup.
-3. The other's, with the wavelength held (`--free distance,y_center,z_center,tilt_y,tilt_z`): its pose to its setup.
+3. The other's, from its motors' pose and the beam's variant of step 2, with the wavelength held (`--free
+   distance,y_center,z_center,tilt_y,tilt_z`): its pose to its setup.
 4. The better counted rotation's `detector` fit, then `params`: bandwidth, its convergence and the point spread.
 5. The other's `detector` fit with `--hold psf,bandwidth`, then `params`: its convergence only.
 6. Each block: its bases (station, detector, detector at the energy, beam, one optics, one setup) and its y0.

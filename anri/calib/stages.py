@@ -91,7 +91,7 @@ def select_occupancy(f: np.ndarray, min_occ: float) -> np.ndarray:
     return f > min_occ * f.max()
 
 
-def load_inputs(fit_file: str, peaks: str | None = None, min_occ: float = 0.01) -> dict:
+def load_inputs(fit_file: str, peaks: str | None = None, min_occ: float = 0.01, free: tuple = ()) -> dict:
     """Read what :func:`stage_fit` starts from: the peaks, the indexed map and the starting geometry.
 
     The map must be an ``anri.index`` fit of the search grid's orientations (``python -m anri.index fit
@@ -133,7 +133,7 @@ def load_inputs(fit_file: str, peaks: str | None = None, min_occ: float = 0.01) 
     ds = io.read_dataset(hr["dataset_file"])  # the scan; its distortion is the histogram's parameter file's
     from anri.io import params as io_params
 
-    start = io_params.load_geometry(hr["parfile"])
+    start = io_params.load_geometry(hr["parfile"], refit=_refit(free))
     spatial = io_params.detector_files(start)["spatial"]
     pks_file = peaks or ds["pksfile"]
     if not pks_file:
@@ -230,7 +230,7 @@ def stage_fit(
         raise ValueError(msg)
     options = {"peaks": peaks, "free": list(free), "tols": list(tols), "n_iter": n_iter,
                "clip": clip, "extra_rounds": extra_rounds, "row_step": row_step, "min_occ": min_occ, "min_peaks": min_peaks}  # fmt: skip
-    d = load_inputs(fit_file, peaks, min_occ)
+    d = load_inputs(fit_file, peaks, min_occ, free)
     hr, pk, B, lpars, pars0 = d["histogram"], d["peaks"], d["B"], d["lattice"], d["pars"]
     if row_step > 1:
         pk = {k: v[pk["row"] % row_step == 0] for k, v in pk.items()}
@@ -384,14 +384,14 @@ def stage_rotation(
         msg = "give parfile: an anri parameter file with the starting geometry (python -m anri.io import converts ImageD11's)"
         raise ValueError(msg)
     parfile = os.path.abspath(parfile)
-    tables, _ = io_params.read(parfile)
+    tables, _ = io_params.read(parfile, refit=_refit(free))
     gonio_t = tables.get("gonio") or {}
     instrument, omega, dty = (instrument or gonio_t.get("instrument"), omega or gonio_t.get("omega"),
                               dty or gonio_t.get("dty"))  # fmt: skip
     if instrument is None or omega is None or dty is None:
         msg = "give instrument, omega and dty (or [gonio] in the parameter file): never inferred"
         raise ValueError(msg)
-    g = io_params.load_geometry(parfile, instrument, omega, dty, log=log)
+    g = io_params.load_geometry(parfile, instrument, omega, dty, log=log, refit=_refit(free))
     ds = io.read_dataset(source)
     if ds["omega"].shape[0] != 1:
         msg = f"{source} has {ds['omega'].shape[0]} dty rows: a single rotation has one (a scan: python -m anri.calib fit)"
@@ -586,7 +586,7 @@ def stage_rings(
     if not parfile:
         msg = "give parfile: an anri parameter file with the starting geometry (python -m anri.io import converts ImageD11's)"
         raise ValueError(msg)
-    files = io_params.detector_files(io_params.load_geometry(parfile))  # the parameter file's distortion and mask
+    files = io_params.detector_files(io_params.load_geometry(parfile, refit=_refit(free)))  # its distortion and mask
     mask_file = detector_mask or files["mask"]
     dmaps, spatial_src = files["spatial"], files["spatial_source"]
     if is_ds:
@@ -612,7 +612,7 @@ def stage_rings(
         raise ValueError(msg)
     out = out or default_out
     parfile = os.path.abspath(parfile)
-    g = io_params.load_geometry(parfile, log=log)
+    g = io_params.load_geometry(parfile, log=log, refit=_refit(free))
     geo, det_name, det_shape = g["pars"], g["detector"], g["shape"]
     table = table if table is not None else io_phases.parse(g["phases"])
     if table is None:
@@ -1223,6 +1223,17 @@ _FREE_AT = {"distance": ("pose", "distance", None), "z_center": ("pose", "centre
             "wavelength": ("beam", "wavelength", None)}  # fmt: skip
 
 
+def _refit(free: list | tuple) -> tuple:
+    """Return the quantities a ring, scan or rotation fit fits from its start, for :func:`~anri.io.params.check_groups`.
+
+    The detector's pose whole (whichever detector) if any of it is free, and the wavelength if free.
+    """
+    names = {"beam.wavelength" for k in free if k in _FREE_AT and _FREE_AT[k][0] == "beam"}
+    if any(k in _FREE_AT and _FREE_AT[k][0] == "pose" for k in free):  # the pose is written whole
+        names |= {f"detector.*.pose.{q}" for q in ("distance", "centre", "tilts")}
+    return tuple(sorted(names))
+
+
 def write_params(calib_file: str, path: str, detector: str | None = None, optics: str | None = None) -> str:
     """Write a calibration's fitted groups into its tiers' files, and a parameter file that uses them.
 
@@ -1266,7 +1277,11 @@ def write_params(calib_file: str, path: str, detector: str | None = None, optics
     start = str(read_provenance(hist)["resolved"]["parfile"] if hist else r["parfile"])
     if not start.endswith(".toml"):  # every stage reads anri parameter files now
         refuse_old(calib_file, prov["stage"], f"started from ImageD11's {start}")
-    loaded = params.load(start)
+    refit = ()
+    if prov["stage"] in ("rings", "rotation", "calib"):  # a geometry fit: its start loaded as the fit loaded it
+        with h5py.File(calib_file, "r") as h:
+            refit = _refit([x.decode() for x in h["free"][()]]) if "free" in h else ()
+    loaded = params.load(start, refit)
     if prov["stage"] == "detector":
         groups, held, own_tables = _response_groups(calib_file, prov, loaded["tables"], detector, optics)
     elif hist is not None:
@@ -1476,7 +1491,9 @@ def _response_groups(detector_file: str, prov: dict, start: dict, detector: str 
     The bandwidth (a FWHM) to the beam, the convergence to the optics, the point spread to the detector's ``psf``,
     each unless held. Each group's correlation is the fit's over its numbers (the fit's own parametrisation, logs and a
     logit, has the same correlations to first order: each number is a function of one of its own). It held the
-    sensor, the held values (``hold``), and its rotation's wavelength and pose, which must be in its parameter file.
+    sensor, the held values (``hold``), and its rotation's wavelength, which must be in its parameter file with the
+    rotation's pose; the pose is not held (:ref:`theory_parameters`, "What a calibration writes": each spot's position
+    is fitted, so the values are another setup's to hold too).
     """
     from anri.io import params
 
@@ -1525,8 +1542,7 @@ def _response_groups(detector_file: str, prov: dict, start: dict, detector: str 
     held += [f"{det}.sensor.absorption", f"{det}.sensor.thickness"]
     # the rotation's geometry, which the fit used: in the parameter file, from that rotation
     _check_rotation_geometry(start, prov["source"], r["parfile"], detector)
-    geometry = ["beam.wavelength", f"{det}.pose.distance", f"{det}.pose.centre", f"{det}.pose.tilts"]
-    return groups, held + geometry, {}
+    return groups, [*held, "beam.wavelength"], {}
 
 
 def run_command(path: str) -> str:

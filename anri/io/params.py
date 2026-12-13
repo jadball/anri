@@ -159,13 +159,16 @@ def add_options(parser: argparse.ArgumentParser, *funcs: Callable, skip: tuple =
                 parser.add_argument(flag, type=convert, default=argparse.SUPPRESS, help=text)
 
 
-def read(path: str, log: Callable | None = None) -> tuple[dict, str]:
+def read(path: str, log: Callable | None = None, refit: list | tuple = ()) -> tuple[dict, str]:
     """Read a parameter file, its bases merged (:func:`load`): its tables and, for the record, the merged file.
 
     The text is the merged tables as TOML, then, as comments, the files read and where each value came from: one
-    file that remakes the result. Each override of a value by a later file is logged.
+    file that remakes the result. Each override of a value by a later file is logged, and so is ``refit`` (the
+    quantities a stage fits, not checked against the chain: :func:`check_groups`).
     """
-    loaded = load(path)
+    loaded = load(path, refit)
+    if refit and log is not None:
+        log(f"parameters: {', '.join(refit)} fitted here: not checked against the chain's groups (par-partners)")
     for name, old, new in loaded["overrides"]:
         if log is not None:
             log(f"parameters: {name} from {new} overrides {old}")
@@ -175,7 +178,7 @@ def read(path: str, log: Callable | None = None) -> tuple[dict, str]:
     return loaded["tables"], merged_text(loaded)
 
 
-def load(path: str) -> dict:
+def load(path: str, refit: list | tuple = ()) -> dict:
     """Read a parameter file and the files it builds on (``base``), merged (:eq:`par-merge`).
 
     The bases are read first, in order, each with its own bases, then the file itself; a file reached twice is read
@@ -192,6 +195,8 @@ def load(path: str) -> dict:
     ----------
     path
         The parameter file
+    refit
+        Quantities a stage is about to fit from this file (:func:`check_groups`)
 
     Returns
     -------
@@ -205,7 +210,7 @@ def load(path: str) -> dict:
     _load(os.path.abspath(path), (), acc)
     del acc["seen"]
     _check_layout(acc["tables"])
-    acc["accepted"] = check_groups(acc["tables"], acc["accept"])
+    acc["accepted"] = check_groups(acc["tables"], acc["accept"], refit)
     check_files(acc["tables"])
     return acc
 
@@ -617,12 +622,14 @@ def _held(g: dict, where: str) -> dict:
     return held
 
 
-def check_groups(tables: dict, accept: list | tuple = ()) -> list:
+def check_groups(tables: dict, accept: list | tuple = (), refit: list | tuple = ()) -> list:
     """Check that a merged chain's fitted groups are consistent (:eq:`par-partners`); return the accepted mismatches.
 
     Every partner of a group that the chain holds must be in a group of the same fit, or of a fit that held one of
     the other's values (or whose values the other held). Every value a group held must be in the chain from where it
-    was: in a group of the fit id recorded, or, held as a value, not fitted and equal (its value and unit).
+    was: in a group of the fit id recorded, or, held as a value, not fitted and equal (its value and unit). A
+    partner or held value in ``refit`` is not checked: a stage fits it from this chain, and what it writes records
+    what it held (:ref:`theory_parameters`, "A stage checks what it holds").
 
     Parameters
     ----------
@@ -630,6 +637,9 @@ def check_groups(tables: dict, accept: list | tuple = ()) -> list:
         A merged chain (:func:`load`)
     accept
         Quantities whose groups' mismatches are accepted (logged by :func:`read`), not refused
+    refit
+        Full names of the quantities a stage fits from this chain; ``*`` matches any one name, as the detector's in
+        ``detector.*.pose.distance``
 
     Returns
     -------
@@ -641,6 +651,11 @@ def check_groups(tables: dict, accept: list | tuple = ()) -> list:
     ValueError
         At the first group with a mismatch not accepted, naming both quantities and both fits
     """
+    import fnmatch
+
+    def refitted(name: str) -> bool:
+        return any(fnmatch.fnmatchcase(_strip(name), r) and _strip(name).count(".") == r.count(".") for r in refit)
+
     every = _all_groups(tables)
     index = {f"{t}.{q}": (t, g) for t, g in every for q in g["quantities"]}
 
@@ -664,8 +679,8 @@ def check_groups(tables: dict, accept: list | tuple = ()) -> list:
         first = members[0] if members else t
         problems, pairs = [], set()
         for q in g.get("partners") or []:
-            if _get(tables, q) is None:
-                continue  # absent: another lens's optics, another setup's
+            if _get(tables, q) is None or refitted(q):
+                continue  # absent (another lens's optics, another setup's), or about to be fitted here
             k = index.get(q)
             pair = None if k is None else (k[0], k[1].get("id"))
             if (k is None or not consistent(g, t, k[1], k[0])) and pair not in pairs:  # once per group of the chain
@@ -676,6 +691,8 @@ def check_groups(tables: dict, accept: list | tuple = ()) -> list:
             name = _strip(q)
             if offset_reference(name, r):
                 continue  # the pose follows the beam to the chain's offsets (load_geometry, par-beam-move)
+            if refitted(name):
+                continue  # about to be fitted here
             if isinstance(r, str):
                 k = index.get(name)
                 if k is None or k[1].get("id") != r:
@@ -1212,7 +1229,8 @@ def given(name: str, option: T | None, file: dict, log: Callable | None = None) 
 
 
 def load_geometry(path: str, instrument: str | None = None, omega: str | None = None, dty: str | None = None,
-                  detector_name: str | None = None, log: Callable | None = None) -> dict:  # fmt: skip
+                  detector_name: str | None = None, log: Callable | None = None,
+                  refit: list | tuple = ()) -> dict:  # fmt: skip
     """Return a scan's geometry from an anri parameter file (``.toml``): its experiment tables only.
 
     (:ref:`theory_parameters`, "A scan's geometry".) ImageD11's files are refused: ``python -m anri.io import``
@@ -1230,6 +1248,9 @@ def load_geometry(path: str, instrument: str | None = None, omega: str | None = 
         The detector (None: the file's only one)
     log
         Where overrides between the files of a chain are reported
+    refit
+        Quantities the calling stage fits from this file, not checked against the chain's groups
+        (:func:`check_groups`)
 
     Returns
     -------
@@ -1247,7 +1268,7 @@ def load_geometry(path: str, instrument: str | None = None, omega: str | None = 
                "import (its length unit given, never inferred)")  # fmt: skip
         raise ValueError(msg)
     inst = None if instrument is None else instrument_mod.load(instrument)
-    tables, text = read(path, log)
+    tables, text = read(path, log, refit)
     check_files(tables, missing="error")  # a stage reads them: they must exist, and be the files the hashes name
     name, pars = lab_pars(tables, detector_name)
     det = tables["detector"][name]

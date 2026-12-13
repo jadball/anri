@@ -812,8 +812,10 @@ def test_merge_code(tmp_path):
 
 def test_partners_code(tmp_path):
     """load against par-partners on every combination of files for two lenses at one energy (the page's worked
-    example, and files that break it). The predicate is computed here from the page's definition, on each chain's
-    groups as written (id, members, partners, held), and compared with whether load accepts the chain."""
+    example, and files that break it), with and without a stage's refitted quantities R ("A stage checks what it
+    holds"). The predicate is computed here from the page's definition, on each chain's groups as written (id,
+    members, partners, held), and compared with whether load accepts the chain."""
+    import fnmatch
     import itertools
 
     import pytest
@@ -837,7 +839,8 @@ def test_partners_code(tmp_path):
         "si_setup": ("detector.e.pose", "rotSi", [], {"beam.wavelength": "rotAl"}, {"distance": 1.6e5}),
     }  # fmt: skip
     plain = {"det": ("detector.e.sensor", {"thickness": nominal}),
-             "det_thick": ("detector.e.sensor", {"thickness": {**nominal, "value": 500.0}})}
+             "det_thick": ("detector.e.sensor", {"thickness": {**nominal, "value": 500.0}}),
+             "motors_setup": ("detector.e.pose", {"distance": {**nominal, "value": 1.55e5}})}  # a start's pose
     wavelength = ("beam", "rotAl", ["detector.e.pose.distance"], {}, {"wavelength": 0.23})  # in every chain
 
     def text(table, fid, partners, held, values):
@@ -858,7 +861,7 @@ def test_partners_code(tmp_path):
     for name, (table, values) in plain.items():
         (tmp_path / f"{name}.toml").write_text(text(table, None, [], {}, values))
 
-    def predicate(files: list) -> bool:  # par-partners, from the page
+    def predicate(files: list, refit: tuple = ()) -> bool:  # par-partners, from the page; R = refit
         gs = [wavelength] + [groups[f] for f in files if f in groups]
         merged: dict = {}  # quantity -> (its group's index, or None, and its value)
         for i, (table, _, _, _, values) in enumerate(gs):
@@ -878,12 +881,19 @@ def test_partners_code(tmp_path):
             mi = [f"{gi[0]}.{q}" for q in gi[4]]
             return gi[1] == gk[1] or any(gi[3].get(q) == gk[1] for q in mk) or any(gk[3].get(q) == gi[1] for q in mi)
 
+        def in_r(q: str) -> bool:
+            return any(fnmatch.fnmatchcase(q, r) for r in refit)
+
         for i in live:
             _, _, partners, held, _ = gs[i]
             for q in partners:
+                if in_r(q):
+                    continue
                 if q in merged and (merged[q][0] is None or not sim(i, merged[q][0])):
                     return False
             for q, r in held.items():
+                if in_r(q):
+                    continue
                 if q not in merged:
                     return False
                 if isinstance(r, str) and iota(q) != r:
@@ -894,17 +904,21 @@ def test_partners_code(tmp_path):
 
     assert predicate(["det", "beam_det", "al", "psf", "al_setup"])  # the worked example's blocks
     assert predicate(["det", "beam_det", "si", "psf", "si_setup"])
-    n_ok = 0
-    for choice in itertools.product(["det", "det_thick"], ["beam_det", "beam_new"], ["al", "si"], ["psf", "psf_new"],
-                                    ["al_setup", "si_setup"]):  # fmt: skip
+    assert not predicate(["det", "motors_setup"])  # the second lens's start: refused as a block,
+    assert predicate(["det", "motors_setup"], ("detector.*.pose.distance",))  # accepted by the fit that replaces the pose
+    n_ok, n_refit = 0, 0
+    for *choice, refit in itertools.product(["det", "det_thick"], ["beam_det", "beam_new"], ["al", "si"],
+                                            ["psf", "psf_new"], ["al_setup", "si_setup", "motors_setup"],
+                                            [(), ("detector.*.pose.distance",)]):  # fmt: skip
         files = list(choice)
         chain = tmp_path / ("_".join(files) + ".toml")
         chain.write_text("base = [" + ", ".join(f'"{f}.toml"' for f in ["wl", *files]) + "]\n")
-        want = predicate(files)
+        want = predicate(files, refit)
         n_ok += want
+        n_refit += want and not predicate(files)
         if want:
-            assert params.load(str(chain))["accepted"] == []
+            assert params.load(str(chain), refit)["accepted"] == []
         else:
             with pytest.raises(ValueError, match="was fitted"):
-                params.load(str(chain))
-    assert 0 < n_ok < 32  # both outcomes are reached
+                params.load(str(chain), refit)
+    assert 0 < n_ok < 96 and n_refit > 0  # both outcomes are reached, and R changes some
