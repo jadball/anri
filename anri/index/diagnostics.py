@@ -392,7 +392,7 @@ def back_projection(d: dict, y0: float, nr: int | None = None, ddty: ArrayLike |
     if dd is not None:  # the offsets of each frame's 1 deg bin
         _, b_o, _, n_o = scan_bins(sc)
         o = np.clip(((np.arange(sino.shape[0]) + 0.5) * b_s // b_o).astype(int), 0, n_o - 1)
-        log_sino = shift_rows(np.log1p(sino), dd[:, o], sc["ystep"])  # reconstruct takes log1p
+        log_sino = shift_rows(np.log1p(np.maximum(sino, 0.0)), dd[:, o], sc["ystep"])  # reconstruct takes log1p (raw: net counts)
         sino = np.expm1(np.maximum(log_sino, 0.0))
     return reconstruct(sino.ravel(), 1, 1, sino.shape[0], plain, b_s, nr)
 

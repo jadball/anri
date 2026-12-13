@@ -1064,6 +1064,22 @@ class TestHalfScanReconstruction(unittest.TestCase):
         self.assertLess(np.abs(rec[r > 23]).mean() / inner.mean(), 0.15)  # air: a filtered edge rings a little
 
 
+    def test_net_counts(self):
+        """Raw data's net counts dip below 0 off the sample: no NaN, the same image as with them taken as no light."""
+        R0, n_o = 20.0, 720
+        rows = np.arange(-24.0, 4.0)
+        p = 2 * np.sqrt(np.maximum(R0**2 - rows**2, 0.0))
+        H = np.expm1(np.tile(p, (n_o, 1)))
+        noise = np.random.default_rng(0).normal(0.0, 5.0, H.shape)
+        H_net = np.where(H > 0, H, noise)  # off the sample: background-subtracted noise, down to ~ -15
+        self.assertLess(H_net.min(), -1.0)
+        scan = {"y0": 0.0, "dty0": rows[0], "ystep": 1.0, "n_rows": len(rows), "om0": 0.0,
+                "k_in_lab": jnp.array([1.0, 0.0, 0.0]), "frame": nscope_frame()}  # fmt: skip
+        rec = ix.mask.reconstruct(H_net.ravel(), 1, 1, n_o, scan, 0.5, 51)
+        self.assertTrue(np.isfinite(rec).all())
+        np.testing.assert_array_equal(rec, ix.mask.reconstruct(np.maximum(H_net, 0.0).ravel(), 1, 1, n_o, scan, 0.5, 51))
+
+
 class TestAxis(unittest.TestCase):
     @staticmethod
     def _render(ddty, y0, dty, seed=0):
