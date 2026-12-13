@@ -25,7 +25,7 @@ import numpy as np
 
 from anri.calib.fit import eigen_note
 from anri.fwd import response
-from anri.fwd.render import _peak_cov, render_peaks
+from anri.fwd.render import _centroid, _peak_cov, render_peaks
 from anri.geom.gonio import scan_to_lab, scan_to_sample
 from anri.maths.utils import EIGEN_MIN, EIGEN_ZERO, float64, least_determined
 
@@ -706,6 +706,30 @@ def below_rate(rate: np.ndarray, max_rate: float) -> tuple:
     rate = np.asarray(rate, float)
     none = ~(np.isfinite(rate) & (rate > 0))
     return ~none & (rate < max_rate), none
+
+
+def omega_centre(ubi: np.ndarray, centre: np.ndarray, hkl: np.ndarray, branch: np.ndarray, geom: dict,
+                 dty: float) -> np.ndarray:  # fmt: skip
+    """Each spot's predicted omega (degrees): its centroid's (:func:`anri.fwd.render._centroid`), at the mean beam."""
+    es = jnp.asarray(1.0 - 2.0 * np.asarray(branch, float))
+    zero = jnp.zeros((), jnp.asarray(ubi).dtype)  # not a Python 0.0, as _peak_cov's
+    mu = jax.jit(jax.vmap(lambda h, e: _centroid(jnp.asarray(ubi), jnp.asarray(centre), h, e, geom["wavelength"], zero,
+                                                 zero, dty, geom)[0]))(jnp.asarray(hkl, float), es)  # fmt: skip
+    return np.asarray(mu)[:, 2]
+
+
+def edge_distance(omega: np.ndarray, lo: np.ndarray, hi: np.ndarray) -> np.ndarray:
+    """Signed distance (degrees) from each omega to the nearest edge of the frames' exposed ranges [lo, hi).
+
+    Positive where a frame recorded that omega, negative in a gap between the ranges (:eq:`ps-frame-range`, a
+    shutter's delay :eq:`ps-shutter`). Angles are compared modulo 360; ranges that are not finite are ignored.
+    """
+    ok = np.isfinite(lo) & np.isfinite(hi)
+    lo, hi = np.asarray(lo, float)[ok], np.asarray(hi, float)[ok]
+    om = np.asarray(omega, float)[:, None]
+    near = np.min(np.abs((om - np.concatenate([lo, hi])[None] + 180.0) % 360.0 - 180.0), 1)
+    inside = np.any((om - lo[None]) % 360.0 < (hi - lo)[None], 1)
+    return np.where(inside, near, -near)
 
 
 def omega_spread(ubi: np.ndarray, centre: np.ndarray, hkl: np.ndarray, branch: np.ndarray, geom: dict, dty: float,

@@ -1075,6 +1075,16 @@ from its prediction cannot be fitted, so the stage's ``etacut`` leaves out the s
 below it, as the indexer's does (none by default). On the Frelon's silicon rotation (ma6512) four {115} spots at
 :math:`|\sin\eta|` 0.09-0.105 sit 0.06-0.12° from their predicted omega while every other spot fits.
 
+A frame records omega over its own exposed range only (:eq:`ps-frame-range`), and an interlaced scan's ranges, moved
+apart by a shutter's delay (:eq:`ps-shutter`), leave gaps. A sharp crystal's spot whose crossing falls in a gap, or at
+a range's edge, records only the far tail of its omega profile, in the frames on either side; the model's profile
+(the beam's spreads, Gaussian) puts nearly no light there, so the spot's intensity runs away and the shared
+parameters cannot move without lighting its window. The stage's ``edge`` (degrees; none by default) leaves out the
+spots crossing in one frame whose predicted omega lies in a gap or within ``edge`` of a range's edge. **Measured:** on
+the Frelon's silicon rotation (ma6512; 0.2° frames, a 12 ms delay), five spots hold 1-4 % of a spot's light, split
+between two neighbouring frames, where the others' lies in one; their fitted intensities reached 1e31-1e38 and the fit
+stopped by damping at its start.
+
 Why it can be fitted beside the beam's terms: a source at :math:`x` moves the spot along the radius by
 :math:`x\,|\hat{u} \cdot \vec{m}(\hat{x})|` (:eq:`det-spot-move`), a variance :math:`(L^2/12) (\tan 2\theta / p)^2` in
 pixels² on a detector normal to the beam with pixels of side :math:`p` (the parallax :math:`x \tan 2\theta`,

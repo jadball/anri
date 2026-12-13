@@ -707,8 +707,8 @@ def stage_detector(
     knots: int = 25, likelihood: str = "poisson", max_rate: float | None = None, max_value: float | None = None,
     variance: tuple | None = None, frames: int = 9, slow_frames: int = 25, pixels: int = 15,
     slow_pixels: int = 21, max_spots: int = 600, max_iter: int = 100, one_convergence: bool = False,
-    hold: str | None = None, etacut: float | None = None, seed: int = 0, command: str | None = None,
-    log: Callable = print,
+    hold: str | None = None, etacut: float | None = None, edge: float | None = None, seed: int = 0,
+    command: str | None = None, log: Callable = print,
 ) -> str:  # fmt: skip
     """Fit the beam's spreads and the detector's point spread to a calibrated crystal's spots in raw frames.
 
@@ -789,6 +789,11 @@ def stage_detector(
         spot's predicted omega errs by the geometry's error over ``|tan eta|`` (ten times at ``|sin eta|`` = 0.1), and
         a spot predicted a frame from its light cannot be fitted (theory page, detector: "The detector stage"). None:
         every spot
+    edge
+        Degrees: spots crossing in one frame whose predicted omega lies within it of an edge of a frame's exposed
+        range, or in a gap between ranges (an interlaced scan's, widened by a shutter's delay), are not fitted: only
+        the far tail of their omega profile is recorded, which the model does not describe (theory page, detector:
+        "The detector stage"). None: every spot
     command, log
         The command line, if run from one (recorded), and progress messages
 
@@ -813,7 +818,7 @@ def stage_detector(
                "max_rate": max_rate, "max_value": max_value, "variance": None if variance is None else list(variance),
                "frames": frames, "slow_frames": slow_frames, "pixels": pixels, "slow_pixels": slow_pixels,
                "max_spots": max_spots, "max_iter": max_iter, "one_convergence": one_convergence, "hold": hold,
-               "etacut": etacut, "seed": seed}  # fmt: skip
+               "etacut": etacut, "edge": edge, "seed": seed}  # fmt: skip
     prov = read_provenance(source)
     if prov["stage"] != "rotation":
         msg = f"{source} is a {prov['stage']} file: give a single rotation's calibration (python -m anri.calib rotation)"
@@ -993,9 +998,18 @@ def stage_detector(
     if etacut is not None:
         axial = _axial(m["sc"], m["fc"], g["pars"], etacut)
         log(f"etacut {etacut:g}: {int(np.sum(axial))} matched peaks with |sin eta| at or below it not fitted")
+    at_edge = np.zeros(len(fr), bool)
+    if edge is not None:  # crossing at a frame's edge or in a gap: only its omega profile's tail recorded, not fitted
+        om_pred = detector.omega_centre(ubi, centre, m["hkl"], m["branch"], geom, dty)
+        d_edge = detector.edge_distance(om_pred, np.asarray(row["omega_lo"]), np.asarray(row["omega_hi"]))
+        at_edge = ~slow & (d_edge < edge)
+        off = np.median(np.abs((om_pred - m["omega"] + 180.0) % 360.0 - 180.0))  # the prediction is the frames' omega
+        log(f"edge {edge:g} deg: {int(np.sum(at_edge))} matched peaks crossing within it of a frame's exposed edge "
+            f"({int(np.sum(~slow & (d_edge < 0)))} in a gap between frames) not fitted; predicted omega within "
+            f"{off:.2g} deg of the matched peaks' (median)")
     rng = np.random.default_rng(seed)
     pick_slow = np.flatnonzero(slow & ~near & ~axial)
-    fast = np.flatnonzero(~slow & ~near & ~axial)
+    fast = np.flatnonzero(~slow & ~near & ~axial & ~at_edge)
     pick_fast = np.sort(rng.permutation(fast)[: max(max_spots - len(pick_slow), 0)])
     log(f"{len(m['hkl'])} matched peaks: {np.sum(near)} not isolated; fitting {len(pick_slow)} slow and {len(pick_fast)} fast")
     taper = resp.get("taper")  # a fibre-optic taper's spread across the field (det-taper), held: each spot's shares
@@ -1086,6 +1100,7 @@ def stage_detector(
                 ("max_value" if quasi else "max_rate"): limit,
                 "exposure": exposure, "step": step, "swept": swept, "frame_ranges": ranges is not None, "dty": dty,
                 "shutter_delay": resp.get("shutter_delay"), "axial_left_out": int(np.sum(axial)),
+                "edge_left_out": int(np.sum(at_edge)),
                 "start": start, "hold": list(held), "filling_mode": fill, "optics": resp.get("optics"), "box": box,
                 **box_resolved,
                 **halo_resolved, **{f"taper_{k}": v for k, v in (taper or {}).items()}}  # fmt: skip

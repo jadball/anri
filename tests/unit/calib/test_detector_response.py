@@ -116,6 +116,30 @@ class TestOmegaSpread(unittest.TestCase):
         np.testing.assert_array_equal(b[ok], 2 * a[ok])  # sd linear in the bandwidth: doubling is exact in binary
 
 
+class TestEdge(unittest.TestCase):
+    def test_omega_centre_batched(self):
+        """omega_centre over many spots is each spot's centroid omega, called alone."""
+        from anri.fwd.render import _centroid
+
+        ubi, hkls, geom = simulate()
+        h, br = hkls[:6], np.array([0, 1, 0, 1, 0, 1])
+        got = detector.omega_centre(ubi, np.zeros(3), h, br, geom, 0.0)
+        for k in range(len(h)):
+            mu, _ = _centroid(ubi, np.zeros(3), h[k], 1.0 - 2.0 * br[k], geom["wavelength"], 0.0, 0.0, 0.0, geom)
+            # jitted and batched against one eager call: the same operations, fused differently, so a few ulps of
+            # an angle up to 360 degrees
+            self.assertLess(abs(got[k] - float(mu[2])), 8 * np.finfo(float).eps * 360.0)
+
+    def test_edge_distance(self):
+        """Signed distance to the nearest exposed edge: positive inside a range, negative in a gap, modulo 360; ranges
+        past the scan's end (NaN) ignored. An interlaced scan's two passes, moved apart: [0, 0.2) and [0.25, 0.45)."""
+        lo = np.array([0.0, 0.25, 359.75, np.nan])
+        hi = np.array([0.2, 0.45, 359.95, np.nan])
+        om = np.array([0.1, 0.225, 0.19, 359.98, 360.1, 0.5])
+        want = np.array([0.1, -0.025, 0.01, -0.02, 0.1, -0.05])
+        np.testing.assert_allclose(detector.edge_distance(om, lo, hi), want, atol=1e-12)
+
+
 class TestHold(unittest.TestCase):
     def test_parametrisation(self):
         """theta = theta0 + P dphi: a held value has no fitted parameter (its row of P is zero, so a step leaves it at
