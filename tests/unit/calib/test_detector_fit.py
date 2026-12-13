@@ -29,7 +29,8 @@ def _starts(res: dict) -> dict:
 class TestStop(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.case = rendered_spots(8)
+        with float32():  # the same case whatever an earlier file in this process set (x64 under pytest-xdist)
+            cls.case = rendered_spots(8)
         truth = cls.case[-1]
         cls.start = {"bandwidth": truth["bandwidth"] * 1.3, "ky": truth["ky"] * 0.7, "kz": truth["kz"] * 1.4,
                      "core": truth["core"] * 1.3, "wing": truth["wing"] * 0.8, "fraction": 0.15, "length": 80.0}  # fmt: skip
